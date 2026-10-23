@@ -42,6 +42,33 @@ must report zero interpreter instructions and unresolved native misses.
 
 ## Rendering and delivery
 
+The native build also substitutes verified SDK matrix copy and concatenation
+entries with portable host operations adapted from Aurora. The caller contract
+is aligned ordinary MEM1 3x4 floats with finite normal/zero components of
+magnitude at most 65,536, GQR0 float loads/stores and the ordinary FP mode.
+It preserves nonvolatile EABI registers, LR/SP, output layout and reservation/
+native-code invalidation effects; scratch registers and dead stack contents
+are not an API. Unsupported inputs continue through the original compiled
+routine. Selection remains at build time; the reference executes that routine.
+Live function hashes and the concatenation constant pair are checked on entry.
+Matrix copy is exact for eligible values; concatenation permits normal float
+rounding differences. The optional private-fixture matrix test executes the
+actual supplied firmware in an isolated instruction oracle: 4,000 copy/concat
+and in-place cases pass, maximum absolute difference 0.0000191 for tested
+components in [-10,10]. This is bounded evidence, not every float case.
+
+The native clock scheduler accumulates elapsed device time across short CPU
+blocks, flushing at 1,024 core cycles (2.11 us), before MMIO observations and
+at debug/run boundaries. A longer native idle slice flushes immediately after
+that slice. TB/DEC and native CPU instruction accounting still advance per
+block. Register writes flush preceding device work before changing the device;
+FIFO writes only enqueue ordered bytes for the separately bounded consumer.
+No elapsed time, instructions, frames or completion work is dropped. The
+reference retains per-block device servicing. The native scheduler is under
+BIOS qualification; its unit check covers elapsed-time conservation, forced
+reads, large idle slices and reentrant flushes. Logs report queued/flushed
+core cycles and pending debt so incomplete retirement remains visible.
+
 Retail FIFO commands drive the adapted renderer. GPU EFB copies materialize
 actual YUY2/tiled bytes in machine-owned MEM1 before ordered PE effects.
 Display copies preserve the EFB outside their actual clear rectangle. The IPL

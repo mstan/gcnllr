@@ -86,7 +86,7 @@ class ReferenceBuild:
                 "profile": profile, "native_required": self.native_required,
                 "executable": str(self.runner), "sha256": digest(self.runner),
                 "generated_profile": "RELEASE", "dsp_lto": True,
-                "timing_model": "derived-with-native-ipl-wait" if self.native_gx else "reference-dispatch",
+                "timing_model": "derived-native-ipl-services-device-batch1024" if self.native_gx else "reference-dispatch",
                 "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None})
 
     @property

@@ -12,6 +12,8 @@
 #include "cpu/native_code.h"
 #include "cpu/timing.h"
 #include "cpu/ipl_wait.h"
+#include "cpu/ipl_math.h"
+#include "cpu/device_batch.h"
 #include "cpu/title_module.h"
 #include "cpu/overlay_module.h"
 #include "cpu/rel_module.h"
@@ -34,6 +36,37 @@
 #include <windows.h>     /* QueryPerformanceCounter/Sleep — GCN_THROTTLE pacing */
 #include <mmsystem.h>    /* timeBeginPeriod — Sleep() granularity, GCN_THROTTLE only
                           * (winmm; see runtime/CMakeLists.txt gcn_boot link line) */
+
+static int s_dstats = -1;
+static u64 s_tsc[6];
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+static GcnDeviceBatch s_native_devices;
+static void native_device_progress(void* user,u32 dsp,u32 core,u64 absolute) {
+    CPUState* cpu=user;u64 t=s_dstats==1 ? __rdtsc() : 0;
+    gcn_dsp_tick(dsp,core);
+    if (s_dstats==1) {u64 now=__rdtsc();s_tsc[1]+=now-t;t=now;}
+    gcn_ai_tick(core);
+    if (s_dstats==1) {u64 now=__rdtsc();s_tsc[2]+=now-t;t=now;}
+    gcn_vi_tick(absolute);
+    if (s_dstats==1) {u64 now=__rdtsc();s_tsc[3]+=now-t;t=now;}
+    gcn_di_tick(cpu,core);
+    if (s_dstats==1) {u64 now=__rdtsc();s_tsc[4]+=now-t;t=now;}
+    gcn_gx_tick(core);
+    if (s_dstats==1) s_tsc[5]+=__rdtsc()-t;
+}
+static void native_device_report(void) {
+    fprintf(stderr,"[native-device-clock] queued=%llu flushed=%llu pending=%u calls=%llu\n",
+        (unsigned long long)s_native_devices.queued,(unsigned long long)s_native_devices.flushed,
+        s_native_devices.core,(unsigned long long)s_native_devices.calls);
+}
+#endif
+void gcn_dispatch_flush_devices(CPUState* cpu) {
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+    if (s_native_devices.user==cpu) gcn_device_batch_flush(&s_native_devices);
+#else
+    (void)cpu;
+#endif
+}
 
 /* ===========================================================================
  * DERIVED CYCLE ACCURACY (dispatch.c gcn_dispatch_charge, below)
@@ -487,7 +520,7 @@ static inline void gcn_dispatch_pc_trigger_check(CPUState* ctx) {
  * expected bytes in MEM1 before its dispatcher is allowed to run. */
 static inline int gcn_dispatch_native(CPUState* ctx) {
 #ifdef GCNLLR_NATIVE_IPL_WAIT
-    if (gcn_ipl_wait(ctx)) return 1;
+    if (gcn_ipl_wait(ctx) || gcn_ipl_math(ctx)) return 1;
 #endif
     if (!gcn_native_code_is_invalid(ctx->pc) &&
         dolrecomp_call(ctx, ctx->pc))
@@ -563,6 +596,13 @@ void gcn_dispatch_timing_set(u64 device_cycles, u64 prev_cycles,
  * TB and firmware delay loops spin forever. */
 int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
     u32 blocks = 0;
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+    if (s_native_devices.user!=ctx) {
+        gcn_device_batch_init(&s_native_devices,ctx,native_device_progress);
+        static int reported;
+        if (!reported) {atexit(native_device_report);reported=1;}
+    }
+#endif
 #define device_cycles s_device_cycles   /* monotonic across nested/repeated runs */
 
     /* Derived cycle accuracy: state for gcn_dispatch_charge, all monotonic /
@@ -621,8 +661,6 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
 
     /* GCN_DISPATCH_STATS=1: per-component wall attribution (see the stats
      * branch below). Read once; the tsc accumulators live across nested runs. */
-    static int s_dstats = -1;
-    static u64 s_tsc[6];
     if (s_dstats < 0) s_dstats = getenv("GCN_DISPATCH_STATS") ? 1 : 0;
 
     /* GCN_DISPATCH_TOPPC=1: per-entry-PC invocation+cycle census (see the
@@ -643,8 +681,10 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
          * recomp-template/DIFFERENTIAL-COSIMULATION.md. Park before the very
          * first guest instruction and at every coordinator-granted boundary.
          * Normal execution never enters this branch. */
-        if (!gcn_debug_server_cosim_before_instruction())
+        if (!gcn_debug_server_cosim_before_instruction()) {
+            gcn_dispatch_flush_devices(ctx);
             return 1;
+        }
 
         /* A block that raises an exception returns with ctx->pc set to the vector
          * (e.g. 0xC00 for `sc`) and ctx->exception still set — the generated
@@ -661,8 +701,10 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
          * synchronous exception below. */
         gcn_pi_deliver_external(ctx);
         ppc_deliver_decrementer(ctx);
-        if (!gcn_debug_server_checkpoint_before_block())
+        if (!gcn_debug_server_checkpoint_before_block()) {
+            gcn_dispatch_flush_devices(ctx);
             return 1;
+        }
         gcn_ring_block_ex(ctx->pc, ctx->lr, ctx->ctr, ctx->srr0, ctx->srr1,
                           ctx->msr, ctx->exception);  /* always-on retired-
                           * block/PC timeline, now with the CPU state that
@@ -725,6 +767,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
                 fprintf(stdout,
                         "gcn dispatch: stopped at BS1->BS2 handoff by "
                         "GCN_STOP_AT_BS1_HANDOFF\n");
+                gcn_dispatch_flush_devices(ctx);
                 return 1;
             }
         }
@@ -777,13 +820,17 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
             }
             u64 t1 = __rdtsc(); s_tsc[0] += t1 - t0;
             if (s_toppc) gcn_dispatch_toppc_note(entry_pc, t1 - t0);
-            if (!ok) { ctx->exception = pending; return 0; }
+            if (!ok) { ctx->exception = pending; gcn_dispatch_flush_devices(ctx); return 0; }
             u32 dsp_cycles, ai_cycles, tb_ticks;
             int derived = gcn_dispatch_charge(ctx, &prev_cycles, &tb_remainder,
                                                &dsp_remainder, &device_cycles,
                                                dsp_cycles_per_block, s_cycles_uniform,
                                                &dsp_cycles, &ai_cycles, &tb_ticks);
             ppc_decrementer_tick(ctx, tb_ticks);
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+            s_tsc[1]+=__rdtsc()-t1;
+            gcn_device_batch_add(&s_native_devices,dsp_cycles,ai_cycles,device_cycles,cosim);
+#else
             gcn_dsp_tick(dsp_cycles,
                          derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
             u64 t2 = __rdtsc(); s_tsc[1] += t2 - t1;
@@ -795,6 +842,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
             u64 t5 = __rdtsc(); s_tsc[4] += t5 - t4;
             gcn_gx_tick(derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
             u64 t6 = __rdtsc(); s_tsc[5] += t6 - t5;
+#endif
             if ((blocks & 0xFFFFFu) == 0xFFFFFu) {
                 u64 tot = s_tsc[0]+s_tsc[1]+s_tsc[2]+s_tsc[3]+s_tsc[4]+s_tsc[5];
                 fprintf(stderr, "[dispatch-stats] blocks=%u  block-exec=%.1f%% "
@@ -823,6 +871,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         if (s_toppc) gcn_dispatch_toppc_note(entry_pc, __rdtsc() - tpc0);
         if (!dispatch_ok) {   /* off-image PC and interpreter cannot continue */
             ctx->exception = pending;
+            gcn_dispatch_flush_devices(ctx);
             return 0;
         }
         /* Resolves ctx->timebase / device_cycles and this block's DSP/AI
@@ -835,6 +884,9 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
                                            dsp_cycles_per_block, s_cycles_uniform,
                                            &dsp_cycles, &ai_cycles, &tb_ticks);
         ppc_decrementer_tick(ctx, tb_ticks);
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+        gcn_device_batch_add(&s_native_devices,dsp_cycles,ai_cycles,device_cycles,cosim);
+#else
         /* Accrues DSP-cycle debt and flushes it at CPU observation points or
          * the K-cycle cap (default 4096 PPC cycles, GCN_DSP_BATCH_PPC) —
          * no longer runs the DSP core every block; see gcn_dsp_flush (dsp.c). */
@@ -845,6 +897,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         gcn_vi_tick(device_cycles);              /* sweep the VI beam + latch DIs */
         gcn_di_tick(ctx, derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
         gcn_gx_tick(derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
+#endif
         }
         gcn_debug_server_cosim_after_instruction();
         /* Service the debug server between blocks: non-blocking, so it stays
@@ -853,19 +906,25 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
          * dispatch frequency: 4096 blocks bounds control latency to about
          * 50ms even in that wait, without per-block socket calls. */
         if ((blocks & 0xFFFu) == 0u) {
+            gcn_dispatch_flush_devices(ctx);
             gcn_debug_server_pump();
-            if (gcn_debug_server_quit_requested())
+            if (gcn_debug_server_quit_requested()) {
+                gcn_dispatch_flush_devices(ctx);
                 return 1;
+            }
             /* GCN_WINDOW=1: the host window (host_window.c) sets its quit
              * flag from WM_CLOSE/WM_DESTROY on its own thread; poll it here,
              * same cadence as the debug-server quit check above (zero cost
              * when GCN_WINDOW is unset — gcn_host_window_quit_requested is a
              * single atomic load of a static that never leaves 0). */
-            if (gcn_host_window_quit_requested())
+            if (gcn_host_window_quit_requested()) {
+                gcn_dispatch_flush_devices(ctx);
                 return 1;
+            }
         }
         blocks++;
     }
+    gcn_dispatch_flush_devices(ctx);
     return 1;
 #undef device_cycles
 #undef prev_cycles

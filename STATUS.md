@@ -49,6 +49,24 @@ card-screen profile identifies substantial matrix-copy/concatenation cost
 through paired-single helpers; native SDK service replacements are next.
 No pristine-BIOS handoff is claimed.
 
+Native matrix copy/concatenation services now pass the caller-contract check
+and 4,000 actual-firmware instruction-oracle cases (copy exact; largest tested
+concatenation difference 0.0000191). They do not establish a speed pass:
+`bios-native-math26` still measures only 32Hz on the card prompt and underruns.
+A 1,024-cycle generated-loop experiment (`quantum27`) also fails at 29Hz.
+The native build now batches device servicing across short CPU blocks with
+MMIO ordering barriers. Its cycle-conservation/reentrant-flush check passes;
+`bios-native-scheduler28` boots and preserves the actual card prompt, zero CPU
+interpreter/miss counters, and retires all 45,729,182,865 queued device core
+cycles with zero pending debt. It still FAILS at 36.9Hz with audio underruns.
+Diagnostic host sampling (`sample29`/`sample30`, not pacing evidence) resolves
+GPU-service PDB symbols and finds repeated XXH3 texture-content hashing at
+8.8% of main-thread samples. The donor supports texture dirty epochs, but this
+adapter has no observer yet. A coherent CPU/DMA write-notification interface
+is needed before enabling that cache path. Also observed: current generated
+RAM stores bypass native-code invalidation; that source/emitter gap must not
+be hidden by assuming a cached resource or code body stays unchanged.
+
 The owner rejected a separate donor demo as a handoff. The active acceptance
 target is smooth BIOS and Wind Waker under the integrated machine, with native
 CPU execution, functional native saves and measured sustained cadence/audio.

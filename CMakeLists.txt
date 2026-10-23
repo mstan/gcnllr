@@ -48,14 +48,19 @@ if(GCNLLR_PROFILE STREQUAL "reference")
       TARGET_DIRECTORY gcn_boot PROPERTIES
       INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include"
       COMPILE_DEFINITIONS "GCNLLR_NATIVE_GX_LIBRARY=\"${GCNLLR_NATIVE_GX_LIBRARY_NORMALIZED}\"")
-    foreach(GCNLLR_NATIVE_SOURCE gx.c pe.c)
+    foreach(GCNLLR_NATIVE_SOURCE gx.c pe.c mmio.c)
       set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/${GCNLLR_NATIVE_SOURCE}"
         TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_NATIVE_GX=1)
       set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/${GCNLLR_NATIVE_SOURCE}"
         TARGET_DIRECTORY gcn_boot APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/native_services")
     endforeach()
   endif()
-  target_sources(gcn_runtime_core PRIVATE src/cpu/rel_module.c src/cpu/ipl_wait.c)
+  target_sources(gcn_runtime_core PRIVATE src/cpu/rel_module.c src/cpu/ipl_wait.c
+    src/cpu/ipl_math.c src/cpu/device_batch.c)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(src/cpu/ipl_math.c TARGET_DIRECTORY gcn_runtime_core
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
   if(TARGET gcn_boot AND GCNLLR_HOST STREQUAL "NATIVE")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/dispatch.c"
       TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_NATIVE_IPL_WAIT=1)
@@ -120,6 +125,12 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   add_executable(test_ipl_wait tests/test_ipl_wait.c)
   target_link_libraries(test_ipl_wait PRIVATE gcn_runtime_core)
   add_test(NAME native_ipl_wait_contract COMMAND test_ipl_wait)
+  add_executable(test_ipl_math tests/test_ipl_math.c)
+  target_link_libraries(test_ipl_math PRIVATE gcn_runtime_core)
+  add_test(NAME native_ipl_matrix_contract COMMAND test_ipl_math)
+  add_executable(test_device_batch tests/test_device_batch.c)
+  target_link_libraries(test_device_batch PRIVATE gcn_runtime_core)
+  add_test(NAME native_device_batch_contract COMMAND test_device_batch)
   add_executable(test_native_fifo tests/test_native_fifo.c src/native_services/fifo.c
     third_party/lle/runtime/src/cp.c)
   target_link_libraries(test_native_fifo PRIVATE gcn_runtime_core)

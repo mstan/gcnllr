@@ -65,6 +65,12 @@ code. The combined library includes GPL components; its fixed donor pin and
 binary hash are recorded under the private work root. Nothing here changes
 the redistribution terms of the donor or its dependencies.
 
+`src/cpu/ipl_math.c` adapts the portable 3x4 matrix operations in
+`GXRuntime/graphics/aurora/lib/dolphin/mtx/mtx.c` at the same pinned RecompCore
+revision. Aurora is MIT, Copyright (c) 2022 Luke Street; its retained LICENSE
+applies to this arithmetic adaptation. Firmware binding hashes, guest ABI
+guards and service integration are new code. No firmware body is embedded.
+
 ## Research-only sources
 
 docs/DONORS.md distinguishes candidates from incorporated code. No SA2B,

@@ -23,6 +23,9 @@
 int gcn_dispatch_run(CPUState* ctx, u32 max_blocks);
 /* A strict native build exits nonzero if any required block was missing. */
 int gcn_dispatch_static_failure(void);
+/* Native scheduling barrier before MMIO observations or run termination.
+ * Reference dispatch advances devices every block and this is a no-op. */
+void gcn_dispatch_flush_devices(CPUState* cpu);
 
 /* The recompiled image's entry point (DOLRECOMP_ENTRY_POINT). */
 u32 gcn_dispatch_entry(void);

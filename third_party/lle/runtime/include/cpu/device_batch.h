@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef GCN_DEVICE_BATCH_H
+#define GCN_DEVICE_BATCH_H
+#include "cpu/cpu.h"
+#define GCN_NATIVE_DEVICE_QUANTUM 1024u
+typedef void (*GcnDeviceBatchFn)(void*,u32 dsp_cycles,u32 core_cycles,u64 absolute_cycles);
+typedef struct {
+    void* user;GcnDeviceBatchFn execute;
+    u32 dsp,core;u64 absolute,queued,flushed,calls;
+} GcnDeviceBatch;
+void gcn_device_batch_init(GcnDeviceBatch*,void*,GcnDeviceBatchFn);
+void gcn_device_batch_add(GcnDeviceBatch*,u32 dsp,u32 core,u64 absolute,int force);
+void gcn_device_batch_flush(GcnDeviceBatch*);
+#endif
