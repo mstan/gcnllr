@@ -1,0 +1,6 @@
+[submodule "third_party/bluewake"]
+	path = third_party/bluewake
+	url = https://github.com/chrissotraidis/bluewake.git
+[submodule "third_party/aurora"]
+	path = third_party/aurora
+	url = https://github.com/encounter/aurora.git

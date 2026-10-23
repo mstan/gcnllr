@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MIT
+"""Reproducible reference tools and real-reset IPL generation, without old outputs."""
+from __future__ import annotations
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from common import ROOT, digest, environment, run, work_root, write_json
+
+
+def validate_lowmem(data: bytes) -> None:
+    if len(data) != 0x3000 or bytes.fromhex("4c000064") not in data[0xC00:0xD00]:
+        raise ValueError("IPL did not install a valid low-memory syscall vector")
+
+
+def validate_handoff(data: bytes, descrambled: bytes) -> None:
+    length = 0x16FFE0
+    if len(data) < length or data[:length] != descrambled[0x820:0x820 + length]:
+        raise ValueError("Real BS1 DMA differs from offline descramble")
+
+
+class ReferenceBuild:
+    def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None):
+        self.work = work
+        self.base = work / "reference"
+        self.build = self.base / "build"
+        self.logs = self.base / "logs"
+        self.env = environment(work)
+        self.jobs = jobs
+        self.vulkan = vulkan
+        self.aurora = aurora
+        self.suffix = ".exe" if os.name == "nt" else ""
+        self.cmake = shutil.which("cmake", path=self.env["PATH"])
+        if not self.cmake:
+            raise RuntimeError("CMake is required")
+
+    def command(self, tag: str, args: list, env: dict | None = None, allow_failure=False):
+        return run(args, env=env or self.env, log=self.logs / (tag + ".log"),
+                   allow_failure=allow_failure)
+
+    def configure(self, generated: Path | None = None, title: Path | None = None,
+                  dol: Path | None = None):
+        args = [self.cmake, "-S", ROOT, "-B", self.build, "-G", "Ninja",
+                "-DGCNLLR_PROFILE=reference", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+                "-DGCN_DSP_LTO=OFF", f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
+                f"-DPython3_EXECUTABLE={sys.executable}",
+                f"-DGCN_WITH_GENERATED={'ON' if generated else 'OFF'}"]
+        args += [f"-DGCNLLR_HOST={'AURORA' if self.aurora else 'REFERENCE'}"]
+        if self.aurora:
+            args += [f"-DGCNLLR_DISPLAY_LIBRARY={self.aurora}"]
+        if os.name == "nt":
+            toolchain = Path(r"C:\msys64\mingw64\bin")
+            args += [f"-DCMAKE_C_COMPILER={toolchain / 'gcc.exe'}",
+                     f"-DCMAKE_CXX_COMPILER={toolchain / 'g++.exe'}",
+                     f"-DCMAKE_MAKE_PROGRAM={toolchain / 'ninja.exe'}"]
+        if generated:
+            args += [f"-DGCN_GENERATED_DIR={generated}"]
+        args += [f"-DGCN_TITLE_GENERATED_DIR={title or ''}", f"-DGCN_TITLE_DOL={dol or ''}"]
+        self.command("configure", args)
+
+    def compile(self, target: str | None = None):
+        args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
+        if target:
+            args += ["--target", target]
+        self.command("compile-" + (target or "all"), args)
+
+    @property
+    def runner(self) -> Path:
+        name = "gcnllr-bios-aurora" if self.aurora else "gcnllr-reference"
+        return self.build / "reference/runtime" / (name + self.suffix)
+
+    def generate(self, image: Path, output: Path, base: str, entry: str,
+                 segments: list[tuple[str, Path]] | None = None):
+        compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
+        args = [compiler, "--gamecube-ipl", image, output, "--base", base,
+                "--entry", entry, "--chunk-instructions", "1024", "-j", self.jobs]
+        for address, path in segments or []:
+            args += ["--segment", address + ":" + str(path)]
+        self.command("generate-" + output.name, args)
+        headers = list(output.rglob("generated.h"))
+        if len(headers) != 1:
+            raise RuntimeError(f"Expected one generated IPL tree under {output}")
+        return headers[0].parent
+
+    def firmware(self, bios: Path):
+        for name, size in (("ipl.bin", 2097152), ("dsp_rom.bin", 8192), ("dsp_coef.bin", 4096)):
+            path = bios / name
+            if not path.is_file() or path.stat().st_size != size:
+                raise ValueError(f"Expected {name}: {size} bytes in {bios}")
+        inputs = {name: digest(bios / name) for name in ("ipl.bin", "dsp_rom.bin", "dsp_coef.bin")}
+        source_key = digest(ROOT / "third_party/lle/recompiler/src/backend/emitter.c")
+        identity = {"firmware": inputs, "emitter": source_key, "bootstrap_version": 1}
+        stamp = self.base / "ipl.json"
+        if stamp.is_file():
+            previous = json.loads(stamp.read_text())
+            generated = Path(previous["generated"])
+            if previous.get("identity") == identity and (generated / "generated.h").is_file():
+                self.configure(generated)
+                self.compile("gcn_boot")
+                print("Reusing content-identified IPL generated tree")
+                return
+        generation = self.base / ("ipl-" + inputs["ipl.bin"][:12])
+        generation.mkdir(parents=True, exist_ok=True)
+        descrambled, payload = generation / "descr.bin", generation / "bs2.bin"
+        self.command("descramble", [self.build / ("ipl_descramble" + self.suffix),
+                                   bios / "ipl.bin", "-o", descrambled, "--bs2", payload])
+        # Compile only BS1 first. Every subsequent instruction not in this tiny
+        # module executes in the maintained interpreter, from the bytes BS1
+        # actually DMA-loaded. This avoids the old circular stage-two build.
+        bs1 = generation / "bs1.bin"
+        bs1.write_bytes(descrambled.read_bytes()[0x100:0x800])
+        bootstrap = self.generate(bs1, generation / "bootstrap", "0xFFF00100", "0xFFF00100")
+        self.configure(bootstrap)
+        self.compile("gcn_boot")
+        handoff = generation / "handoff.bin"
+        env = dict(self.env, GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(descrambled),
+                   GCN_STOP_AT_BS1_HANDOFF="1", GCN_WINDOW="0", GCN_AUDIO="0",
+                   GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
+                   GCN_MEM_DUMP=f"0x81300000:0x1B0000:{handoff}", GCN_GX_BACKEND="software",
+                   GCN_INTERP_JOURNAL=str(generation / "bootstrap-misses.jsonl"))
+        self.command("true-reset-handoff", [self.runner, bios / "ipl.bin", "5000000"], env)
+        validate_handoff(handoff.read_bytes(), descrambled.read_bytes())
+        # The real reset boot installed stage two. Run it until it has installed
+        # the exception vectors; never supply synthetic low-memory handlers.
+        postdma, lowmem = generation / "postdma.bin", generation / "lowmem.bin"
+        env.pop("GCN_STOP_AT_BS1_HANDOFF")
+        env["GCN_MEM_DUMP"] = f"0x81200000:0x270000:{postdma};0x80000000:0x3000:{lowmem}"
+        # A bounded bootstrap may stop at the first exception; validate actual
+        # captured code and vectors rather than treating its status as success.
+        self.command("true-reset-vectors", [self.runner, bios / "ipl.bin", "5000000"], env, allow_failure=True)
+        validate_lowmem(lowmem.read_bytes())
+        actual_stage2 = postdma.read_bytes()[0x100000:0x100004]
+        if actual_stage2 != handoff.read_bytes()[:4]:
+            raise ValueError("Post-DMA stage two changed unexpectedly")
+        generated = self.generate(postdma, generation / "complete", "0x81200000", "0x81200150",
+                                  [("0x80000000", lowmem), ("0xFFF00100", bs1)])
+        self.configure(generated)
+        self.compile("gcn_boot")
+        write_json(stamp, {"identity": identity, "generated": str(generated),
+                           "real_bs1_dma": "passed", "installed_syscall_vector": "passed"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-root", required=True)
+    parser.add_argument("--bios", type=Path)
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--software", action="store_true")
+    parser.add_argument("--aurora-library", type=Path)
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software, args.aurora_library)
+    build.configure()
+    build.compile()
+    if args.bios:
+        build.firmware(args.bios.resolve())
+
+
+if __name__ == "__main__":
+    main()

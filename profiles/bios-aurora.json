@@ -1,0 +1,10 @@
+{
+  "id": "bios-aurora",
+  "implementation": "native IPL CPU and devices with upstream Aurora display/input",
+  "boot_route": "reset-bs1-bs2-ipl-di-apploader-title",
+  "selection": "build-time",
+  "cpu": "same native generated IPL CPU as reference; reported coverage fallback",
+  "graphics": "LLE GX rendering and real VI fields, native Aurora display",
+  "hle_scope": "opt-in host display/input boundary; no whole-GX HLE or performance claim",
+  "qualification": "unverified; see STATUS.md"
+}

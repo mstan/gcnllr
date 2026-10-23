@@ -1,0 +1,81 @@
+# Machine reference and native implementations
+
+gcnllr is a new repository with a fresh orchestration/build layer. Its first
+implementation uses substantial donors rather than rebuilding their useful
+systems. The owner explicitly authorizes whole-runtime forks, changed APIs,
+and one HLE implementation owning several low-level systems.
+
+Owner clarification, 2026-10-23: the primary architecture is a static/native
+CPU executing the real BIOS boot sequence, with Aurora preferred for native
+graphics/services. ModernGekko is not the architecture. HLE is an explicit
+opt-in build choice, satisfying interchangeable LLE outcomes with freedom to
+change internals. BlueWake is a separate donor/comparison workload; its useful
+code does not authorize replacing the real BIOS route with direct-title boot.
+The native CPU in the reference is already compiled host code; "reference"
+does not mean an interpreter-only product. Interpreter misses remain visible
+development coverage, not a completed static-CPU claim.
+
+## Ownership
+
+| Boundary | Reference implementation | Native Wind Waker implementation |
+|---|---|---|
+| Reset and boot | Real reset at `0xFFF00100`, BS1, DMA-loaded BS2/IPL | Donor direct-title startup; does not establish IPL continuity |
+| Gekko | Corrected DolRecomp C, actual guest state, reported interpreter fallback | Donor AOT module and its CPU/service adapters |
+| Memory, exceptions and execution | MEM1 aliases, locked cache, MMIO, PI/decrementer and device progression in imported LLE runtime | GXRuntime memory, exception, event and host service ownership |
+| Graphics | GX FIFO → CP/XF/BP/PE → software EFB/XFB; optional Vulkan | GXRuntime/Aurora native command, resource and rendering stack |
+| Audio | DSP LLE, real microcode/ROM, ARAM and AI/DMA | Donor DSP services and host audio |
+| Firmware peripherals | EXI mask ROM, SRAM, RTC, memory cards; SI; DI | Native card/disc/input service ownership and title startup state |
+| Persistence | Raw card and SRAM images inside an explicit session directory | Donor card format inside its isolated session directory |
+| Host and diagnostics | Win32 presenter/audio and localhost debug server | BlueWake host and its capture/input/measurement surface |
+
+The reference is a bounded functioning floor, not a claim of exhaustive
+hardware emulation. Its existing code was salvaged for needed behavior and
+tests, not as authority for old HLE restrictions. The currently vendored
+Windows reference host needs portability work; portable CPU/compiler tests
+and a native donor Linux route are distinct from a validated Linux IPL host.
+
+## Boot construction
+
+The cold build starts with only the owner's firmware and tracked sources:
+
+1. Build the compiler, descrambler and ROM-free tests.
+2. Descramble the supplied IPL and compile its small BS1 ROM body.
+3. Execute the real reset boot and compare actual BS1 DMA output with the
+   offline descramble. No old generated tree is used.
+4. Run that bootstrap with actual interpreter execution of loaded stage two;
+   capture the guest-installed exception handlers and post-DMA code.
+5. Compile the loaded code, handlers and BS1 into the final native IPL module.
+
+This avoids the old circular build which needed a functioning stage-two
+module to obtain the bytes needed to compile that same module. The bootstrap
+does not manufacture handlers or use a captured menu as initialization data.
+
+All generated trees and dependency/build caches are outside the source tree.
+The fixed donor revisions are in `donors.lock.json`; BlueWake retains its own
+transitive dependency lock. Its modern runtime is an eligible donor despite
+its RecompCore/ModernGekko ancestry. No claim of an independent oracle follows
+from comparing two Dolphin-derived implementations.
+
+## Native service policy
+
+Use the larger boundary when it removes meaningful cost: graphics submission,
+resource ownership, audio mixing, thread/event services or an entire runtime.
+Callers determine which state, results and ordering matter. Private LLE state
+does not become an HLE obligation solely because it exists in the reference.
+
+Neither implementation must execute alongside the other in the product.
+Both may share parsers, tests or low-level helpers. Their source/build/cache
+identities remain separate. Promote HLE only with exercised contract and
+performance evidence; preserve useful experiments without claiming speedups.
+
+## Coverage
+
+The reference records actual native misses by content identity. Its AOT module
+activation verifies live guest code before entering a native chunk. Disc/title
+profiles must match the actual binary revision, not merely a game name.
+The native donor's reported fallback and generated coverage need separate
+measurement. A strict-AOT acceptance gate is distinct from a game boot gate.
+
+Current-build snapshots may support debugging. Cross-version/backend snapshot
+compatibility, live HLE/LLE migration and product dual execution are not goals.
+Native in-game progress remains a persistence contract.

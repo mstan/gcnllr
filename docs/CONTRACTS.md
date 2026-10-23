@@ -1,0 +1,73 @@
+# Caller contracts and acceptance
+
+## Build and title identity
+
+`reference` and `windwaker-comparison` are fixed build profiles. CMake rejects
+unknown profiles. The native adapter checks the exact BlueWake commit, and
+the donor builder checks RecompCore/DolRecomp pins and its generated-source
+digest. Local receipts record firmware/disc identity and the actual route.
+An alternate donor can implement the same observable service contract without
+sharing a CPU struct, scheduler, private memory representation or device graph.
+
+For a new title: provide disc ID/revision, verified executable/module hashes,
+relocation/binding information and reproducible routes in a title profile.
+Shared bodies must not embed a game's guessed addresses. A recognized SDK
+name is not proof of a compatible ABI or complete behavior.
+
+## Firmware and devices
+
+The firmware floor must execute real reset, BS1, BS2 and device-visible boot
+operations. Disc insertion/detection and the apploader transition are separate
+checks. Native direct-title initialization is allowed, but cannot close those
+checks. Missing/unsupported device work must report failure honestly.
+
+At replacement boundaries validate needed arguments/registers, guest-buffer
+layout/ownership, returned results/errors, caller continuation, callbacks,
+ordering, lifecycle, persistence and required timing. Internal instructions,
+scratch registers and unobserved device steps may differ in HLE. A whole
+replacement can own the consumers of formerly shared internal state.
+
+## Graphics and audio
+
+Graphics contracts include actual geometry/state, texture contents, resource
+lifetime, EFB copies/readback, completions and framebuffer publication. No
+skipped draws or captured-frame substitution. Exact reference regressions
+and tolerant HLE visual comparison are different evidence.
+
+Audio contracts include decoded content, queues/cursors, completion and
+ordering, guest-visible progress and sustained delivery. A dummy host sink
+can validate emulation silently; it does not prove audible quality. Owner
+playtests use normal audio.
+
+## Persistence
+
+Preserve real SRAM and native game progress. Test destructive card operations
+only on copies. Validate file structure/checksums, guest results and reload
+after restart. Do not initialize a fresh successful result in place of a
+failed read/write. Current-build load/rewind correctness matters; old snapshot
+compatibility does not.
+
+## Diagnostics and qualification
+
+The reference uses newline-delimited JSON over localhost, port 4381 by default:
+`{"id":1,"cmd":"ping"}`. `tools/gcnllr.py probe` validates success/error
+responses. Useful commands: `get_registers`, `read_ram`, `screenshot`,
+`set_input`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
+`mmio_dump`, `event_dump`, `pc_seen`, `checkpoint_arm`, `checkpoint_resume`,
+`insert_disc`, `eject_disc`, `quit`. See imported debug source for parameter
+details; screenshots are actual decoded guest XFBs.
+
+The native donor retains its own input scripts, player probes, audio capture,
+retrace limits and framebuffer captures. An adapter need not impersonate the
+reference debug wire format to validate the same behavior.
+
+Record passed, failed and unverified checks. Screenshots plus advancing guest
+execution/framebuffer publications establish visible progress. Also inspect
+input response, transitions, persistent saves and repeated route completion.
+Count game frames, guest speed, presents, frame-time tails, audio underruns
+and fallback execution separately. Wind Waker's baseline is 30 Hz game logic;
+interpolation does not establish native simulation throughput.
+
+For broad future content audits, derive routes from actual stage/room tables,
+use systematic positioning cheats, and retain per-location evidence. Position
+cheats may not set success flags for the transition or mechanic under test.

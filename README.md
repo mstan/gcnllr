@@ -1,0 +1,84 @@
+# gcnllr
+
+GameCube low-level recompiler: a maintained real-IPL machine reference and
+build-selected native/HLE implementations for practical play.
+
+The first workload is **The Legend of Zelda: The Wind Waker**, USA `GZLE01`,
+revision 0. The main machine executes the real IPL and hardware boot path with
+native generated CPU code. Upstream Aurora is the preferred native graphics
+and service foundation. HLE is opt-in at build time, behind interchangeable
+LLE caller contracts. The separate pinned BlueWake build is a comparison
+workload and donor source, not the project's machine architecture.
+
+This is an engineering project. Build success, firmware boot, a game scene and
+full-game compatibility are separate claims. Read [STATUS.md](STATUS.md) for
+what has actually been checked.
+
+## Build
+
+Clone with submodules, or run `git submodule update --init --depth 1` after a
+source checkout. On Windows, the reference requires MSYS2 MinGW64 GCC, CMake,
+Ninja and Python 3.10+. The native donor requires Visual Studio's C++ workload
+and clang 17+, CMake 3.25+ and Ninja. Compiler executables remain in their
+installed locations; generated data goes to the explicit work root.
+
+```powershell
+# ROM-free reference compiler, device and contract checks
+py -3 tools/gcnllr.py build reference --work-root G:/Temp/Codex/gcnllr
+py -3 tools/gcnllr.py test --work-root G:/Temp/Codex/gcnllr
+
+# Real-reset IPL: supply your own ipl.bin, dsp_rom.bin and dsp_coef.bin
+py -3 tools/gcnllr.py build reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware
+
+# Explicit native Aurora display/input for that same BIOS/runtime path
+py -3 tools/gcnllr.py build bios-aurora --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware
+
+# Native Wind Waker, translated locally from your disc
+py -3 tools/gcnllr.py build windwaker-comparison --work-root G:/Temp/Codex/gcnllr --disc F:/path/to/GZLE01.iso
+```
+
+The native build defaults to a portable x86-64 ISA, two compiler jobs, no PGO
+training, no gameplay mods and no interpolation. It fetches pinned dependencies
+and uses the donor's actual source builder. Its generated module and packaged
+disc copy are private local outputs and must not be published.
+
+`bios-aurora` initially replaces display/input at the real VI field boundary.
+It retains LLE GX rendering and is not a whole-GX HLE or speedup claim. Its
+upstream Aurora library uses an isolated C ABI with the MinGW native CPU build.
+
+## Run and inspect
+
+```powershell
+# Automated reference run: muted, no foreground window, localhost diagnostics
+py -3 tools/gcnllr.py run reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session menu --duration 120
+py -3 tools/gcnllr.py probe ping
+py -3 tools/gcnllr.py probe screenshot --params '{"path":"G:/Temp/Codex/gcnllr/menu.ppm"}'
+
+# Native game: automated headless route with real input events
+py -3 tools/gcnllr.py run windwaker-comparison --work-root G:/Temp/Codex/gcnllr --disc F:/path/to/GZLE01.iso --bios F:/path/to/firmware --session opening --opening
+
+# Owner handoff: normal window and audio
+py -3 tools/gcnllr.py run reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session playtest --playtest --gpu
+```
+
+`--gpu` uses the real renderer. A headless semantic run cannot establish
+rendering, presentation cadence or audible quality. Each session records its
+profile, boot route and logs under the work root. `--playtest` enables audio;
+ordinary automated launches are muted. Native and reference are separate
+build products; there is no runtime HLE/LLE selector or live state handoff.
+
+The reference's debug protocol supports screenshots, raw controller injection,
+CPU/RAM/device queries, coverage journals and audio/presentation observations.
+The native donor has its own playback, capture and diagnostic surfaces. The
+interfaces are described in [docs/CONTRACTS.md](docs/CONTRACTS.md).
+
+## Architecture and licensing
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/DONORS.md](docs/DONORS.md), [docs/HLE.md](docs/HLE.md) and
+[THIRD_PARTY.md](THIRD_PARTY.md).
+
+New original code is MIT. Imported reference and native implementations retain
+their own licenses, including GPL. The MIT root license does not relicense
+third-party code or GPL-containing binaries. No firmware, game code/data,
+user saves or generated guest code belongs in this repository.

@@ -1,0 +1,15 @@
+{
+  "id": "windwaker-comparison",
+  "implementation": "third_party/bluewake",
+  "disc_id": "GZLE01",
+  "revision": 0,
+  "boot_route": "donor-direct-title",
+  "selection": "build-time",
+  "cpu": "AOT with donor-reported cold fallback",
+  "graphics": "GXRuntime and Aurora",
+  "audio": "donor native DSP services",
+  "game_hz": 30,
+  "interpolation": false,
+  "gameplay_mods": false,
+  "qualification": "see STATUS.md; direct-title progress does not prove IPL boot"
+}

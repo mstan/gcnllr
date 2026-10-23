@@ -1,0 +1,11 @@
+{
+  "id": "reference",
+  "implementation": "third_party/lle",
+  "boot_route": "reset-bs1-bs2-ipl-di-apploader-title",
+  "selection": "build-time",
+  "cpu": "portable generated C with reported interpreter coverage fallback",
+  "graphics": "software reference; optional exact Vulkan implementation",
+  "audio": "DSP LLE",
+  "persistence": "raw GameCube cards and SRAM/RTC",
+  "qualification": "see STATUS.md; not exhaustive hardware coverage"
+}

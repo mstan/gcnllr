@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: MIT
+"""Build, run and inspect the fixed gcnllr execution profiles."""
+from __future__ import annotations
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from common import ROOT, digest, environment, run, work_root, write_json
+
+
+def request(port: int, command: str, **params):
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.settimeout(30)
+        sock.sendall((json.dumps({"id": 1, "cmd": command, **params}) + "\n").encode())
+        with sock.makefile("rb") as reader:
+            response = reader.readline(8 * 1024 * 1024)
+        if not response.endswith(b"\n"):
+            raise RuntimeError("Incomplete or oversized debug response")
+        decoded = json.loads(response)
+        if not decoded.get("ok"):
+            raise RuntimeError(decoded.get("error", "Debug command failed"))
+        return decoded
+
+
+def launch(args, work: Path):
+    env = environment(work, playback=args.playtest)
+    data = work / "sessions" / args.session
+    data.mkdir(parents=True, exist_ok=True)
+    if args.profile in ("reference", "bios-aurora"):
+        if not args.bios:
+            raise ValueError("reference run requires --bios")
+        bios = args.bios.resolve()
+        name = "gcnllr-bios-aurora.exe" if args.profile == "bios-aurora" else "gcnllr-reference.exe"
+        executable = work / "reference/build/reference/runtime" / name
+        stamp = json.loads((work / "reference/ipl.json").read_text())
+        for firmware, expected in stamp["identity"]["firmware"].items():
+            if digest(bios / firmware) != expected:
+                raise ValueError(f"Firmware identity differs from compiled IPL: {firmware}")
+        image = Path(stamp["generated"]).parents[1] / "descr.bin"
+        env.update(GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(image),
+                   GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
+                   GCN_SRAM_FILE=str(data / "SRAM.raw"), GCN_MEMCARD_A=str(data / "MemoryCardA.raw"),
+                   GCN_WINDOW="1" if args.playtest else "0", GCN_THROTTLE="1" if args.playtest else "0",
+                   GCN_DEBUG_PORT=str(args.port), GCN_RTC_FIXED="803433600",
+                   GCN_INTERP_JOURNAL=str(data / "native-misses.jsonl"),
+                   GCN_GX_BACKEND="vulkan" if args.gpu else "software")
+        if args.disc:
+            env["GCN_DISC"] = str(args.disc.resolve())
+        if args.profile == "bios-aurora":
+            display_data, display_cache = data / "display", work / "aurora/cache"
+            display_data.mkdir(parents=True, exist_ok=True)
+            display_cache.mkdir(parents=True, exist_ok=True)
+            env.update(GCN_WINDOW="1", GCNLLR_BACKGROUND="0" if args.playtest else "1",
+                       GCNLLR_DISPLAY_DATA=str(display_data), GCNLLR_DISPLAY_CACHE=str(display_cache))
+        command = [executable, bios / "ipl.bin", "0"]
+        cwd = work
+    else:
+        base = work / "native"
+        executable = base / "BlueWake/BlueWake.exe"
+        if not args.disc:
+            raise ValueError("windwaker-comparison run requires --disc")
+        env.update(BLUEWAKE_DATA_DIR=str(data), BLUEWAKE_NO_DIALOG="1",
+                   BLUEWAKE_DOL=str(base / "game/main.dol"), BLUEWAKE_RELS_DIR=str(base / "game/rels"),
+                   BLUEWAKE_DISC=str(args.disc.resolve()), BLUEWAKE_MAX_RETRACES=str(args.retraces),
+                   BLUEWAKE_WALL_PACE="1" if args.playtest else "0", BLUEWAKE_PLAYER_PROBE="1",
+                   DOL_AURORA_FRAME_INTERP="0")
+        if args.bios:
+            env.update(BLUEWAKE_DSP_IROM=str(args.bios.resolve() / "dsp_rom.bin"),
+                       BLUEWAKE_DSP_COEF=str(args.bios.resolve() / "dsp_coef.bin"))
+        if not args.gpu and not args.playtest:
+            env["BLUEWAKE_RENDERER"] = "headless"
+        if args.opening:
+            spec = importlib.util.spec_from_file_location("donor_builder", ROOT / "third_party/bluewake/scripts/windows/build.py")
+            donor = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(donor)
+            # Use the donor's public input-playback fixture, not success flags.
+            confirms = [f"{n}:0x0100:2" for n in range(17800, 22001, 150)]
+            env.update(BLUEWAKE_PAD_BUTTONS="0x0100", BLUEWAKE_PAD_PULSE_ON_TITLE_READY="1",
+                       BLUEWAKE_PAD_PULSE_LENGTH="2", BLUEWAKE_PAD_CONFIRM_EVENT="any",
+                       BLUEWAKE_PAD_SCRIPT=",".join(confirms + donor.Builder.TRAINING_RUN))
+        command = [executable, "--disc", args.disc.resolve(), "--module", base / "BlueWake/gGZLE01_recomp.dll",
+                   "--no-smooth", "--no-mouse-camera", "--aspect", "4:3", "--window", "800x600", "--scale", "1"]
+        cwd = executable.parent
+    if not executable.is_file():
+        raise FileNotFoundError(f"Build {args.profile} first: missing {executable}")
+    write_json(data / "session.json", {"profile": args.profile, "command": list(map(str, command)),
+                                      "boot_route": "donor-direct-title" if args.profile == "windwaker-comparison" else "real-ipl",
+                                      "playback": args.playtest, "headless": not args.gpu and not args.playtest,
+                                      "qualification": "unverified"})
+    print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
+    start = time.monotonic()
+    with (data / "run.log").open("wb") as output:
+        process = subprocess.Popen(list(map(str, command)), env=env, cwd=cwd, stdout=output,
+                                   stderr=subprocess.STDOUT,
+                                   creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        try:
+            while process.poll() is None:
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    print(f"Session {args.session}: {time.monotonic()-start:.0f}s; PID {process.pid}", flush=True)
+                if args.duration and time.monotonic() - start >= args.duration and process.poll() is None:
+                    if args.profile != "windwaker-comparison":
+                        request(args.port, "quit")
+                        process.wait(timeout=30)
+                    else:
+                        process.terminate()
+                        process.wait(timeout=30)
+                    break
+        except BaseException:
+            process.terminate()
+            process.wait()
+            raise
+    write_json(data / "result.json", {"returncode": process.returncode, "wall_seconds": time.monotonic()-start,
+                                     "qualification": "unverified; review frames, liveness, audio and route evidence"})
+    print(f"Exited {process.returncode}; evidence: {data}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    inspect = commands.add_parser("inspect")
+    inspect.add_argument("--profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    build = commands.add_parser("build")
+    build.add_argument("profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    build.add_argument("--work-root", required=True)
+    build.add_argument("--bios", type=Path)
+    build.add_argument("--disc", type=Path)
+    build.add_argument("--jobs", type=int, default=2)
+    test = commands.add_parser("test")
+    test.add_argument("--work-root", required=True)
+    launch_parser = commands.add_parser("run")
+    launch_parser.add_argument("profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    launch_parser.add_argument("--work-root", required=True)
+    launch_parser.add_argument("--bios", type=Path)
+    launch_parser.add_argument("--disc", type=Path)
+    launch_parser.add_argument("--session", default="default")
+    launch_parser.add_argument("--port", type=int, default=4381)
+    launch_parser.add_argument("--duration", type=int, default=0)
+    launch_parser.add_argument("--retraces", type=int, default=23000)
+    launch_parser.add_argument("--opening", action="store_true")
+    launch_parser.add_argument("--gpu", action="store_true")
+    launch_parser.add_argument("--playtest", action="store_true")
+    probe = commands.add_parser("probe")
+    probe.add_argument("debug_command")
+    probe.add_argument("--port", type=int, default=4381)
+    probe.add_argument("--params", type=json.loads, default={})
+    args = parser.parse_args()
+    if args.command == "inspect":
+        files = [ROOT / "profiles" / (args.profile + ".json")] if args.profile else sorted((ROOT / "profiles").glob("*.json"))
+        print(json.dumps([json.loads(path.read_text()) for path in files], indent=2))
+        return
+    if args.command == "probe":
+        print(json.dumps(request(args.port, args.debug_command, **args.params), indent=2))
+        return
+    work = work_root(args.work_root)
+    env = environment(work)
+    if args.command == "build":
+        script = "native_build.py" if args.profile == "windwaker-comparison" else "reference_build.py"
+        command = [sys.executable, ROOT / "tools" / script, "--work-root", work, "--jobs", args.jobs]
+        if args.profile != "windwaker-comparison":
+            if args.bios:
+                command += ["--bios", args.bios]
+            if args.profile == "bios-aurora":
+                from aurora_build import build as build_display
+                library = build_display(work, args.jobs)
+                command += ["--aurora-library", library]
+        else:
+            if not args.disc:
+                parser.error("windwaker-comparison requires --disc")
+            command += ["--disc", args.disc, "--out", work / "native"]
+        subprocess.run(list(map(str, command)), env=env, check=True)
+    elif args.command == "test":
+        ctest = shutil.which("ctest", path=env["PATH"])
+        run([ctest, "--test-dir", work / "reference/build", "--output-on-failure"], env=env,
+            log=work / "reference/logs/ctest.log")
+        print((work / "reference/logs/ctest.log").read_text())
+    elif args.command == "run":
+        if Path(args.session).name != args.session or args.session in (".", ".."):
+            parser.error("--session must be a simple directory name")
+        launch(args, work)
+
+
+if __name__ == "__main__":
+    main()

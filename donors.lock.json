@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "aurora": {
+    "url": "https://github.com/encounter/aurora.git",
+    "commit": "8e356df6ea1882bbcd551d0b913ff4993cfab309",
+    "path": "third_party/aurora", "license": "MIT",
+    "role": "Preferred native graphics/service foundation; not ModernGekko"
+  },
+  "bluewake": {
+    "url": "https://github.com/chrissotraidis/bluewake.git",
+    "commit": "99ac007bd73477aa617f237c695cc27759135d9f",
+    "path": "third_party/bluewake", "license": "GPL-3.0-or-later",
+    "role": "Separate Wind Waker comparison runtime and real source builder; not the machine foundation",
+    "dependencies": "third_party/bluewake/config/dependencies.lock.json"
+  },
+  "lle": {
+    "url": "https://github.com/mstan/gcnlle.git",
+    "commit": "7587800726afe815ceaca0e75c50fc66a783a8b4",
+    "path": "third_party/lle", "license": "GPL-3.0 with component exceptions",
+    "role": "Selected reference CPU, devices, DSP, renderer and tests",
+    "imported": ["runtime", "recompiler", "tools/ipl_descramble", "oracle/trace_format.h", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+  }
+}

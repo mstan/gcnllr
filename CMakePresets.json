@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "reference", "generator": "Ninja",
+      "binaryDir": "$env{GCNLLR_WORK_ROOT}/reference/build",
+      "cacheVariables": {
+        "GCNLLR_PROFILE": "reference", "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GCN_VULKAN": "ON", "GCN_DSP_LTO": "OFF"
+      },
+      "condition": {"type": "notEquals", "lhs": "$env{GCNLLR_WORK_ROOT}", "rhs": ""}
+    },
+    {
+      "name": "windwaker-comparison", "generator": "Ninja",
+      "binaryDir": "$env{GCNLLR_WORK_ROOT}/windwaker-comparison/build",
+      "cacheVariables": {
+        "GCNLLR_PROFILE": "windwaker-comparison", "GCNLLR_DISC": "$env{GCNLLR_DISC}"
+      },
+      "condition": {"type": "notEquals", "lhs": "$env{GCNLLR_WORK_ROOT}", "rhs": ""}
+    }
+  ],
+  "buildPresets": [
+    {"name": "reference", "configurePreset": "reference", "jobs": 2},
+    {"name": "windwaker-comparison", "configurePreset": "windwaker-comparison", "jobs": 2}
+  ],
+  "testPresets": [
+    {"name": "reference", "configurePreset": "reference", "output": {"outputOnFailure": true}}
+  ]
+}
