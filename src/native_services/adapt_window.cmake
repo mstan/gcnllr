@@ -129,6 +129,15 @@ string(REPLACE "${_gcnllr_copy_guard}" "it == g_efbCopyTextures.end() || !it->se
   _gcnllr_draw "${_gcnllr_draw}")
 string(REPLACE "gxc::encode_efb_copy(cmd.format" "gcnllr::encode_native_copy(cmd.format"
   _gcnllr_draw "${_gcnllr_draw}")
+# An unavailable dirty epoch cannot qualify an unchanged EFB shadow. Our
+# machine materializes the copy in MEM1; decode/hash those actual bytes.
+set(_gcnllr_shadow_guard "!efbIt->second.memory_epoch_valid ||")
+string(FIND "${_gcnllr_draw}" "${_gcnllr_shadow_guard}" _gcnllr_shadow_offset)
+if(_gcnllr_shadow_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned EFB shadow coherence guard differs")
+endif()
+string(REPLACE "${_gcnllr_shadow_guard}" "efbIt->second.memory_epoch_valid &&"
+  _gcnllr_draw "${_gcnllr_draw}")
 string(PREPEND _gcnllr_draw "#include \"${CMAKE_CURRENT_LIST_DIR}/texture_encode.hpp\"\n")
 set(_gcnllr_draw_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gxcore_draw.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_draw_path}" CONTENT "${_gcnllr_draw}" @ONLY)

@@ -90,6 +90,21 @@ a build-selected HLE scheduling approximation, not an omitted command path.
 Native FIFO tests compare CP state against individual chunk consumption and
 exercise wraparound, breakpoint, disable, invalid-range and submission failure.
 
+Native texture reuse uses machine-owned MEM1 write epochs. The Windows native
+build allocates MEM1 with OS write-watch so raw generated stores, block copies
+and DMA writes all participate, without requiring every writer to call a dirty
+hook. Queries run on the emulation owner thread; shared page versions retain
+changes across overlapping queries. The service memoizes queries only within
+a synchronous FIFO entry and discards that memo after its own GPU-to-MEM1
+writes. Unavailable tracking, other hosts and the reference allocation retain
+actual-content hashing. An unknown epoch cannot qualify an unchanged EFB-copy
+shadow. The GPU contract checks generation reuse, CPU rewrites affecting the
+next actual draw, and the content-hash fallback. Cache counters accompany the
+run log; these checks alone do not establish BIOS speed.
+The native build fixes device/DSP execution to the synchronous path. The old
+experimental `GCN_DSP_THREAD` setting cannot enable a concurrent MEM1 writer
+under this service contract.
+
 GPU readback uses a reusable staging buffer and actual completion-event waits.
 Windows deadline-bearing CPU/render threads request MMCSS Games scheduling,
 reverted on the same threads at shutdown. Other hosts retain their normal
@@ -114,6 +129,11 @@ publications, host-present intervals and audio queue/underrun counters.
 `frame-times.csv` records actual completed presents. VI cadence alone does
 not establish firmware rendering cadence, and a nonzero WAV does not prove
 continuous delivery or fidelity.
+On Windows, `execution_state.host_thread_cpu_ns` records emulation-thread
+user/kernel CPU time at the query boundary when `host_thread_cpu_available`
+is true. Endpoint deltas help separate CPU work from elapsed waiting or host
+preemption; they exclude the render worker and are not a system-wide load
+measurement. The execution hot path does not collect this diagnostic.
 
 The gate remains incomplete until cold boot and all exercised BIOS screens
 show clean, responsive output with sustained normal guest speed, no missing

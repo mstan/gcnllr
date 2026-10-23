@@ -20,6 +20,7 @@
 #include "cpu/timing.h"
 #include "debug/rings.h"   /* [gcn-watch] gcn_ring_watch_check */
 #include "memory/memory.h"
+#include "memory/write_epoch.h"
 #include "trace/trace.h"
 
 #include <stdio.h>
@@ -42,7 +43,7 @@ bool cpu_init(CPUState* cpu) {
     gcn_native_code_reset();
 
     cpu->ram_size = GC_MAIN_RAM_SIZE;
-    cpu->ram = (u8*)calloc(1, cpu->ram_size);
+    cpu->ram = gcn_mem1_alloc(cpu->ram_size);
     if (!cpu->ram) {
         fprintf(stderr, "gcn memory: failed to allocate %u bytes for MEM1\n",
                 cpu->ram_size);
@@ -51,7 +52,7 @@ bool cpu_init(CPUState* cpu) {
     if (s_l1_owner && s_l1_owner != cpu) {
         fprintf(stderr,
                 "gcn memory: only one locked-L1 CPU instance is supported\n");
-        free(cpu->ram);
+        gcn_mem1_release(cpu->ram);
         cpu->ram = NULL;
         cpu->ram_size = 0;
         return false;
@@ -61,7 +62,7 @@ bool cpu_init(CPUState* cpu) {
         fprintf(stderr,
                 "gcn memory: failed to allocate %u bytes for locked L1\n",
                 GCN_L1_CACHE_SIZE);
-        free(cpu->ram);
+        gcn_mem1_release(cpu->ram);
         cpu->ram = NULL;
         cpu->ram_size = 0;
         return false;
@@ -95,7 +96,7 @@ bool cpu_alloc_mem2(CPUState* cpu, u32 size) {
 
 void cpu_free(CPUState* cpu) {
     if (cpu->ram) {
-        free(cpu->ram);
+        gcn_mem1_release(cpu->ram);
         cpu->ram = NULL;
     }
     if (cpu->mem2) {

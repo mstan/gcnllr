@@ -74,6 +74,12 @@ GPU copies before ordered PE effects; copied tile rows preserve guest stride
 padding. Window input feeds the existing SI device. Current native GX debug
 snapshots are rejected because GPU resources are not serialized; native game
 memory cards continue through the machine's separate persistence device.
+ABI 3 adds an optional MEM1 write-epoch callback. CPU/DMA writers cannot run
+concurrently with a service entry. A successful query must cover every writer,
+including raw native stores and aliases; unavailable tracking requires hashing
+the actual bytes. A cache entry without a known unchanged epoch cannot retain
+an EFB shadow over modified MEM1. Reference builds retain portable allocation
+and content hashing rather than requiring the Windows optimization.
 
 The native donor retains its own input scripts, player probes, audio capture,
 retrace limits and framebuffer captures. An adapter need not impersonate the

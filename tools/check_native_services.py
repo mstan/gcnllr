@@ -16,14 +16,17 @@ from check_aurora import Pad
 BP=c.CFUNCTYPE(None,c.c_void_p,c.c_uint32,c.c_uint32)
 WRITE=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint32,c.POINTER(c.c_uint8),
                  c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32)
+EPOCH=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint32,c.c_uint32,c.POINTER(c.c_uint64))
 class Config(c.Structure):
     _fields_=[("abi",c.c_uint32),("title",c.c_char_p),("data",c.c_char_p),("cache",c.c_char_p),
               ("hidden",c.c_uint32),("mem1",c.POINTER(c.c_uint8)),("mem1_size",c.c_uint32),
-              ("user",c.c_void_p),("bp",BP),("write",WRITE)]
+              ("user",c.c_void_p),("bp",BP),("write",WRITE),("epoch",EPOCH)]
 class Status(c.Structure):
     _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
               ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
-              ("quit",c.c_uint32),("pad",Pad),("presents",c.c_uint64)]
+              ("quit",c.c_uint32),("pad",Pad),("presents",c.c_uint64),
+              ("generation_hits",c.c_uint64),("hashes",c.c_uint64),
+              ("epoch_queries",c.c_uint64),("epoch_cached",c.c_uint64)]
 START=c.CFUNCTYPE(c.c_int,c.POINTER(Config))
 FIFO=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32)
 DRAIN=c.CFUNCTYPE(c.c_int)
@@ -54,7 +57,8 @@ def main():
     dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
     if dll.gcnllr_native_gx_get_api(999):raise RuntimeError("Unknown native GX ABI accepted")
-    api=dll.gcnllr_native_gx_get_api(2).contents
+    if dll.gcnllr_native_gx_get_api(2):raise RuntimeError("Obsolete native GX ABI accepted")
+    api=dll.gcnllr_native_gx_get_api(3).contents
     mem=(c.c_uint8*(24*1024*1024))()
     copies,events,timeline=[],[],[]
     @BP
@@ -75,8 +79,13 @@ def main():
     data.mkdir(parents=True,exist_ok=True)
     cache=Path(tempfile.mkdtemp(prefix="cold-pipelines-",dir=data))
     (data/"result.json").unlink(missing_ok=True)
-    config=Config(2,b"GameCube graphics contract",str(data).encode(),str(cache).encode(),
-                  1,mem,len(mem),None,bp,copy)
+    epoch_state={"value":1,"available":True}
+    @EPOCH
+    def epoch(user,address,size,result):
+        result[0]=epoch_state["value"]
+        return epoch_state["available"]
+    config=Config(3,b"GameCube graphics contract",str(data).encode(),str(cache).encode(),
+                  1,mem,len(mem),None,bp,copy,epoch)
     result=None
     try:
         print("Native GX: starting real GPU",flush=True)
@@ -216,6 +225,63 @@ def main():
         if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
             raise RuntimeError(f'Two-row texture matrix was discarded: {copies[-1]}')
         result['two_row_texture_matrix']=True
+        # Reusing an unchanged texture must take the generation cache. A raw
+        # CPU rewrite under the same address must affect the very next draw.
+        api.status(c.byref(status));prior_hits=status.generation_hits
+        send_raw(raw);send([(0x52,1<<14),(0x45,2)])
+        api.status(c.byref(status))
+        if status.generation_hits<=prior_hits:raise RuntimeError('Texture generation cache was not used')
+        c.memmove(c.addressof(mem)+tile_address,bytes(32),32);epoch_state['value']+=1
+        send_raw(raw);send([(0x52,1<<14),(0x45,2)])
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[16,128,16,128])):
+            raise RuntimeError('CPU rewrite retained stale cached texels')
+        # Provider unavailable: hashing actual memory is a functioning fallback.
+        epoch_state['available']=False
+        c.memmove(c.addressof(mem)+tile_address,bytes([255]*32),32)
+        send_raw(raw);send([(0x52,1<<14),(0x45,2)])
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
+            raise RuntimeError('Portable hash fallback retained stale texels')
+        api.status(c.byref(status))
+        result.update(texture_generation_cache=True,cpu_texture_rewrite=True,
+                      unavailable_epoch_fallback=True,generation_hits=status.generation_hits,
+                      texture_hashes=status.hashes,epoch_queries=status.epoch_queries,
+                      epoch_cached=status.epoch_cached)
+        # EFB-copy shadows have the same coherence obligation. Sample a real
+        # white GPU copy, then rewrite its tiled MEM1 bytes to black. Cover
+        # both a tracked epoch change and a copy created without an epoch.
+        def rgba_copy(address):
+            send([(0x49,0),(0x4A,(3<<10)|3),(0x4B,address>>5),
+                  (0x4D,2),(0x52,12<<3),(0x45,2)])
+        def sample_rgba(address):
+            send([(0x88,(6<<20)|(3<<10)|3),(0x94,address>>5),
+                  (0x49,0),(0x4A,(479<<10)|639),(0x4B,0x400000>>5),(0x4D,40)])
+            send_raw(raw);send([(0x52,1<<14),(0x45,2)])
+        black_rgba=bytes([255,0])*16+bytes(32)
+        epoch_state['available']=True
+        rgba_copy(0x390000)
+        sample_rgba(0x390000)
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
+            raise RuntimeError('Actual white EFB-copy shadow was not sampled')
+        c.memmove(c.addressof(mem)+0x390000,black_rgba,64);epoch_state['value']+=1
+        sample_rgba(0x390000)
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[16,128,16,128])):
+            raise RuntimeError('Tracked CPU write retained an EFB-copy shadow')
+        # Draw white again from the original I8 tile, then create an EFB
+        # shadow while the provider is unavailable. Unknown is not unchanged.
+        send([(0x88,(1<<20)|(3<<10)|7),(0x94,tile_address>>5)])
+        send_raw(raw)
+        epoch_state['available']=False
+        rgba_copy(0x392000)
+        c.memmove(c.addressof(mem)+0x392000,black_rgba,64)
+        sample_rgba(0x392000)
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[16,128,16,128])):
+            raise RuntimeError('Unknown epoch retained a stale EFB-copy shadow')
+        api.status(c.byref(status))
+        result.update(efb_shadow_cpu_rewrite=True,efb_shadow_unknown_epoch=True,
+                      draws=status.draws,fifo_bytes=status.bytes,readback_ns=status.readback_ns,
+                      texture_copies=status.textures,generation_hits=status.generation_hits,
+                      texture_hashes=status.hashes,epoch_queries=status.epoch_queries,
+                      epoch_cached=status.epoch_cached)
         # A valid aligned list whose last command is truncated must fail parsing,
         # rather than merely exercising the resource alignment guard.
         c.memmove(c.addressof(mem)+0x200000,b"\0"*31+b"\x08",32)

@@ -56,7 +56,10 @@ if(GCNLLR_PROFILE STREQUAL "reference")
     endforeach()
   endif()
   target_sources(gcn_runtime_core PRIVATE src/cpu/rel_module.c src/cpu/ipl_wait.c
-    src/cpu/ipl_math.c src/cpu/device_batch.c)
+    src/cpu/ipl_math.c src/cpu/device_batch.c src/cpu/write_epoch.c)
+  if(GCNLLR_HOST STREQUAL "NATIVE")
+    target_compile_definitions(gcn_runtime_core PRIVATE GCNLLR_WRITE_WATCH=1)
+  endif()
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(src/cpu/ipl_math.c TARGET_DIRECTORY gcn_runtime_core
       PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -64,6 +67,10 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   if(TARGET gcn_boot AND GCNLLR_HOST STREQUAL "NATIVE")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/dispatch.c"
       TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_NATIVE_IPL_WAIT=1)
+    # The service owns a synchronous FIFO entry: no device writer may mutate
+    # MEM1 while its per-entry texture epochs are being reused.
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/dsp.c"
+      TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_SYNCHRONOUS_DEVICES=1)
   endif()
   set(GCNLLR_REL_DIR "" CACHE PATH "Generated native REL catalog and sections")
   if(TARGET gcn_boot AND GCNLLR_REL_DIR)
@@ -131,6 +138,10 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   add_executable(test_device_batch tests/test_device_batch.c)
   target_link_libraries(test_device_batch PRIVATE gcn_runtime_core)
   add_test(NAME native_device_batch_contract COMMAND test_device_batch)
+  add_executable(test_write_epoch tests/test_write_epoch.c src/cpu/write_epoch.c)
+  target_compile_definitions(test_write_epoch PRIVATE GCNLLR_WRITE_WATCH=1)
+  target_link_libraries(test_write_epoch PRIVATE gcn_runtime_core)
+  add_test(NAME native_memory_write_epoch COMMAND test_write_epoch)
   add_executable(test_native_fifo tests/test_native_fifo.c src/native_services/fifo.c
     third_party/lle/runtime/src/cp.c)
   target_link_libraries(test_native_fifo PRIVATE gcn_runtime_core)

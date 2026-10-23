@@ -3,6 +3,7 @@
 #include "texture_encode.hpp"
 #include "raster_viewport.hpp"
 #include "gpu_bridge.hpp"
+#include "gfx/gxcore_draw.hpp"
 #include <gxruntime/aurora_recomp/retail_gx_frontend.hpp>
 #include <gxruntime/gxcore/gxcore.hpp>
 #include <aurora/aurora.h>
@@ -68,6 +69,17 @@ public:
     }
 };
 std::unique_ptr<MachineSink> sink;
+struct MemoryEpoch {uint32_t address,size;uint64_t epoch;bool valid;};
+std::vector<MemoryEpoch> memory_epochs;
+bool memory_epoch(uint32_t address,uint32_t size,uint64_t* epoch) {
+    for (const auto& entry:memory_epochs) if (entry.address==address && entry.size==size) {
+        ++state.epoch_cached;*epoch=entry.epoch;return entry.valid;
+    }
+    uint64_t value{};++state.epoch_queries;
+    const bool valid=config.memory_epoch && config.memory_epoch(config.user,address,size,&value);
+    if (memory_epochs.size()<64) memory_epochs.push_back({address,size,value,valid});
+    *epoch=value;return valid;
+}
 DolGuestAddressResolver resolver{};
 bool initialized{}, frame_open{};
 std::vector<uint8_t> xfb;
@@ -247,6 +259,7 @@ void flush_display_copies() {
         }
         if (!config.write_copy(config.user,copy.destination,xfb.data(),uint32_t(xfb.size()),1,w,h,stride))
             throw std::runtime_error("Machine rejected completed GPU XFB write");
+        memory_epochs.clear();
     }
     pending_displays.clear();
 }
@@ -264,10 +277,12 @@ void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
     if (!stride || size_t(row_bytes)*rows!=bytes.size() ||
         uint64_t(command.dest_address)+uint64_t(rows-1)*stride+row_bytes>config.mem1_size)
         throw std::runtime_error("Invalid native texture-copy MEM1 layout");
-    for (uint32_t row=0;row<rows;row++)
+    for (uint32_t row=0;row<rows;row++) {
         if (!config.write_copy(config.user,command.dest_address+row*stride,bytes.data()+size_t(row)*row_bytes,
                                row_bytes,0,0,0,0))
             throw std::runtime_error("Machine rejected GPU texture-copy write");
+        memory_epochs.clear();
+    }
     ++state.texture_copies;
 }
 void stop() {
@@ -282,6 +297,9 @@ void stop() {
     if (initialized) std::fprintf(stderr,"[native-gx-summary] draws=%llu copies=%llu presents=%llu readback_ms=%.3f\n",
         (unsigned long long)state.draws,(unsigned long long)state.display_copies,
         (unsigned long long)state.presents,double(state.readback_ns)/1e6);
+    const auto& cache=aurora::gfx::gxcore::texture_cache_stats();
+    if (initialized) std::fprintf(stderr,"[native-gx-cache] generation_hits=%llu hashes=%llu epoch_queries=%llu epoch_cached=%llu\n",
+        cache.generation_hits,cache.hashed_lookups,(unsigned long long)state.epoch_queries,(unsigned long long)state.epoch_cached);
     if (initialized && frame_open) { gcnllr::gpu_bridge::finish();frame_open=false; }
     frontend.reset(); sink.reset();
     if (gamepad) { SDL_CloseGamepad(gamepad);gamepad=nullptr; }
@@ -350,6 +368,9 @@ int start(const GcnllrNativeGxConfig* input) {
         sink=std::make_unique<MachineSink>();
         sink->core.set_guest_resolver(&resolver);sink->core.set_plan_observer(plan,nullptr);sink->core.set_copy_observer(copy,nullptr);
         aurora::gfx::gxcore::reset_texture_cache();
+        memory_epochs.clear();
+        aurora::gfx::gxcore::set_texture_dirty_epoch_observer(memory_epoch);
+        aurora::gfx::gxcore::set_efb_copy_epoch_observer(memory_epoch);
         frame_open=aurora_begin_frame();
         if (!frame_open) throw std::runtime_error("Initial native GPU frame failed");
         aurora::gx::fifo::drain();
@@ -367,6 +388,7 @@ int start(const GcnllrNativeGxConfig* input) {
 int fifo(const uint8_t* bytes,uint32_t size) {
     Measure measurement(fifo_cost);
     if (!initialized || state.failed || (!bytes && size)) return 0;
+    memory_epochs.clear();
     try {
         if (!frontend->write_fifo({bytes,size}) || !frontend->flush(sink.get()))
             throw std::runtime_error(frontend->last_error() ? frontend->last_error() : "Native FIFO resource validation failed");
@@ -376,6 +398,7 @@ int fifo(const uint8_t* bytes,uint32_t size) {
 }
 int drain() {
     if (!initialized || state.failed) return 0;
+    memory_epochs.clear();
     try {
         if (!frontend->flush(sink.get()))
             throw std::runtime_error(frontend->last_error() ? frontend->last_error() : "Native FIFO resource validation failed");
@@ -387,6 +410,8 @@ int drain() {
 void status(GcnllrNativeGxStatus* output) {
     if (!output) return;
     if (initialized) pump();
+    const auto& cache=aurora::gfx::gxcore::texture_cache_stats();
+    state.texture_generation_hits=cache.generation_hits;state.texture_hashes=cache.hashed_lookups;
     *output=state;
 }
 int peek(uint32_t depth,uint16_t x,uint16_t y,uint32_t* value) {

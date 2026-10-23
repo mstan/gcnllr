@@ -19,6 +19,7 @@
 #include "debug/rings.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>     /* [PERF] DSP worker thread: CreateThread +
                           * WaitOnAddress/WakeByAddressAll — same futex-style
@@ -122,6 +123,14 @@ static DWORD WINAPI dsp_thread_main(LPVOID param) {
 
 static int dsp_thread_on(void) {
     if (s_thr_on < 0) {
+#ifdef GCNLLR_SYNCHRONOUS_DEVICES
+        /* Build-selected native service contract: no outstanding DSP writer
+         * may race a graphics entry's machine-owned MEM1 observations. */
+        s_thr_on = 0;
+        const char* e = getenv("GCN_DSP_THREAD");
+        if (e && e[0] == '1')
+            fprintf(stderr,"gcnllr: synchronous DSP selected at build time; GCN_DSP_THREAD ignored\n");
+#else
         /* Explicit opt-in: worker completion can move mailbox-interrupt
          * publication according to host scheduling. The synchronous LLE path
          * is the deterministic default; GCN_DSP_THREAD=1 is experimental. */
@@ -131,6 +140,7 @@ static int dsp_thread_on(void) {
             s_thr_h = CreateThread(NULL, 0, dsp_thread_main, NULL, 0, NULL);
             if (!s_thr_h) s_thr_on = 0;   /* creation failure = stay synchronous */
         }
+#endif
     }
     return s_thr_on;
 }

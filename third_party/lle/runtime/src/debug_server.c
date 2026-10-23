@@ -705,14 +705,24 @@ static void handle_line(Client* c, const char* line) {
             (unsigned)dsp_lle_peek_mbox_dsp(), (unsigned)dsp_lle_peek_mbox_cpu());
     }
     else if (!strcmp(cmd, "execution_state")) {
+        /* This query is pumped on the emulation thread. Two endpoint reads
+         * distinguish its CPU consumption from elapsed waiting/preemption,
+         * without a timer or sampling call in the execution hot path. */
+        FILETIME created,exited,kernel,user;
+        const int host_time_available=GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)!=0;
+        const u64 host_cpu_ns=host_time_available ? 100u*(
+            (((u64)kernel.dwHighDateTime<<32)|kernel.dwLowDateTime)+
+            (((u64)user.dwHighDateTime<<32)|user.dwLowDateTime)) : 0;
         n = snprintf(s_resp, GCN_DBG_RESP_CAP,
             "{\"ok\":true,\"interpreter_instructions\":%llu,"
             "\"unique_native_misses\":%llu,\"invalid_native_pages\":%u,"
-            "\"cpu_cycles\":%llu,\"pc\":%u}\n",
+            "\"cpu_cycles\":%llu,\"pc\":%u,\"host_thread_cpu_available\":%s,"
+            "\"host_thread_cpu_ns\":%llu}\n",
             (unsigned long long)gcn_interpreter_instruction_count(),
             (unsigned long long)gcn_interpreter_unique_miss_count(),
             gcn_native_code_invalid_page_count(),
-            (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0);
+            (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0,
+            host_time_available ? "true" : "false",(unsigned long long)host_cpu_ns);
     }
     else if (!strcmp(cmd, "rel_state")) {
         GcnRelStats state;

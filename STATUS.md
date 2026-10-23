@@ -63,9 +63,41 @@ Diagnostic host sampling (`sample29`/`sample30`, not pacing evidence) resolves
 GPU-service PDB symbols and finds repeated XXH3 texture-content hashing at
 8.8% of main-thread samples. The donor supports texture dirty epochs, but this
 adapter has no observer yet. A coherent CPU/DMA write-notification interface
-is needed before enabling that cache path. Also observed: current generated
-RAM stores bypass native-code invalidation; that source/emitter gap must not
-be hidden by assuming a cached resource or code body stays unchanged.
+is needed before enabling that cache path. Generated RAM stores are inline,
+so instrumenting bus functions alone would miss texture writes. Instruction
+visibility is separate: the existing `icbi` path invalidates native code.
+The earlier suspicion that every raw store needed immediate code invalidation
+was not established as a defect. Native Windows write-watch now passes raw
+store, block-copy, alias and crossing-page epoch checks; its GPU integration
+passes actual cache-reuse, CPU texture rewrite and unavailable-provider checks.
+The portable path continues to hash actual bytes. The ROM-free suite passes
+45/45 checks (latest 3.41s; earlier 13.28s). Additional actual GPU checks pass CPU rewrites over
+EFB-copy shadows, with both tracked and unavailable epochs. A rebuild of the
+current LLE source (`bios-lle-epoch33`, instruction-derived timing) reaches the actual
+cube menu and advances 1,180 VI fields / 3,487 XFB publications, with zero CPU
+interpreter instructions and native misses. This is a functioning-floor check,
+not a speed or matched-frame visual comparison. `bios-native-epochs31` reports
+2,491,973 generation hits
+and only 29 content hashes, but still FAILS: its menu interval averages 60.09
+VI fields/sec with no new audio underruns yet has a 53.8ms presentation gap;
+the card interval reaches only 29.93Hz, with 2,075 new underruns, 33.42ms mean
+frame time and a 149ms gap. Both intervals retain zero CPU interpreter
+instructions and native misses. Actual menu/card framebuffer captures and
+frame analysis are retained. A separate diagnostic run (`cache-sample32`)
+enables full texture verification and reports no stale-cache detections on
+this bounded route; its sampling/hashing overhead is not speed evidence.
+The native build now fixes synchronous DSP/device execution, so the old
+experimental DSP-thread setting cannot introduce a concurrent writer during
+a service entry. `bios-native-sync35` verifies that selection with the old
+setting requested, actual menu/card captures, zero CPU interpreter/miss
+counters and no stale-texture reports. The BIOS-only native link omits the
+unused large title DOL/REL objects. `epoch-only34` still fails at 42.3Hz on
+the card screen, with 1,102 new underruns in 20 seconds. Query-boundary Windows
+thread CPU-time diagnostics in `hosttime36` measure 30.5Hz and 2,046 new
+underruns in 30 seconds; the main thread consumes 29.6ms CPU per field (90.3%
+of wall time). Waiting/preemption alone cannot explain the failure. These
+measurements require attribution in the current cached build before choosing
+the next optimization; they do not identify the CPU compiler as the sole cost.
 
 The owner rejected a separate donor demo as a handoff. The active acceptance
 target is smooth BIOS and Wind Waker under the integrated machine, with native

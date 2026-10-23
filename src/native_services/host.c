@@ -4,6 +4,7 @@
 #include "gcnllr/native_gx.h"
 #include "host/host_window.h"
 #include "cpu/native_code.h"
+#include "memory/write_epoch.h"
 #include "debug/rings.h"
 #include "gx/gx.h"
 #include "si/si.h"
@@ -27,6 +28,9 @@ void gcn_native_gx_machine_init(CPUState* cpu,GcnCp* cp,GcnPe* pe) {
     gcn_native_fifo_init(&fifo,cpu,cp,gcn_native_gx_machine_fifo);
 }
 static void bp(void* user,uint32_t reg,uint32_t value) { (void)user;gcn_gx_native_bp(reg,value); }
+static int memory_epoch(void* user,uint32_t address,uint32_t size,uint64_t* epoch) {
+    return gcn_mem_write_epoch((CPUState*)user,address,size,epoch);
+}
 static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t size,
                       uint32_t display,uint32_t width,uint32_t height,uint32_t stride) {
     CPUState* cpu=(CPUState*)user;
@@ -105,7 +109,7 @@ void gcn_host_window_start(CPUState* cpu) {
     GcnllrNativeGxConfig config={GCNLLR_NATIVE_GX_ABI,
         disc && *disc ? "The Legend of Zelda: The Wind Waker" : "Nintendo GameCube",
         getenv("GCNLLR_DISPLAY_DATA"),getenv("GCNLLR_DISPLAY_CACHE"),
-        hidden && *hidden && *hidden!='0',cpu->ram,cpu->ram_size,cpu,bp,write_copy};
+        hidden && *hidden && *hidden!='0',cpu->ram,cpu->ram_size,cpu,bp,write_copy,memory_epoch};
     if (!api->start(&config)) { failed=1;gcn_native_gx_machine_shutdown();return; }
     atexit(gcn_native_gx_machine_shutdown);
 }
