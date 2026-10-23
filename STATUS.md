@@ -14,6 +14,7 @@ This file distinguishes actual local evidence from intended capability.
 | Real stage-two execution installs syscall handler | Passed | Bootstrap interpreter ran actual loaded code; valid captured syscall vector |
 | Real IPL cube/menu pixels and input | Passed, bounded | Actual screenshots and advancing CPU/XFB publications; DOWN rotates to card face, A opens actual card manager |
 | Strict static Gekko IPL/menu/card route | Passed, bounded | Real reset through menu and actual card formatting: zero Gekko interpreter instructions and zero native misses; 386M+ dispatches observed |
+| Separate reference host build/run | Passed, bounded | Current strict reference executable also reaches actual IPL menu; 102M+ dispatches and 1,200+ framebuffer generations, zero interpreter instructions/misses |
 | Upstream Aurora display ABI/GPU/lifecycle | Passed, bounded | Actual Vulkan GPU black/white/red readback plus clean shutdown/unload; not a GX device HLE or game-performance claim |
 | Aurora host on actual real-IPL route | Passed, bounded | Real XFBs submitted through the native ABI; menu input, 2,800+ actual host draws and clean shutdown |
 | Native donor dependency/source identity | Passed | Pinned BlueWake/RecompCore/DolRecomp; generated composite digest verified by donor |
