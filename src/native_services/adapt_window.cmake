@@ -31,15 +31,29 @@ file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu/gpu.cpp" _gcnllr_gpu)
 string(PREPEND _gcnllr_gpu "#include <SDL3/SDL_hints.h>\n")
 set(_gcnllr_instance "dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;")
 string(REPLACE "${_gcnllr_instance}"
-  "${_gcnllr_instance}\n    const char* nativeRuntimePaths[] = {SDL_GetHint(\"GCNLLR_NATIVE_RUNTIME_DIR\"), SDL_GetHint(\"GCNLLR_SYSTEM_RUNTIME_DIR\")};\n    if (nativeRuntimePaths[0] && nativeRuntimePaths[1]) {\n      dawnInstanceDescriptor.additionalRuntimeSearchPathsCount = 2;\n      dawnInstanceDescriptor.additionalRuntimeSearchPaths = nativeRuntimePaths;\n    }"
+  "${_gcnllr_instance}\n    const char* nativeRuntimePaths[] = {SDL_GetHint(\"GCNLLR_NATIVE_RUNTIME_DIR\"), SDL_GetHint(\"GCNLLR_SYSTEM_RUNTIME_DIR\")};\n    Log.info(\"Native GPU runtime paths: {} | {}\", nativeRuntimePaths[0] ? nativeRuntimePaths[0] : \"unset\", nativeRuntimePaths[1] ? nativeRuntimePaths[1] : \"unset\");\n    if (nativeRuntimePaths[0] && nativeRuntimePaths[1]) {\n      dawnInstanceDescriptor.additionalRuntimeSearchPathsCount = 2;\n      dawnInstanceDescriptor.additionalRuntimeSearchPaths = nativeRuntimePaths;\n    }"
   _gcnllr_gpu "${_gcnllr_gpu}")
 set(_gcnllr_gpu_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gpu.cpp")
+string(PREPEND _gcnllr_gpu "#include <algorithm>\n#include <cstring>\n")
+string(REPLACE "constexpr std::array enableToggles{" "std::vector<const char*> enableToggles{"
+  _gcnllr_gpu "${_gcnllr_gpu}")
+string(REPLACE "wgpu::DawnTogglesDescriptor togglesDescriptor(" [=[if (SDL_GetHintBoolean("GCNLLR_VALIDATE_GPU", false)) {
+      enableToggles.erase(std::remove_if(enableToggles.begin(), enableToggles.end(), [](const char* toggle) {
+        return std::strcmp(toggle, "skip_validation") == 0 || std::strcmp(toggle, "disable_robustness") == 0;
+      }), enableToggles.end());
+    }
+    wgpu::DawnTogglesDescriptor togglesDescriptor(]=]
+  _gcnllr_gpu "${_gcnllr_gpu}")
 file(CONFIGURE OUTPUT "${_gcnllr_gpu_path}" CONTENT "${_gcnllr_gpu}" @ONLY)
-get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
-list(REMOVE_ITEM _gcnllr_gx_sources lib/webgpu/gpu.cpp)
-list(APPEND _gcnllr_gx_sources "${_gcnllr_gpu_path}")
-set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
-target_include_directories(aurora_gx PRIVATE "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu")
+get_target_property(_gcnllr_core_sources aurora_core SOURCES)
+list(FIND _gcnllr_core_sources lib/webgpu/gpu.cpp _gcnllr_gpu_source_index)
+if(_gcnllr_gpu_source_index EQUAL -1)
+  message(FATAL_ERROR "Pinned Aurora GPU source target differs")
+endif()
+list(REMOVE_ITEM _gcnllr_core_sources lib/webgpu/gpu.cpp)
+list(APPEND _gcnllr_core_sources "${_gcnllr_gpu_path}")
+set_property(TARGET aurora_core PROPERTY SOURCES "${_gcnllr_core_sources}")
+target_include_directories(aurora_core PRIVATE "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu")
 
 # Release live-device owners during shutdown, before Windows' loader lock is
 # held by FreeLibrary. The unmodified donor executable never tested DLL unload.
@@ -163,3 +177,49 @@ get_target_property(_gcnllr_core_sources gxruntime_gxcore SOURCES)
 list(REMOVE_ITEM _gcnllr_core_sources src/gxcore.cpp)
 list(APPEND _gcnllr_core_sources "${_gcnllr_core_path}")
 set_property(TARGET gxruntime_gxcore PROPERTY SOURCES "${_gcnllr_core_sources}")
+
+# Keep partial copy clears inside the recorded GPU pass sequence. A display
+# fence can then submit all BIOS bands together, rather than map/unmap the
+# large staging arena and wait for the GPU at every individual band.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/common.cpp" _gcnllr_common)
+string(REPLACE "bool captureDepthSnapshot = false;"
+  "bool captureDepthSnapshot = false;\n  wgpu::RenderPipeline machineClearPipeline;\n  ClipRect machineClearRect{};\n  wgpu::Color machineClearColor{};\n  float machineClearZ = 0;"
+  _gcnllr_common "${_gcnllr_common}")
+set(_gcnllr_pass_anchor "auto pass = cmd.BeginRenderPass(&renderPassDescriptor);\n  render_pass(pass, frame, passInfo, 0, split);")
+string(FIND "${_gcnllr_common}" "${_gcnllr_pass_anchor}" _gcnllr_pass_offset)
+if(_gcnllr_pass_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned recorded clear adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_pass_anchor}" [=[auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
+  if (passInfo.machineClearPipeline) {
+    const auto& r = passInfo.machineClearRect;
+    pass.SetPipeline(passInfo.machineClearPipeline);
+    pass.SetBlendConstant(&passInfo.machineClearColor);
+    pass.SetViewport(0, 0, float(passInfo.targetSize.width), float(passInfo.targetSize.height),
+                     passInfo.machineClearZ, passInfo.machineClearZ);
+    if (r.width > 0 && r.height > 0) {
+      pass.SetScissorRect(r.x, r.y, r.width, r.height);
+      pass.Draw(3);
+    }
+  }
+  render_pass(pass, frame, passInfo, 0, split);]=]
+  _gcnllr_common "${_gcnllr_common}")
+string(REPLACE "void queue_palette_conv(tex_palette_conv::ConvRequest req) {" [=[void machine_copy_clear(const wgpu::RenderPipeline& pipeline, ClipRect rect,
+                        wgpu::Color color, float depth) {
+  auto& pass = current_render_passes()[g_currentRenderPass];
+  pass.machineClearPipeline = pipeline;
+  pass.machineClearRect = rect;
+  pass.machineClearColor = color;
+  pass.machineClearZ = depth;
+  pass.observable = true;
+}
+void queue_palette_conv(tex_palette_conv::ConvRequest req) {]=]
+  _gcnllr_common "${_gcnllr_common}")
+set(_gcnllr_common_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/common.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_common_path}" CONTENT "${_gcnllr_common}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/common.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_common_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_common_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")

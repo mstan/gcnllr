@@ -27,6 +27,10 @@
 #include <avrt.h>
 #endif
 
+namespace aurora::gfx {
+void machine_copy_clear(const wgpu::RenderPipeline&,ClipRect,wgpu::Color,float);
+}
+
 namespace gcnllr::gpu_bridge {
 namespace gfx=aurora::gfx;
 namespace gpu=aurora::webgpu;
@@ -36,6 +40,8 @@ static std::array<wgpu::RenderPipeline,8> clear_pipelines;
 static std::vector<uint8_t> pixels;
 static wgpu::Buffer readback_buffer;
 static uint64_t readback_capacity{};
+static std::vector<gfx::TextureHandle> display_textures;
+static size_t pending_displays{};
 #ifdef _WIN32
 static HANDLE main_schedule{},render_schedule{};
 #endif
@@ -65,6 +71,86 @@ void initialize() {
         if (!gfx::get_pipeline(ref,pipeline) || !pipeline)
             throw std::runtime_error("Native GPU fallback pipeline did not compile");
     }
+}
+bool settle_framebuffer() {
+    // Aurora's first begin binds the window-sized EFB before VI's pending
+    // native framebuffer resize. Start a continuation on the settled target
+    // before any retail copy or draw can reference the obsolete attachment.
+    finish();
+    return gfx::begin_frame(false);
+}
+void record_display_copy(const gxruntime::gxcore::EfbCopyCommand& copy) {
+    if (!copy.width || !copy.height || copy.src_x+copy.width>640 || copy.src_y+copy.height>480)
+        throw std::runtime_error("Display copy outside supported EFB");
+    if (pending_displays==display_textures.size()) display_textures.emplace_back();
+    auto& texture=display_textures[pending_displays++];
+    if (!texture || texture->size.width!=copy.width || texture->size.height!=copy.height)
+        texture=gfx::new_render_texture(copy.width,copy.height,GX_TF_RGBA8,"GameCube display band");
+    const auto& fb=gpu::g_frameBuffer;
+    const gfx::ClipRect rect{int(copy.src_x*fb.size.width/640),int(copy.src_y*fb.size.height/480),
+        int(copy.width*fb.size.width/640),int(copy.height*fb.size.height/480)};
+    if (rect.width!=int(copy.width) || rect.height!=int(copy.height))
+        throw std::runtime_error("Display-band GPU scaling is unsupported");
+    gfx::resolve_pass(texture,rect,false,false,false,{},0,GX_TF_RGBA8);
+    if (copy.clear && (copy.color_update || copy.alpha_update || copy.depth_update)) {
+        const unsigned key=unsigned(copy.color_update)|unsigned(copy.alpha_update)*2|unsigned(copy.depth_update)*4;
+        auto& pipeline=clear_pipelines[key];
+        if (!pipeline) pipeline=gfx::clear::create_pipeline({.msaaSamples=gpu::g_graphicsConfig.msaaSamples,
+            .clearColor=copy.color_update,.clearAlpha=copy.alpha_update,.clearDepth=copy.depth_update});
+        float z=copy.clear_z/16777215.f;if (aurora::gx::UseReversedZ) z=1-z;
+        gfx::machine_copy_clear(pipeline,rect,{copy.clear_r/255.,copy.clear_g/255.,copy.clear_b/255.,copy.clear_a/255.},z);
+    }
+}
+std::vector<CopiedImage> take_display_copies() {
+    if (!pending_displays) return {};
+    if (!gfx::segment_frame()) throw std::runtime_error("Display fence submission failed");
+    struct Result {std::vector<CopiedImage> images;};
+    auto result=std::make_shared<Result>();
+    std::vector<gfx::TextureHandle> textures(display_textures.begin(),display_textures.begin()+pending_displays);
+    worker::enqueue_work([textures=std::move(textures),result] {
+        uint64_t total=0;std::vector<uint64_t> offsets;
+        for (const auto& texture:textures) {
+            offsets.push_back(total);total+=uint64_t((texture->size.width*4+255)&~255u)*texture->size.height;
+        }
+        if (!readback_buffer || readback_capacity<total) {
+            const wgpu::BufferDescriptor descriptor{.label="GameCube completed display copies",
+                .usage=wgpu::BufferUsage::MapRead|wgpu::BufferUsage::CopyDst,.size=total};
+            readback_buffer=gpu::g_device.CreateBuffer(&descriptor);readback_capacity=total;
+        }
+        auto encoder=gpu::g_device.CreateCommandEncoder();
+        for (size_t i=0;i<textures.size();i++) {
+            const auto& texture=textures[i];
+            const wgpu::TexelCopyTextureInfo source{.texture=texture->texture};
+            const wgpu::TexelCopyBufferInfo destination{.layout={.offset=offsets[i],
+                .bytesPerRow=(texture->size.width*4+255)&~255u,.rowsPerImage=texture->size.height},.buffer=readback_buffer};
+            encoder.CopyTextureToBuffer(&source,&destination,&texture->size);
+        }
+        const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
+        auto buffer=readback_buffer;
+        const auto future=buffer.MapAsync(wgpu::MapMode::Read,0,total,wgpu::CallbackMode::WaitAnyOnly,
+            [buffer,total,textures,offsets,result](wgpu::MapAsyncStatus status,wgpu::StringView) {
+                if (status!=wgpu::MapAsyncStatus::Success) return;
+                const auto* mapped=static_cast<const uint8_t*>(buffer.GetConstMappedRange(0,total));
+                if (mapped) for (size_t i=0;i<textures.size();i++) {
+                    const auto& t=textures[i];const auto w=t->size.width,h=t->size.height;
+                    CopiedImage image{w,h,std::vector<uint8_t>(size_t(w)*h*4)};
+                    const bool bgra=t->format==wgpu::TextureFormat::BGRA8Unorm;
+                    const size_t stride=(w*4+255)&~255u;
+                    for (uint32_t y=0;y<h;y++) {
+                        auto* row=image.rgba.data()+size_t(y)*w*4;
+                        std::memcpy(row,mapped+offsets[i]+size_t(y)*stride,w*4);
+                        if (bgra) for (uint32_t x=0;x<w;x++) std::swap(row[x*4],row[x*4+2]);
+                    }
+                    result->images.push_back(std::move(image));
+                }
+                buffer.Unmap();
+            });
+        gpu::g_instance.WaitAny(future,5000000000ull);
+    });
+    worker::synchronize();
+    if (result->images.size()!=pending_displays) throw std::runtime_error("Display fence readback failed");
+    pending_displays=0;
+    return std::move(result->images);
 }
 
 std::vector<uint8_t> read_efb(uint32_t& width,uint32_t& height) {
@@ -157,14 +243,17 @@ bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride)
         scanout=gpu::create_render_texture(width,height,false);
     pixels.resize(size_t(width)*height*4);
     const bool bgra=scanout.format==wgpu::TextureFormat::BGRA8Unorm;
-    for (uint32_t y=0;y<height;y++) for (uint32_t x=0;x<width;x++) {
-        const auto* pair=yuy2+size_t(y)*stride+(x&~1u)*2;
-        const int c=int(pair[x&1 ? 2 : 0])-16,d=int(pair[1])-128,e=int(pair[3])-128;
-        auto* out=pixels.data()+(size_t(y)*width+x)*4;
+    for (uint32_t y=0;y<height;y++) for (uint32_t x=0;x<width;x+=2) {
+        const auto* pair=yuy2+size_t(y)*stride+x*2;
+        const int d=int(pair[1])-128,e=int(pair[3])-128;
+        const int red=409*e+128,green=-100*d-208*e+128,blue=516*d+128;
         const auto clamp=[](int value){return uint8_t(std::clamp(value,0,255));};
-        out[bgra?2:0]=clamp((298*c+409*e+128)>>8);
-        out[1]=clamp((298*c-100*d-208*e+128)>>8);
-        out[bgra?0:2]=clamp((298*c+516*d+128)>>8);out[3]=255;
+        for (unsigned n=0;n<2;n++) {
+            const int c=298*(int(pair[n*2])-16);
+            auto* out=pixels.data()+(size_t(y)*width+x+n)*4;
+            out[bgra?2:0]=clamp((c+red)>>8);out[1]=clamp((c+green)>>8);
+            out[bgra?0:2]=clamp((c+blue)>>8);out[3]=255;
+        }
     }
     const wgpu::TexelCopyTextureInfo destination{.texture=scanout.texture};
     const wgpu::TexelCopyBufferLayout layout{.bytesPerRow=width*4,.rowsPerImage=height};
@@ -195,6 +284,7 @@ bool peek_scanout(uint16_t x,uint16_t y,uint32_t* value) {
 }
 void release() {
     worker::synchronize();scanout={};clear_pipelines={};pixels.clear();readback_buffer={};readback_capacity=0;
+    display_textures.clear();pending_displays=0;
 #ifdef _WIN32
     worker::enqueue_work([] {if (render_schedule) {AvRevertMmThreadCharacteristics(render_schedule);render_schedule=nullptr;}});
     worker::synchronize();

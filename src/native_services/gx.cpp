@@ -42,6 +42,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using gxruntime::aurora_recomp::RetailGxFrontend;
 using gxruntime::gxcore::GxCoreSink;
+void flush_display_copies();
 GcnllrNativeGxConfig config{};
 GcnllrNativeGxStatus state{};
 std::unique_ptr<RetailGxFrontend> frontend;
@@ -58,8 +59,9 @@ public:
             packet.state.index<bp.size() && bp[packet.state.index]!=packet.state.value)
             core.flush_frame();
         if (is_bp && packet.state.index<bp.size()) bp[packet.state.index]=packet.state.value;
-        if (is_bp && (packet.state.index==0x45 || packet.state.index==0x47 || packet.state.index==0x48))
-            core.flush_frame();
+        if (is_bp && (packet.state.index==0x45 || packet.state.index==0x47 || packet.state.index==0x48)) {
+            core.flush_frame();flush_display_copies();
+        }
         if (!core.submit_packet(packet)) return false;
         if (is_bp && config.bp_write) config.bp_write(config.user,packet.state.index,packet.state.value);
         return !state.failed;
@@ -200,68 +202,58 @@ void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
     ++state.draws;
 }
 uint8_t clamp_byte(int v) { return uint8_t(std::clamp(v,0,255)); }
+struct PendingDisplay {uint32_t destination,width,height,stride;float yscale;};
+std::vector<PendingDisplay> pending_displays;
 void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
-    const auto start=Clock::now();
-    uint32_t width{},height{};
-    const auto actual=gcnllr::gpu_bridge::read_efb(width,height);
-    const uint8_t* rgba=actual.data();
-    state.readback_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
-    if (state.display_copies<3 && rgba && width && height) {
-        const auto* center=rgba+(size_t(height/2)*width+width/2)*4;
-        std::fprintf(stderr,"[native-gx-copy] GPU=%ux%u corner=%u,%u,%u center=%u,%u,%u clear=%u,%u,%u\n",
-            width,height,rgba[0],rgba[1],rgba[2],center[0],center[1],center[2],copy.clear_r,copy.clear_g,copy.clear_b);
-    }
+    if (pending_displays.size()>=16) flush_display_copies();
     const auto& bp=sink->bp;
-    if (state.display_copies<24) std::fprintf(stderr,"[native-gx-clear] rgba=%u,%u,%u,%u z=%06X masks=%u,%u,%u\n",
-        copy.clear_r,copy.clear_g,copy.clear_b,copy.clear_a,copy.clear_z,copy.color_update,copy.alpha_update,copy.depth_update);
-    const uint32_t w=copy.width;
     const uint32_t scale=bp[0x4E]&0xFFFFu;
     const bool invert=(bp[0x52]&(1u<<10))!=0;
     const float yscale=invert ? (scale ? 256.f/float(scale) : 1.f) : float(scale)/256.f;
-    const uint32_t h=uint32_t(float(copy.height)*yscale);
-    if (!rgba || !width || !height || !w || (w&1) || w>640 || h>576)
-        throw std::runtime_error("Invalid actual GPU XFB dimensions");
+    const uint32_t h=uint32_t(float(copy.height)*yscale),w=copy.width;
     const uint32_t stride=(bp[0x4D]&0x3FFu)<<5;
-    if (stride<w*2 || stride>2048) throw std::runtime_error("Invalid guest XFB stride");
-    if (state.display_copies<24 || state.display_copies==999)
-        std::fprintf(stderr,"[native-gx-copy-layout] seq=%llu src=%u,%u %ux%u gpu=%ux%u dst=%08X stride=%u height=%u scale=%u invert=%u trigger=%06X clear=%u\n",
-            (unsigned long long)state.display_copies,copy.src_x,copy.src_y,w,copy.height,width,height,
-            (bp[0x4B]&0x1FFFFFu)<<5,stride,h,scale,invert,bp[0x52],copy.clear);
-    if (std::getenv("GCNLLR_GX_CAPTURE") && (state.display_copies==29 || state.display_copies==999)) {
-        const auto path=std::string(config.data_directory)+"/efb-"+std::to_string(state.display_copies)+".ppm";
-        if (auto* file=std::fopen(path.c_str(),"wbx")) {
-            std::fprintf(file,"P6\n%u %u\n255\n",width,height);
-            std::vector<uint8_t> rgb(size_t(width)*height*3);
-            for (size_t i=0;i<size_t(width)*height;i++) std::memcpy(rgb.data()+i*3,rgba+i*4,3);
-            std::fwrite(rgb.data(),1,rgb.size(),file);std::fclose(file);
-        }
-    }
-    xfb.resize(size_t(stride)*h);
-    for (uint32_t y=0;y<h;y++) for (uint32_t x=0;x<w;x+=2) {
-        int yy[2],uu[2],vv[2];
-        for (uint32_t n=0;n<2;n++) {
-            const size_t sx=std::min(size_t(width-1),(size_t(copy.src_x)+x+n)*width/640u);
-            const size_t source_y=copy.src_y+size_t(float(y)/yscale+0.5f);
-            const size_t sy=std::min(size_t(height-1),source_y*height/480u);
-            const auto* p=rgba+(sy*width+sx)*4;
-            int r=p[0],g=p[1],b=p[2];
-            yy[n]=((66*r+129*g+25*b+128)>>8)+16;
-            uu[n]=((-38*r-74*g+112*b+128)>>8)+128;
-            vv[n]=((112*r-94*g-18*b+128)>>8)+128;
-        }
-        auto* p=xfb.data()+size_t(y)*stride+x*2;
-        p[0]=clamp_byte(yy[0]);p[1]=clamp_byte((uu[0]+uu[1])/2);
-        p[2]=clamp_byte(yy[1]);p[3]=clamp_byte((vv[0]+vv[1])/2);
-    }
-    const uint32_t destination=(bp[0x4B]&0x1FFFFFu)<<5;
-    if (!config.write_copy(config.user,destination,xfb.data(),uint32_t(xfb.size()),1,w,h,stride))
-        throw std::runtime_error("Machine rejected GPU XFB write");
+    if (!w || !h || (w&1) || w>640 || h>576 || stride<w*2 || stride>2048)
+        throw std::runtime_error("Invalid guest XFB dimensions/stride");
+    gcnllr::gpu_bridge::record_display_copy(copy);
+    pending_displays.push_back({(bp[0x4B]&0x1FFFFFu)<<5,w,h,stride,yscale});
     ++state.display_copies;
-    gcnllr::gpu_bridge::clear_efb(copy);
+}
+void flush_display_copies() {
+    if (pending_displays.empty()) return;
+    const auto start=Clock::now();
+    auto images=gcnllr::gpu_bridge::take_display_copies();
+    state.readback_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+    if (images.size()!=pending_displays.size()) throw std::runtime_error("GPU display-copy fence mismatch");
+    for (size_t i=0;i<images.size();i++) {
+        const auto& image=images[i];const auto& copy=pending_displays[i];
+        const auto w=copy.width,h=copy.height,stride=copy.stride;
+        xfb.resize(size_t(stride)*h);
+        for (uint32_t y=0;y<h;y++) {
+          const size_t sy=std::min(size_t(image.height-1),size_t(float(y)/copy.yscale+0.5f));
+          const auto* row=image.rgba.data()+sy*w*4;
+          for (uint32_t x=0;x<w;x+=2) {
+            int yy[2],uu[2],vv[2];
+            for (uint32_t n=0;n<2;n++) {
+                const auto* p=row+(x+n)*4;
+                const int r=p[0],g=p[1],b=p[2];
+                yy[n]=((66*r+129*g+25*b+128)>>8)+16;
+                uu[n]=((-38*r-74*g+112*b+128)>>8)+128;
+                vv[n]=((112*r-94*g-18*b+128)>>8)+128;
+            }
+            auto* p=xfb.data()+size_t(y)*stride+x*2;
+            p[0]=clamp_byte(yy[0]);p[1]=clamp_byte((uu[0]+uu[1])/2);
+            p[2]=clamp_byte(yy[1]);p[3]=clamp_byte((vv[0]+vv[1])/2);
+          }
+        }
+        if (!config.write_copy(config.user,copy.destination,xfb.data(),uint32_t(xfb.size()),1,w,h,stride))
+            throw std::runtime_error("Machine rejected completed GPU XFB write");
+    }
+    pending_displays.clear();
 }
 void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
     Measure measurement(copy_cost);
     if (command.format==0xFu) { display_readback(command); return; }
+    flush_display_copies();
     aurora::gfx::gxcore::copy_efb_to_texture(command);
     const auto bytes=aurora::gfx::gxcore::read_efb_copy(command);
     if (bytes.empty()) throw std::runtime_error("Native texture-copy CPU materialization is unsupported");
@@ -279,6 +271,7 @@ void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
     ++state.texture_copies;
 }
 void stop() {
+    if (initialized) {try {flush_display_copies();} catch (const std::exception& e) {fail(e.what());}}
     if (initialized && profile) {
         const Cost* costs[]={&fifo_cost,&draw_cost,&copy_cost,&present_cost};
         const char* names[]={"fifo-inclusive","draw","copy","present"};
@@ -305,6 +298,7 @@ int start(const GcnllrNativeGxConfig* input) {
     try {
         SDL_SetMainReady();
         SDL_SetHint("GCNLLR_RENDER_HIDDEN",input->hidden ? "1" : "0");
+        SDL_SetHint("GCNLLR_VALIDATE_GPU",std::getenv("GCNLLR_GPU_VALIDATE") ? "1" : "0");
 #ifdef _WIN32
         HMODULE module{};char path[32768]{};
         if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -320,7 +314,9 @@ int start(const GcnllrNativeGxConfig* input) {
 #endif
         AuroraConfig settings{};
         settings.appName=input->title;settings.userPath=input->data_directory;settings.cachePath=input->cache_directory;
-#ifdef _WIN32
+#if defined(GCNLLR_GPU_VULKAN)
+        settings.desiredBackend=BACKEND_VULKAN;
+#elif defined(_WIN32)
         settings.desiredBackend=BACKEND_D3D12;
 #elif defined(__APPLE__)
         settings.desiredBackend=BACKEND_METAL;
@@ -334,6 +330,7 @@ int start(const GcnllrNativeGxConfig* input) {
         initialized=true;
         if (!info.window) throw std::runtime_error("Aurora did not create a native GPU window");
         if (info.backend==BACKEND_NULL) throw std::runtime_error("A real GPU backend is required");
+        if (info.backend!=settings.desiredBackend) throw std::runtime_error("Requested native GPU backend is unavailable");
         if (input->hidden) SDL_HideWindow(info.window);
         gcnllr::gpu_bridge::initialize();
         GXInit(nullptr,0);
@@ -362,6 +359,8 @@ int start(const GcnllrNativeGxConfig* input) {
             std::fprintf(frame_times,"frame,time_ns,present_call_ns\n");
         }
         pump(true);
+        if (!gcnllr::gpu_bridge::settle_framebuffer())
+            throw std::runtime_error("Native framebuffer initialization did not settle");
         return 1;
     } catch (const std::exception& e) { fail(e.what());stop();return 0; }
 }
@@ -381,6 +380,7 @@ int drain() {
         if (!frontend->flush(sink.get()))
             throw std::runtime_error(frontend->last_error() ? frontend->last_error() : "Native FIFO resource validation failed");
         sink->core.flush_frame();
+        flush_display_copies();
         return !state.failed;
     } catch (const std::exception& e) { fail(e.what());return 0; }
 }

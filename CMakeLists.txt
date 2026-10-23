@@ -43,6 +43,7 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   add_subdirectory(third_party/lle/recompiler reference/compiler)
   add_subdirectory(third_party/lle/runtime reference/runtime)
   if(TARGET gcn_boot AND GCNLLR_HOST STREQUAL "NATIVE")
+    target_sources(gcn_boot PRIVATE src/native_services/fifo.c)
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/native_services/host.c"
       TARGET_DIRECTORY gcn_boot PROPERTIES
       INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -119,6 +120,10 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   add_executable(test_ipl_wait tests/test_ipl_wait.c)
   target_link_libraries(test_ipl_wait PRIVATE gcn_runtime_core)
   add_test(NAME native_ipl_wait_contract COMMAND test_ipl_wait)
+  add_executable(test_native_fifo tests/test_native_fifo.c src/native_services/fifo.c
+    third_party/lle/runtime/src/cp.c)
+  target_link_libraries(test_native_fifo PRIVATE gcn_runtime_core)
+  add_test(NAME native_fifo_batch_contract COMMAND test_native_fifo)
   add_executable(test_native_candidate tests/test_native_candidate.c)
   target_link_libraries(test_native_candidate PRIVATE gcn_runtime_core)
   add_test(NAME native_candidate_contract COMMAND test_native_candidate)

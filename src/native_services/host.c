@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "machine.h"
+#include "fifo.h"
 #include "gcnllr/native_gx.h"
 #include "host/host_window.h"
 #include "cpu/native_code.h"
@@ -18,10 +19,12 @@ static HMODULE library;
 static const GcnllrNativeGxApi* api;
 static int failed,quit;
 static u64 posts;
+static GcnNativeFifo fifo;
 static GcnllrPad previous={0,128,128,128,128,0,0};
 
 void gcn_native_gx_machine_init(CPUState* cpu,GcnCp* cp,GcnPe* pe) {
-    (void)cp;(void)pe;machine_cpu=cpu;
+    (void)pe;machine_cpu=cpu;
+    gcn_native_fifo_init(&fifo,cpu,cp,gcn_native_gx_machine_fifo);
 }
 static void bp(void* user,uint32_t reg,uint32_t value) { (void)user;gcn_gx_native_bp(reg,value); }
 static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t size,
@@ -69,7 +72,12 @@ int gcn_native_gx_machine_fifo(const u8* bytes,u32 size) {
     if (!api || !api->fifo(bytes,size)) { failed=1;return 0; }
     return 1;
 }
-void gcn_native_gx_machine_drain(void) { if (api && !api->drain()) failed=1; }
+void gcn_native_gx_machine_tick(u32 cycles) {
+    if (!gcn_native_fifo_tick(&fifo,cycles)) failed=1;
+}
+void gcn_native_gx_machine_drain(void) {
+    if (api && (!gcn_native_fifo_drain(&fifo) || !api->drain())) failed=1;
+}
 int gcn_native_gx_machine_peek(int depth,u16 x,u16 y,u32* value) {
     return api && api->peek(depth,x,y,value);
 }
@@ -105,8 +113,7 @@ void gcn_host_window_present(const u8* xfb,u32 width,u32 height,u32 stride) {
     ++posts;if (!api || !api->present(xfb,width,height,stride)) failed=1;poll();
 }
 int gcn_host_window_quit_requested(void) {
-    static unsigned calls;
-    if ((++calls&4095u)==0) poll();
+    poll();
     return failed || quit;
 }
 int gcn_host_window_failed(void) { return failed; }

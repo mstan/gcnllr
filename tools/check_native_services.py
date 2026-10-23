@@ -43,6 +43,7 @@ def main():
     work=work_root(args.work_root)
     os.environ.update(environment(work))
     os.environ["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"]="0"
+    os.environ["GCNLLR_GPU_VALIDATE"]="1"
     if not args.worker:
         subprocess.run([sys.executable,__file__,"--work-root",str(work),"--worker"],
                        check=True,timeout=90)
@@ -166,9 +167,12 @@ def main():
                 vertices+=b"\x80\0\4"
                 for x,y in [(-1,y0),(1,y0),(1,y1),(-1,y1)]:vertices+=floats([x,y,.5])+color
             send_raw(vertices)
-            send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+            send([(0x52,(1<<14)|(1<<11))])
         band_scene(342,0x300000)
         band_scene(374,0x301000)
+        send([(0x45,2)])
+        if timeline[-3:]!=["copy","copy","finish"]:
+            raise RuntimeError("Combined band fence did not materialize both copies before PE completion")
         for item,expected_yuv in zip(copies[-2:],[[82,90,82,240],[41,240,41,110]]):
             if any(abs(a-b)>4 for a,b in zip(item["sample"],expected_yuv)):
                 raise RuntimeError(f"Raster-origin band duplication: {copies[-2:]}")

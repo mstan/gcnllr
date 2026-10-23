@@ -49,12 +49,31 @@ renders vertical bands with different raster origins; VI presents the composed
 framebuffer rather than presenting each partial copy. Two-row texture matrices
 consume their two initialized rows; an unwritten unused row is not a failure.
 
+Display copies capture cropped GPU band textures and ordered partial clears.
+CPU materialization batches those snapshots into one reusable staging buffer
+at PE/token, texture-copy, VI and explicit-read fences. Copies precede the
+corresponding PE effect. Initial framebuffer settling happens after Aurora's
+first window pump so copies bind the actual native-sized attachment.
+
+Native FIFO consumption batches actual guest bytes every 6,144 core cycles
+(12.65 us) into at most 16 KiB, preserving CP wraparound, breakpoints, enables
+and real distance/pointer updates. Forced observations drain pending bytes.
+The reference consumer still executes its original per-dispatch path. This is
+a build-selected HLE scheduling approximation, not an omitted command path.
+Native FIFO tests compare CP state against individual chunk consumption and
+exercise wraparound, breakpoint, disable, invalid-range and submission failure.
+
 GPU readback uses a reusable staging buffer and actual completion-event waits.
 Windows deadline-bearing CPU/render threads request MMCSS Games scheduling,
 reverted on the same threads at shutdown. Other hosts retain their normal
 scheduler. The general GPU fallback shader is compiled before firmware time
 starts; specialized pipelines may compile behind that functioning fallback.
 Interpolation and presentation enhancements are disabled.
+The GPU backend is selected at build time (`native_services_build.py
+--backend auto|d3d12|vulkan`); Windows auto uses D3D12. An unavailable requested
+backend fails instead of qualifying a silent fallback. Hardware contract
+checks enable GPU validation and robustness. Both D3D12 and Vulkan pass the
+exercised checks, but neither backend alone establishes BIOS performance.
 
 Real WASAPI delivery is enabled for paced tests and muted at the audio-session
 level. Owner playtests use a normal window and normal audio. Hidden tests

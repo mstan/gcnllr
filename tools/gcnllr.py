@@ -56,6 +56,7 @@ def launch(args, work: Path):
             service = machine.get("native_gx")
             if not service or digest(Path(service["path"])) != service["sha256"]:
                 raise ValueError("Native graphics service differs from the machine build receipt")
+        write_json(data / "machine-build.json", machine)
         cpu_mode = "static-required" if machine["native_required"] else "development-coverage"
         stamp = json.loads((work / "reference/ipl.json").read_text())
         for firmware, expected in stamp["identity"]["firmware"].items():

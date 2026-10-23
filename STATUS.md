@@ -27,10 +27,27 @@ priority also caused stalls. Those are failures, not handoff evidence.
 Instruction-derived timing exposes a hot firmware event wait (69% of dispatches
 in a 30-second census). A build-selected native wait now passes a differential
 instruction test and runs in the integrated BIOS, but still fails sustained
-speed/audio qualification. `bios-native-idle16` measured 35.3 fields/sec under
-100% competing CPU load; an Above Normal experiment did not resolve it. The
-adapter's per-band staging flush and full-EFB readback remain major costs.
+speed/audio qualification. `bios-native-idle16` measured 35.3 fields/sec with
+competing host work; an Above Normal experiment did not resolve it. Host load
+has not been isolated as the cause. The adapter's per-band staging flush and
+full-EFB readback were major costs.
 ROM-free Windows checks pass 41/41 (39.17s under competing host load).
+
+Combined cropped GPU copies and recorded partial clears now pass actual GPU
+contracts on D3D12 and Vulkan, with GPU validation/robustness enabled. The
+initial resize/attachment bug was fixed. The three-minute D3D12
+`bios-native-batched19` still FAILS: 55.7 VI fields/sec overall, 2,647 audio
+underruns, and visible timing gaps even where late mean cadence reaches 60Hz.
+Unpaced Vulkan `bios-native-vulkan21` reaches only 58Hz on the steady menu;
+it does not solve the gate. Windows auto therefore remains D3D12. A bounded
+native FIFO batch and corrected sub-two-millisecond pacing wait now pass the
+42/42 ROM-free suite (10.88s). `bios-native-fifo23` improves unpaced steady
+menu throughput to 63.9Hz. `bios-native-paced24` measures 59.93Hz in a 32-second
+cube-menu interval with zero device underruns/drops/waits, but opening Memory
+Card drops to 36.3Hz and underruns. This remains a FAILED BIOS gate. The
+card-screen profile identifies substantial matrix-copy/concatenation cost
+through paired-single helpers; native SDK service replacements are next.
+No pristine-BIOS handoff is claimed.
 
 The owner rejected a separate donor demo as a handoff. The active acceptance
 target is smooth BIOS and Wind Waker under the integrated machine, with native

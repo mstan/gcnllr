@@ -48,9 +48,8 @@
  * GCN_CYCLES_UNIFORM=1 A/B knob forces them on deliberately. See
  * gcn_dispatch_charge's doc comment for the full derived-vs-fallback split
  * and the exact ratio math (TB, DSP, AI). GCN_CORE_CYCLES_PER_BLOCK is ALSO
- * still the value gcn_gx_tick receives in every mode (its `cycles` argument
- * is accepted for signature symmetry only — GX drains a fixed byte budget per
- * tick regardless, gx.h) — that constant is not part of the A/B knob at all.
+ * the fallback value gcn_gx_tick receives. Native GX batches by elapsed core
+ * cycles; the reference consumer retains its fixed byte budget per tick.
  * ===========================================================================*/
 
 /* FALLBACK ONLY (GCN_CYCLES_UNIFORM=1 / no per-block cycle count available).
@@ -150,7 +149,7 @@ void gcn_dispatch_throttle_on_field(void* user, double field_period_sec) {
                           (double)s_throttle_qpc_freq.QuadPart;
     double ahead = s_throttle_target_sec - wall_elapsed;   /* >0: emulation ahead of wall clock */
 
-    if (ahead > 0.002) {
+    if (ahead > 0.0) {
         /* Sleep the bulk of the gap — real Sleep() granularity is ~1.6ms even
          * with timeBeginPeriod(1), so never sleep past the target — then spin
          * the final <2ms with _mm_pause for tight, low-power precision. The
@@ -169,7 +168,7 @@ void gcn_dispatch_throttle_on_field(void* user, double field_period_sec) {
             _mm_pause();
         }
     }
-    /* ahead <= 0.002: on pace, or behind the fixed schedule — never sleep,
+    /* ahead <= 0: on pace, or behind the fixed schedule — never sleep,
      * never speed up, never re-anchor. A stall (debug-server breakpoint, a
      * slow device tick) simply stops costing sleeps until wall clock works
      * its way back under target_sec on its own; the fixed schedule is never
@@ -794,7 +793,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
             u64 t4 = __rdtsc(); s_tsc[3] += t4 - t3;
             gcn_di_tick(ctx, derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
             u64 t5 = __rdtsc(); s_tsc[4] += t5 - t4;
-            gcn_gx_tick(GCN_CORE_CYCLES_PER_BLOCK);
+            gcn_gx_tick(derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
             u64 t6 = __rdtsc(); s_tsc[5] += t6 - t5;
             if ((blocks & 0xFFFFFu) == 0xFFFFFu) {
                 u64 tot = s_tsc[0]+s_tsc[1]+s_tsc[2]+s_tsc[3]+s_tsc[4]+s_tsc[5];
@@ -845,16 +844,15 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         else         gcn_ai_tick_legacy();
         gcn_vi_tick(device_cycles);              /* sweep the VI beam + latch DIs */
         gcn_di_tick(ctx, derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
-        gcn_gx_tick(GCN_CORE_CYCLES_PER_BLOCK);  /* drain + execute GX FIFO commands */
+        gcn_gx_tick(derived ? ai_cycles : GCN_CORE_CYCLES_PER_BLOCK);
         }
         gcn_debug_server_cosim_after_instruction();
         /* Service the debug server between blocks: non-blocking, so it stays
          * responsive even while the guest busy-waits on unmodeled hardware. A
-         * client "quit" ends the run cleanly. Pumped every 262144 blocks rather than
-         * every block — the accept()/recv() syscalls were a per-block hot-path
-         * cost, and 262144 blocks is about 60 ms at the rendered IPL's steady-state
-         * rate, so the TCP surface (screenshot/set_input/quit) stays responsive. */
-        if ((blocks & 0x3FFFFu) == 0u) {
+         * client "quit" ends the run cleanly. Native idle batching reduces
+         * dispatch frequency: 4096 blocks bounds control latency to about
+         * 50ms even in that wait, without per-block socket calls. */
+        if ((blocks & 0xFFFu) == 0u) {
             gcn_debug_server_pump();
             if (gcn_debug_server_quit_requested())
                 return 1;

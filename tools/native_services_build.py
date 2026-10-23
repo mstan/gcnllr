@@ -9,7 +9,7 @@ from aurora_build import compiler_environment
 from common import ROOT, digest, run, work_root, write_json
 
 
-def build(work: Path, jobs=2):
+def build(work: Path, jobs=2, backend="auto"):
     env=compiler_environment(work)
     cmake=shutil.which("cmake",path=env["PATH"])
     # This graph already has the donor's pinned Dawn/Aurora/frontend. It does
@@ -34,6 +34,7 @@ def build(work: Path, jobs=2):
     configure=[cmake,"-S",ROOT/"third_party/bluewake/windows","-B",directory,"-G","Ninja",
          f"-DBLUEWAKE_RECOMPCORE={dependency}",f"-DFETCHCONTENT_BASE_DIR={directory/'_deps'}",
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={ROOT/'src/native_services/attach.cmake'}"]
+    configure += [f"-DGCNLLR_GPU_BACKEND={backend}"]
     if not (directory/"CMakeCache.txt").is_file():
         configure += ["-DCMAKE_C_COMPILER=clang","-DCMAKE_CXX_COMPILER=clang++",
             "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
@@ -54,6 +55,7 @@ def build(work: Path, jobs=2):
         shutil.copyfile(source,library.parent / name)
     write_json(work / "native-services/build.json",{
         "library":str(library),"sha256":digest(library),"dependency_commit":source_pin,
+        "gpu_backend":backend,
         "role":"retail FIFO/GX/host service adapted to the real-IPL machine",
         "qualification":"unverified; requires GPU contract and actual BIOS/game runs"})
     return library
@@ -63,5 +65,6 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-root",required=True)
     parser.add_argument("--jobs",type=int,default=2)
+    parser.add_argument("--backend",choices=("auto","d3d12","vulkan"),default="auto")
     args=parser.parse_args()
-    print(build(work_root(args.work_root),args.jobs))
+    print(build(work_root(args.work_root),args.jobs,args.backend))

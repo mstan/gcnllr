@@ -1911,20 +1911,7 @@ void gcn_gx_init(CPUState* cpu, GcnCp* cp, GcnPe* pe) {
 void gcn_gx_tick(u32 cycles) {
     (void)cycles;
 #ifdef GCNLLR_NATIVE_GX
-    GcnGx* native=&s_gx;
-    if (!native->cp || !native->cpu || !native->cp->gp_read_enable) return;
-    u32 consumed=0;
-    while (consumed<GCN_GX_DRAIN_BYTES_PER_TICK &&
-        gcn_cp_fifo_rw_distance(native->cp)>=GCN_CP_GATHER_PIPE_SIZE && !gcn_cp_at_breakpoint(native->cp)) {
-        u32 offset=gcn_cp_fifo_read_pointer(native->cp)&0x1FFFFFFFu;
-        if (offset>native->cpu->ram_size || GCN_CP_GATHER_PIPE_SIZE>native->cpu->ram_size-offset) {
-            native->cpu->halted=true;native->cpu->halt_reason=GCN_HALT_EXCEPTION;
-            fprintf(stderr,"gcnllr: native GX FIFO outside MEM1\n");return;
-        }
-        if (!gcn_native_gx_machine_fifo(native->cpu->ram+offset,GCN_CP_GATHER_PIPE_SIZE)) return;
-        gcn_cp_gpu_consume_chunk(native->cp);
-        consumed+=GCN_CP_GATHER_PIPE_SIZE;
-    }
+    gcn_native_gx_machine_tick(cycles);
     return;
 #endif
     /* GCN_GX_STATS=1: resolved once (cached -1 sentinel), then a single
