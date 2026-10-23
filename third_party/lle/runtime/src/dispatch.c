@@ -11,6 +11,7 @@
 #include "cpu/interpreter.h"
 #include "cpu/native_code.h"
 #include "cpu/timing.h"
+#include "cpu/ipl_wait.h"
 #include "cpu/title_module.h"
 #include "cpu/overlay_module.h"
 #include "cpu/rel_module.h"
@@ -486,6 +487,9 @@ static inline void gcn_dispatch_pc_trigger_check(CPUState* ctx) {
  * content-validated module: the real IPL/apploader must have placed the exact
  * expected bytes in MEM1 before its dispatcher is allowed to run. */
 static inline int gcn_dispatch_native(CPUState* ctx) {
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+    if (gcn_ipl_wait(ctx)) return 1;
+#endif
     if (!gcn_native_code_is_invalid(ctx->pc) &&
         dolrecomp_call(ctx, ctx->pc))
         return 1;
@@ -594,6 +598,11 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         const char* d = getenv("GCN_CYCLES_DERIVED");
         int derived_req = gcn_debug_server_cosim_enabled() ||
                           ((d && *d && *d != '0') && !getenv("GCN_CYCLES_UNIFORM"));
+#ifdef GCNLLR_NATIVE_IPL_WAIT
+        /* The native event-wait service charges actual idle core time. A
+         * fixed per-dispatch timing model cannot honor that contract. */
+        derived_req = 1;
+#endif
         s_cycles_uniform = derived_req ? 0 : 1;
         if (derived_req)
             gcn_dsp_set_flush_min(96u);   /* see gcn_dsp_flush_lazy (dsp.c) */

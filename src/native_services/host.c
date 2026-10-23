@@ -78,7 +78,15 @@ int gcn_present_stats_enabled(void) { return 1; }
 void gcn_host_window_start(CPUState* cpu) {
     if (api) return;
     machine_cpu=cpu;
-    library=LoadLibraryExA(GCNLLR_NATIVE_GX_LIBRARY,NULL,
+    /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR accepts forward slashes for the
+     * target but fails to resolve its sibling dependencies on Windows.
+     * Normalize the build-system path before invoking the restricted loader. */
+    char full_path[32768];
+    DWORD path_length=GetFullPathNameA(GCNLLR_NATIVE_GX_LIBRARY,sizeof(full_path),full_path,NULL);
+    if (!path_length || path_length>=sizeof(full_path)) {
+        fprintf(stderr,"gcnllr: native GX library path could not be resolved\n");failed=1;return;
+    }
+    library=LoadLibraryExA(full_path,NULL,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     GcnllrNativeGxGetApi get=library
         ? (GcnllrNativeGxGetApi)(void*)GetProcAddress(library,"gcnllr_native_gx_get_api") : NULL;
@@ -94,7 +102,7 @@ void gcn_host_window_start(CPUState* cpu) {
     atexit(gcn_native_gx_machine_shutdown);
 }
 void gcn_host_window_present(const u8* xfb,u32 width,u32 height,u32 stride) {
-    (void)xfb;(void)width;(void)height;(void)stride;++posts;poll();
+    ++posts;if (!api || !api->present(xfb,width,height,stride)) failed=1;poll();
 }
 int gcn_host_window_quit_requested(void) {
     static unsigned calls;
@@ -105,7 +113,7 @@ int gcn_host_window_failed(void) { return failed; }
 void gcn_host_window_get_stats(GcnPresentStats* out) {
     memset(out,0,sizeof(*out));if (!api) return;
     GcnllrNativeGxStatus status={0};api->status(&status);
-    out->enabled=true;out->posts=posts;out->distinct=status.display_copies;
+    out->enabled=true;out->posts=posts;out->distinct=status.presents;
 }
 void gcn_host_window_print_stats(void) {
     if (!api) return;

@@ -138,15 +138,17 @@ void gcn_rel_invalidate(u32 address, u32 size) {
     else return;
     u64 end = (u64)offset + size;
     if (end > GC_MAIN_RAM_SIZE) end = GC_MAIN_RAM_SIZE;
+    const u64 first_byte=GC_RAM_BASE+(u64)offset, last_byte=GC_RAM_BASE+end;
     for (u32 p = offset >> PAGE_SHIFT; p <= (end - 1u) >> PAGE_SHIFT; ++p) {
         u32 entry = owners[p];
         if (!entry) continue;
         if (entry & SHARED_PAGE) {
-            u32 page_start = GC_RAM_BASE + (p << PAGE_SHIFT);
             for (u32 i = 0; i < section_count; ++i)
-                if (bindings[i].bound && bindings[i].start < page_start + 4096u &&
-                    (u64)bindings[i].start + catalog[i].size > page_start) bindings[i].dirty = true;
-        } else if (entry <= section_count) bindings[entry - 1u].dirty = true;
+                if (bindings[i].bound && bindings[i].start < last_byte &&
+                    (u64)bindings[i].start + catalog[i].size > first_byte) bindings[i].dirty = true;
+        } else if (entry <= section_count && bindings[entry-1u].start<last_byte &&
+                   (u64)bindings[entry-1u].start+catalog[entry-1u].size>first_byte)
+            bindings[entry - 1u].dirty = true;
         stats.invalidations++;
     }
 }

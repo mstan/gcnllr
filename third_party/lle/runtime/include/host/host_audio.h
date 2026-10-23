@@ -30,6 +30,7 @@ typedef struct {
     u64  capture_signal_frames;
     u32  capture_peak;
     bool capture_failed;
+    bool output_muted; /* actual WASAPI session mute, independent of emulation */
 } GcnHostAudioStats;
 
 /* Default-on with GCN_WINDOW=1; default-off for headless/oracle runs.

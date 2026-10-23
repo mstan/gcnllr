@@ -3,12 +3,17 @@
 GameCube low-level recompiler: a maintained real-IPL machine reference and
 build-selected native/HLE implementations for practical play.
 
-The first workload is **The Legend of Zelda: The Wind Waker**, USA `GZLE01`,
-revision 0. The main machine executes the real IPL and hardware boot path with
-native generated CPU code. Upstream Aurora is the preferred native graphics
-and service foundation. HLE is opt-in at build time, behind interchangeable
-LLE caller contracts. The separate pinned BlueWake build is a comparison
-workload and donor source, not the project's machine architecture.
+The first acceptance gate is a pristine BIOS implementation: real reset/IPL
+boot, native static execution, clean full-speed animation and menus, responsive
+input and sustained audio. Wind Waker work is deferred until this gate passes.
+
+The architecture is a fresh LLE/HLE bridge. Both implementations must function
+behind interchangeable caller contracts; LLE may be slow and HLE may own
+several subsystems or an entire service stack. Selection is at build time.
+Compiler, runtime and donor APIs are replaceable, with no backward compatibility
+or inherited architecture requirement. Substantial donor forks are permitted.
+The current products and experiments are described in STATUS.md; their present
+shape does not constrain the final architecture.
 
 This is an engineering project. Build success, firmware boot, a game scene and
 full-game compatibility are separate claims. Read [STATUS.md](STATUS.md) for

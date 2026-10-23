@@ -211,6 +211,7 @@ static DWORD WINAPI audio_worker_main(void* unused) {
     IMMDevice* device = NULL;
     IAudioClient* client = NULL;
     IAudioRenderClient* render = NULL;
+    ISimpleAudioVolume* volume = NULL;
     bool com_ready = false;
     bool client_started = false;
     HANDLE mmcss = NULL;
@@ -257,6 +258,12 @@ static DWORD WINAPI audio_worker_main(void* unused) {
     if (FAILED(hr)) goto init_failed;
     hr = IAudioClient_GetService(client, &IID_IAudioRenderClient,
                                  (void**)&render);
+    if (FAILED(hr)) goto init_failed;
+    /* Automated pacing QA must exercise the real device clock without sound.
+     * Fail before submitting any samples if the session mute cannot be set. */
+    hr = IAudioClient_GetService(client, &IID_ISimpleAudioVolume, (void**)&volume);
+    if (FAILED(hr)) goto init_failed;
+    hr = ISimpleAudioVolume_SetMute(volume,s_stats.output_muted,NULL);
     if (FAILED(hr)) goto init_failed;
 
     EnterCriticalSection(&s_audio_lock);
@@ -360,6 +367,7 @@ done:
     if (mmcss)
         AvRevertMmThreadCharacteristics(mmcss);
     if (render) IAudioRenderClient_Release(render);
+    if (volume) ISimpleAudioVolume_Release(volume);
     if (client) IAudioClient_Release(client);
     if (device) IMMDevice_Release(device);
     if (enumerator) IMMDeviceEnumerator_Release(enumerator);
@@ -383,6 +391,8 @@ bool gcn_host_audio_start(u32 sample_rate) {
     bool requested = audio && *audio ? *audio != '0' :
                      (window && *window && *window != '0');
     s_stats.enabled = requested;
+    const char* mute = getenv("GCN_AUDIO_MUTE");
+    s_stats.output_muted = mute && *mute && *mute != '0';
     s_stats.sample_rate = sample_rate;
     bool capturing = capture_start(sample_rate);
     if (!requested)

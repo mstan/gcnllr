@@ -124,3 +124,42 @@ list(APPEND _gcnllr_gx_sources "${_gcnllr_draw_path}")
 set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
 set_source_files_properties("${_gcnllr_draw_path}" TARGET_DIRECTORY aurora_gx
   PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
+
+# Retail BIOS copies are synchronous CPU-visible operations, several per
+# field. Service Dawn completion events promptly while awaiting their real
+# result; the donor's diagnostic 10 ms polling interval dominated this path.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/texture.cpp" _gcnllr_texture)
+set(_gcnllr_readback_wait "result->cv.wait_for(lock, std::chrono::milliseconds(10));")
+string(FIND "${_gcnllr_texture}" "${_gcnllr_readback_wait}" _gcnllr_readback_offset)
+if(_gcnllr_readback_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native readback completion adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_readback_wait}"
+  "result->cv.wait_for(lock, std::chrono::microseconds(100));"
+  _gcnllr_texture "${_gcnllr_texture}")
+set(_gcnllr_texture_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/texture.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_texture_path}" CONTENT "${_gcnllr_texture}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/texture.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_texture_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_texture_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
+
+# GX_MTX2x4 initializes only two rows. Requiring an unused third row discarded
+# valid IPL environment-map matrices and substituted raw-normal coordinates.
+file(READ "${GXRUNTIME_DIR}/graphics/gxcore/src/gxcore.cpp" _gcnllr_core)
+set(_gcnllr_tex_rows "for (std::uint32_t k = 0; k < 3u; ++k)\n        resolved = load_matrix_row(draw, row + k, rows[k]) && resolved;")
+string(FIND "${_gcnllr_core}" "${_gcnllr_tex_rows}" _gcnllr_tex_rows_offset)
+if(_gcnllr_tex_rows_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned GX texture matrix adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_tex_rows}"
+  "identity_rows(rows);\n      const std::uint32_t required_rows = key.tex_gens[i].projection != 0u ? 3u : 2u;\n      for (std::uint32_t k = 0; k < required_rows; ++k)\n        resolved = load_matrix_row(draw, row + k, rows[k]) && resolved;"
+  _gcnllr_core "${_gcnllr_core}")
+set(_gcnllr_core_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gxcore.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_core_path}" CONTENT "${_gcnllr_core}" @ONLY)
+get_target_property(_gcnllr_core_sources gxruntime_gxcore SOURCES)
+list(REMOVE_ITEM _gcnllr_core_sources src/gxcore.cpp)
+list(APPEND _gcnllr_core_sources "${_gcnllr_core_path}")
+set_property(TARGET gxruntime_gxcore PROPERTY SOURCES "${_gcnllr_core_sources}")

@@ -1,0 +1,75 @@
+# BIOS implementation and validation
+
+The current gate is real reset/IPL boot and pristine BIOS operation. Wind Waker
+is deferred until that gate passes. BIOS runs omit the disc; no game executable,
+donor startup state or captured machine state initializes the machine.
+
+## Selected implementations
+
+`GCNLLR_HOST=REFERENCE` (or `AURORA` for native display/input) retains the LLE
+GX renderer and original compiled firmware wait loop. `NATIVE` selects the
+adapted retail GX frontend/GXCore/Aurora service and the native IPL event wait.
+Both execute the real reset, BS1 DMA and BS2 firmware. The CPU compiler and
+these APIs are replaceable. There is no live backend handoff requirement.
+
+The native build uses instruction-derived CPU timing. The imported reference
+dispatcher still defaults to its historical uniform per-block timing; use
+`GCN_CYCLES_DERIVED=1` for its instruction-derived comparison. Uniform timing
+is not accepted as evidence of hardware-speed firmware simulation: its fixed
+block charge can advance video time before equivalent CPU work finishes.
+
+## Native event wait
+
+The supported operation is the actual IPL event-word wait at `0x813388DC`:
+load a MEM1 word through r13, compare against zero, branch back while zero.
+The implementation verifies the three live instructions, interrupt enable,
+ordinary aligned MEM1 addressing, no pending exception and the actual word.
+Outside that scope it leaves CPU state unchanged and ordinary native execution
+continues. It does not substitute a successful event or change guest memory.
+
+A successful idle slice leaves the wait PC and the same register/CR results as
+the original loop and advances 6,144 core cycles. The dispatcher advances real
+devices, time base and decrementer by those cycles. Actual interrupt delivery
+and the firmware handler must change the event word before the caller can
+leave its wait. The slice bounds added observation latency to 12.65 us at the
+486 MHz core clock, below one VI halfline. This timing approximation belongs
+to HLE; the LLE build executes every loop iteration.
+
+`native_ipl_wait_contract` compares against instruction execution of the actual
+loop and checks changed-code, nonzero-event and interrupts-disabled rejection.
+Interpreter use in this isolated test is an oracle; accepted application runs
+must report zero interpreter instructions and unresolved native misses.
+
+## Rendering and delivery
+
+Retail FIFO commands drive the adapted renderer. GPU EFB copies materialize
+actual YUY2/tiled bytes in machine-owned MEM1 before ordered PE effects.
+Display copies preserve the EFB outside their actual clear rectangle. The IPL
+renders vertical bands with different raster origins; VI presents the composed
+framebuffer rather than presenting each partial copy. Two-row texture matrices
+consume their two initialized rows; an unwritten unused row is not a failure.
+
+GPU readback uses a reusable staging buffer and actual completion-event waits.
+Windows deadline-bearing CPU/render threads request MMCSS Games scheduling,
+reverted on the same threads at shutdown. Other hosts retain their normal
+scheduler. The general GPU fallback shader is compiled before firmware time
+starts; specialized pipelines may compile behind that functioning fallback.
+Interpolation and presentation enhancements are disabled.
+
+Real WASAPI delivery is enabled for paced tests and muted at the audio-session
+level. Owner playtests use a normal window and normal audio. Hidden tests
+ignore the live controller so debug input remains reproducible.
+
+## Evidence and outstanding gate
+
+Each run records its binary/service identities, boot route, timing model,
+native execution counters, actual XFB captures, VI fields, framebuffer
+publications, host-present intervals and audio queue/underrun counters.
+`frame-times.csv` records actual completed presents. VI cadence alone does
+not establish firmware rendering cadence, and a nonzero WAV does not prove
+continuous delivery or fidelity.
+
+The gate remains incomplete until cold boot and all exercised BIOS screens
+show clean, responsive output with sustained normal guest speed, no missing
+native code, presentation drops or audio underruns. Current evidence and
+known failures are maintained in [STATUS.md](../STATUS.md).

@@ -33,6 +33,11 @@ def request(port: int, command: str, **params):
 
 def launch(args, work: Path):
     env = environment(work, playback=args.playtest)
+    paced=args.playtest or args.paced
+    env["GCN_AUDIO_MUTE"]="0" if args.playtest else "1"
+    if args.paced:
+        env["GCN_AUDIO"]="1"
+    env["GCN_PRESENT_STATS"]="1"
     if not args.playtest and args.profile != "windwaker-comparison":
         env["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0"
     data = work / "sessions" / args.session
@@ -60,7 +65,7 @@ def launch(args, work: Path):
         env.update(GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(image),
                    GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
                    GCN_SRAM_FILE=str(data / "SRAM.raw"), GCN_MEMCARD_A=str(data / "MemoryCardA.raw"),
-                   GCN_WINDOW="1" if args.playtest else "0", GCN_THROTTLE="1" if args.playtest else "0",
+                   GCN_WINDOW="1" if args.playtest else "0", GCN_THROTTLE="1" if paced else "0",
                    GCN_DEBUG_PORT=str(args.port), GCN_RTC_FIXED="803433600",
                    GCN_INTERP_JOURNAL=str(data / "native-misses.jsonl"),
                    GCN_GX_BACKEND="vulkan" if args.gpu else "software")
@@ -83,6 +88,8 @@ def launch(args, work: Path):
             display_cache.mkdir(parents=True, exist_ok=True)
             env.update(GCN_WINDOW="1", GCNLLR_BACKGROUND="0" if args.playtest else "1",
                        GCNLLR_DISPLAY_DATA=str(display_data), GCNLLR_DISPLAY_CACHE=str(display_cache))
+            if args.profile=="machine-native":
+                env["GCNLLR_FRAME_TIMES"]=str(data/"frame-times.csv")
         command = [executable, bios / "ipl.bin", "0"]
         cwd = work
     else:
@@ -120,15 +127,19 @@ def launch(args, work: Path):
     write_json(data / "session.json", {"profile": args.profile, "command": list(map(str, command)),
                                       "boot_route": "donor-direct-title" if args.profile == "windwaker-comparison" else "real-ipl",
                                       "playback": args.playtest,
+                                      "paced": paced,"output_muted":not args.playtest,
+                                      "host_priority": "normal" if paced else "below-normal",
                                       "headless": args.profile not in ("bios-aurora", "machine-native") and not args.gpu and not args.playtest,
                                       "cpu_mode": cpu_mode,
+                                      "timing_model": machine.get("timing_model", "unrecorded") if args.profile in MACHINE_PROFILES else "donor-managed",
                                       "qualification": "unverified"})
     print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
     start = time.monotonic()
     with (data / "run.log").open("wb") as output:
         process = subprocess.Popen(list(map(str, command)), env=env, cwd=cwd, stdout=output,
                                    stderr=subprocess.STDOUT,
-                                   creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+                                   creationflags=getattr(subprocess, "NORMAL_PRIORITY_CLASS" if paced else
+                                                         "BELOW_NORMAL_PRIORITY_CLASS", 0))
         try:
             while process.poll() is None:
                 try:
@@ -181,6 +192,7 @@ def main():
     launch_parser.add_argument("--opening", action="store_true")
     launch_parser.add_argument("--gpu", action="store_true")
     launch_parser.add_argument("--playtest", action="store_true")
+    launch_parser.add_argument("--paced", action="store_true",help="Automated real-clock/device-audio QA with the audio session muted")
     probe = commands.add_parser("probe")
     probe.add_argument("debug_command")
     probe.add_argument("--port", type=int, default=4381)
@@ -252,6 +264,8 @@ def main():
             log=work / "reference/logs/ctest.log")
         print((work / "reference/logs/ctest.log").read_text())
     elif args.command == "run":
+        if args.paced and args.profile=="windwaker-comparison":
+            parser.error("--paced is for integrated machine profiles")
         if Path(args.session).name != args.session or args.session in (".", ".."):
             parser.error("--session must be a simple directory name")
         launch(args, work)

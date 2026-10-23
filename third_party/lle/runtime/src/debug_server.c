@@ -637,6 +637,7 @@ static void handle_line(Client* c, const char* line) {
                 char b[3] = { hex[2*i], hex[2*i+1], 0 };
                 p[i] = (u8)strtoul(b, NULL, 16); wrote++;
             }
+            gcn_native_code_invalidate(addr,(u32)wrote);
             n = snprintf(s_resp, GCN_DBG_RESP_CAP, "{\"ok\":true,\"wrote\":%d}\n", wrote);
         }
     }
@@ -756,7 +757,7 @@ static void handle_line(Client* c, const char* line) {
             "\"aid_source\":%u,\"aid_cur_addr\":%u,"
             "\"aid_blocks_left\":%u,\"aid_ctrl\":%u,"
             "\"capture_frames\":%llu,\"capture_signal_frames\":%llu,"
-            "\"capture_peak\":%u,\"capture_failed\":%s}\n",
+            "\"capture_peak\":%u,\"capture_failed\":%s,\"output_muted\":%s}\n",
             a.enabled ? "true" : "false", a.device_open ? "true" : "false",
             a.sample_rate, a.peak, a.buffered_frames,
             (unsigned long long)a.frames_received,
@@ -767,7 +768,7 @@ static void handle_line(Client* c, const char* line) {
             (unsigned long long)a.dropped_frames,
             aid_source, aid_cur_addr, aid_blocks_left, aid_ctrl,
             (unsigned long long)a.capture_frames, (unsigned long long)a.capture_signal_frames,
-            a.capture_peak, a.capture_failed ? "true" : "false");
+            a.capture_peak, a.capture_failed ? "true" : "false",a.output_muted ? "true" : "false");
     }
     else if (!strcmp(cmd, "present_state")) {
         /* Mirrors audio_state above: a flat JSON dump of the GCN_PRESENT_STATS=1

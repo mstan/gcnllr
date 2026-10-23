@@ -5,6 +5,33 @@ This file distinguishes actual local evidence from intended capability.
 
 ## Active integrated-runtime work, 2026-10-23
 
+Immediate owner priority: finish a pristine BIOS implementation first. Validate
+real reset/IPL boot, full guest speed, no frame drops or rendering artifacts,
+responsive input and sustained audio. Wind Waker work is deferred until BIOS
+acceptance passes. Both LLE correctness and HLE performance implementations
+are required behind interchangeable caller contracts; current runtime and donor
+APIs are replaceable, with no inherited compatibility requirement.
+
+BIOS work now reaches the actual menu through our integrated retail-GX/Aurora
+service with zero interpreter instructions and zero unresolved native misses.
+Fixed DLL dependency loading, FIFO trace saturation, the IPL's two raster
+origins, EFB partial clears, VI-only composed presentation and valid two-row
+texture matrices. Actual GPU tests cover these exercised contracts. The dark
+cube face was a rejected texture-matrix defect; filled glass now renders.
+See [docs/BIOS.md](docs/BIOS.md) for the implementation boundaries.
+
+**BIOS speed/visual/audio acceptance is still incomplete.** Earlier paced
+cube-menu runs measured roughly 26–53 VI fields/sec with underruns. GPU
+readback polling was a major cost; CPU saturation and Below Normal launch
+priority also caused stalls. Those are failures, not handoff evidence.
+Instruction-derived timing exposes a hot firmware event wait (69% of dispatches
+in a 30-second census). A build-selected native wait now passes a differential
+instruction test and runs in the integrated BIOS, but still fails sustained
+speed/audio qualification. `bios-native-idle16` measured 35.3 fields/sec under
+100% competing CPU load; an Above Normal experiment did not resolve it. The
+adapter's per-band staging flush and full-EFB readback remain major costs.
+ROM-free Windows checks pass 41/41 (39.17s under competing host load).
+
 The owner rejected a separate donor demo as a handoff. The active acceptance
 target is smooth BIOS and Wind Waker under the integrated machine, with native
 CPU execution, functional native saves and measured sustained cadence/audio.
@@ -19,7 +46,7 @@ exception addresses at different placements. Binding tests cover relocation,
 reload, changed-code rejection and invalid guest metadata. Eight actual loaded
 REL sections from the strict boot failure match the new masked identities,
 including `d_a_tsubo` at `0x80F091B4`. All 415 original-disc modules are generated;
-the full optimized strict machine build is still running. Real REL execution
+the full optimized strict machine build completed. Real REL execution
 and title/gameplay acceptance are not yet established by these tests.
 
 The compiler's ordinary output remains byte-identical across all 631 IPL and
@@ -42,7 +69,7 @@ caught host GXInit overwriting guest clear, asynchronous fallback shaders
 dropping first draws, and premature trace-based PE completion. Native texture
 copy encoding now covers the donor's color/channel/depth layouts; actual depth
 and other format routes still require qualification. Integrated BIOS/game boot
-remains unverified. The ROM-free Windows suite passes 39/39 checks (3.21s),
+remains unqualified for speed and gameplay. The ROM-free Windows suite passes 41/41 checks,
 including native REL generation/binding and tiled-copy edge cases.
 
 ## Local checks, 2026-10-23

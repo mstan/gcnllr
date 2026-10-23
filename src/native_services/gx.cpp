@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "gcnllr/native_gx.h"
 #include "texture_encode.hpp"
+#include "raster_viewport.hpp"
+#include "gpu_bridge.hpp"
 #include <gxruntime/aurora_recomp/retail_gx_frontend.hpp>
 #include <gxruntime/gxcore/gxcore.hpp>
 #include <aurora/aurora.h>
@@ -15,6 +17,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -51,6 +54,9 @@ public:
     bool submit_packet(const gxruntime::aurora_recomp::RenderPacket& packet) override {
         using namespace gxruntime::aurora_recomp;
         const bool is_bp=packet.kind==RenderPacketKind::State && packet.state.kind==RenderStateKind::BpReg;
+        if (is_bp && (packet.state.index==0x20 || packet.state.index==0x21 || packet.state.index==0x59) &&
+            packet.state.index<bp.size() && bp[packet.state.index]!=packet.state.value)
+            core.flush_frame();
         if (is_bp && packet.state.index<bp.size()) bp[packet.state.index]=packet.state.value;
         if (is_bp && (packet.state.index==0x45 || packet.state.index==0x47 || packet.state.index==0x48))
             core.flush_frame();
@@ -65,12 +71,35 @@ bool initialized{}, frame_open{};
 std::vector<uint8_t> xfb;
 Clock::time_point last_events{};
 SDL_Gamepad* gamepad{};
+FILE* frame_times{};
+bool profile{};
+struct Cost {uint64_t calls{},wall_ns{},cpu_cycles{};};
+Cost fifo_cost,draw_cost,copy_cost,present_cost;
+struct Measure {
+    Cost& cost;Clock::time_point start;uint64_t cycles{};
+    explicit Measure(Cost& value):cost(value) {
+        if (!profile) return;
+        start=Clock::now();
+#ifdef _WIN32
+        QueryThreadCycleTime(GetCurrentThread(),&cycles);
+#endif
+    }
+    ~Measure() {
+        if (!profile) return;
+        ++cost.calls;cost.wall_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+#ifdef _WIN32
+        uint64_t end{};QueryThreadCycleTime(GetCurrentThread(),&end);cost.cpu_cycles+=end-cycles;
+#endif
+    }
+};
 
 void fail(const char* message) {
     std::fprintf(stderr,"gcnllr native GX: %s\n",message);
     state.failed=1;
 }
 void log_message(AuroraLogLevel level,const char* module,const char* message,unsigned length) {
+    if (level==LOG_INFO && !std::strcmp(module,"aurora::gfx") && length>=17 &&
+        !std::strncmp(message,"Segmenting frame ",17)) return;
     std::fprintf(stderr,"[native-gx:%s] %.*s\n",module,int(length),message);
     if (level==LOG_FATAL) state.failed=1;
 }
@@ -90,8 +119,9 @@ void pump(bool force=false) {
     last_events=Clock::now();
     for (const auto* event=aurora_update();event && event->type!=AURORA_NONE;++event)
         if (event->type==AURORA_EXIT) state.quit=1;
-    const bool* keys=SDL_GetKeyboardState(nullptr);
     auto& pad=state.pad;
+    if (config.hidden) {pad={};pad.stick_x=pad.stick_y=pad.substick_x=pad.substick_y=128;return;}
+    const bool* keys=SDL_GetKeyboardState(nullptr);
     pad={}; pad.stick_x=uint8_t(128+100*(int(keys[SDL_SCANCODE_RIGHT])-int(keys[SDL_SCANCODE_LEFT])));
     pad.stick_y=uint8_t(128+100*(int(keys[SDL_SCANCODE_UP])-int(keys[SDL_SCANCODE_DOWN])));
     pad.substick_x=uint8_t(128+100*(int(keys[SDL_SCANCODE_L])-int(keys[SDL_SCANCODE_J])));
@@ -145,6 +175,7 @@ void pump(bool force=false) {
     }
 }
 void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
+    Measure measurement(draw_cost);
     if (state.draws<2 && draw.vertices.size()>=8) {
         const auto& k=draw.pipeline.shader;const float* v=draw.vertices.data();
         std::fprintf(stderr,"[native-gx-plan] position=%.2f,%.2f,%.2f color=%.2f,%.2f,%.2f,%.2f chans=%u captured=%u mat=%u light=%u ras=%u cc_d=%u ac_d=%u\n",
@@ -152,7 +183,17 @@ void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
             k.litchan[0].matsource,k.litchan[0].enablelighting,k.tev_stages[0].tevorders_colorchan,
             k.tev_stages[0].cc_d,k.tev_stages[0].ac_d);
     }
-    if (!draw.ok || !aurora::gfx::gxcore::submit_draw_plan(draw)) {
+    const auto origin=draw.viewport_valid && draw.scissor_valid
+        ? gcnllr::raster_origin(draw.viewport,sink->bp[0x20],sink->bp[0x21],sink->bp[0x59]) : gcnllr::RasterOrigin{};
+    const gxruntime::gxcore::DrawPlan* submitted=&draw;
+    if (draw.viewport_valid && (origin.x!=342 || origin.y!=342)) {
+        static thread_local gxruntime::gxcore::DrawPlan adjusted;
+        adjusted=draw;
+        gcnllr::remap_raster_viewport(adjusted.constants.projection,adjusted.viewport,origin,640,480);
+        adjusted.constants_id=0;
+        submitted=&adjusted;
+    }
+    if (!draw.ok || !aurora::gfx::gxcore::submit_draw_plan(*submitted)) {
         fail(draw.skip_reason ? draw.skip_reason : "native draw rejected");
         return;
     }
@@ -160,16 +201,10 @@ void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
 }
 uint8_t clamp_byte(int v) { return uint8_t(std::clamp(v,0,255)); }
 void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
-    aurora_request_framebuffer_readback();
-    aurora_end_frame(); frame_open=false;
-    aurora::gfx::gxcore::note_frame_presented();
     const auto start=Clock::now();
-    const uint8_t* rgba{}; uint32_t width{},height{};
-    while (!aurora_take_framebuffer_readback(&rgba,&width,&height)) {
-        if (Clock::now()-start>std::chrono::seconds(5)) throw std::runtime_error("GPU display readback timed out");
-        aurora_pump_framebuffer_readback();
-        std::this_thread::yield();
-    }
+    uint32_t width{},height{};
+    const auto actual=gcnllr::gpu_bridge::read_efb(width,height);
+    const uint8_t* rgba=actual.data();
     state.readback_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
     if (state.display_copies<3 && rgba && width && height) {
         const auto* center=rgba+(size_t(height/2)*width+width/2)*4;
@@ -177,6 +212,8 @@ void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
             width,height,rgba[0],rgba[1],rgba[2],center[0],center[1],center[2],copy.clear_r,copy.clear_g,copy.clear_b);
     }
     const auto& bp=sink->bp;
+    if (state.display_copies<24) std::fprintf(stderr,"[native-gx-clear] rgba=%u,%u,%u,%u z=%06X masks=%u,%u,%u\n",
+        copy.clear_r,copy.clear_g,copy.clear_b,copy.clear_a,copy.clear_z,copy.color_update,copy.alpha_update,copy.depth_update);
     const uint32_t w=copy.width;
     const uint32_t scale=bp[0x4E]&0xFFFFu;
     const bool invert=(bp[0x52]&(1u<<10))!=0;
@@ -186,6 +223,19 @@ void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
         throw std::runtime_error("Invalid actual GPU XFB dimensions");
     const uint32_t stride=(bp[0x4D]&0x3FFu)<<5;
     if (stride<w*2 || stride>2048) throw std::runtime_error("Invalid guest XFB stride");
+    if (state.display_copies<24 || state.display_copies==999)
+        std::fprintf(stderr,"[native-gx-copy-layout] seq=%llu src=%u,%u %ux%u gpu=%ux%u dst=%08X stride=%u height=%u scale=%u invert=%u trigger=%06X clear=%u\n",
+            (unsigned long long)state.display_copies,copy.src_x,copy.src_y,w,copy.height,width,height,
+            (bp[0x4B]&0x1FFFFFu)<<5,stride,h,scale,invert,bp[0x52],copy.clear);
+    if (std::getenv("GCNLLR_GX_CAPTURE") && (state.display_copies==29 || state.display_copies==999)) {
+        const auto path=std::string(config.data_directory)+"/efb-"+std::to_string(state.display_copies)+".ppm";
+        if (auto* file=std::fopen(path.c_str(),"wbx")) {
+            std::fprintf(file,"P6\n%u %u\n255\n",width,height);
+            std::vector<uint8_t> rgb(size_t(width)*height*3);
+            for (size_t i=0;i<size_t(width)*height;i++) std::memcpy(rgb.data()+i*3,rgba+i*4,3);
+            std::fwrite(rgb.data(),1,rgb.size(),file);std::fclose(file);
+        }
+    }
     xfb.resize(size_t(stride)*h);
     for (uint32_t y=0;y<h;y++) for (uint32_t x=0;x<w;x+=2) {
         int yy[2],uu[2],vv[2];
@@ -207,13 +257,12 @@ void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
     if (!config.write_copy(config.user,destination,xfb.data(),uint32_t(xfb.size()),1,w,h,stride))
         throw std::runtime_error("Machine rejected GPU XFB write");
     ++state.display_copies;
-    pump(true);
-    frame_open=aurora_begin_frame();
-    if (!frame_open) throw std::runtime_error("Native GPU frame could not begin");
+    gcnllr::gpu_bridge::clear_efb(copy);
 }
 void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
-    aurora::gfx::gxcore::copy_efb_to_texture(command);
+    Measure measurement(copy_cost);
     if (command.format==0xFu) { display_readback(command); return; }
+    aurora::gfx::gxcore::copy_efb_to_texture(command);
     const auto bytes=aurora::gfx::gxcore::read_efb_copy(command);
     if (bytes.empty()) throw std::runtime_error("Native texture-copy CPU materialization is unsupported");
     const auto tile=gcnllr::native_copy_layout(command.format);
@@ -230,16 +279,29 @@ void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
     ++state.texture_copies;
 }
 void stop() {
-    if (initialized && frame_open) { aurora_end_frame();frame_open=false; }
+    if (initialized && profile) {
+        const Cost* costs[]={&fifo_cost,&draw_cost,&copy_cost,&present_cost};
+        const char* names[]={"fifo-inclusive","draw","copy","present"};
+        for (unsigned i=0;i<4;i++) std::fprintf(stderr,"[native-gx-cost] %s calls=%llu wall_ms=%.3f cpu_cycles=%llu\n",
+            names[i],(unsigned long long)costs[i]->calls,double(costs[i]->wall_ns)/1e6,
+            (unsigned long long)costs[i]->cpu_cycles);
+    }
+    if (initialized) std::fprintf(stderr,"[native-gx-summary] draws=%llu copies=%llu presents=%llu readback_ms=%.3f\n",
+        (unsigned long long)state.draws,(unsigned long long)state.display_copies,
+        (unsigned long long)state.presents,double(state.readback_ns)/1e6);
+    if (initialized && frame_open) { gcnllr::gpu_bridge::finish();frame_open=false; }
     frontend.reset(); sink.reset();
     if (gamepad) { SDL_CloseGamepad(gamepad);gamepad=nullptr; }
-    if (initialized) { aurora_shutdown();initialized=false; }
+    if (initialized) { gcnllr::gpu_bridge::release();aurora_shutdown();initialized=false; }
+    if (frame_times) {std::fclose(frame_times);frame_times=nullptr;}
     frame_open=false;
 }
 int start(const GcnllrNativeGxConfig* input) {
     if (!input || input->abi!=GCNLLR_NATIVE_GX_ABI || initialized || !input->mem1 ||
         input->mem1_size!=24u*1024u*1024u || !input->write_copy || !input->data_directory || !input->cache_directory) return 0;
     config=*input;state={};
+    profile=std::getenv("GCNLLR_GX_PROFILE")!=nullptr;
+    fifo_cost={};draw_cost={};copy_cost={};present_cost={};
     try {
         SDL_SetMainReady();
         SDL_SetHint("GCNLLR_RENDER_HIDDEN",input->hidden ? "1" : "0");
@@ -273,6 +335,7 @@ int start(const GcnllrNativeGxConfig* input) {
         if (!info.window) throw std::runtime_error("Aurora did not create a native GPU window");
         if (info.backend==BACKEND_NULL) throw std::runtime_error("A real GPU backend is required");
         if (input->hidden) SDL_HideWindow(info.window);
+        gcnllr::gpu_bridge::initialize();
         GXInit(nullptr,0);
         GXSetCopyClear(GXColor{0,0,0,255},0xFFFFFFu);
         GXRenderModeObj mode{};mode.viTVmode=VI_TVMODE_NTSC_PROG;
@@ -286,17 +349,24 @@ int start(const GcnllrNativeGxConfig* input) {
          * guest's copy-clear with GXInit's grey default after its first copy. */
         dol_guest_address_resolver_init_callback(&resolver,resolve,nullptr);
         frontend=std::make_unique<RetailGxFrontend>(resolver);
+        frontend->set_packet_drain_enabled(true);
         sink=std::make_unique<MachineSink>();
         sink->core.set_guest_resolver(&resolver);sink->core.set_plan_observer(plan,nullptr);sink->core.set_copy_observer(copy,nullptr);
         aurora::gfx::gxcore::reset_texture_cache();
         frame_open=aurora_begin_frame();
         if (!frame_open) throw std::runtime_error("Initial native GPU frame failed");
         aurora::gx::fifo::drain();
+        if (const auto* path=std::getenv("GCNLLR_FRAME_TIMES")) {
+            frame_times=std::fopen(path,"wx");
+            if (!frame_times) throw std::runtime_error("Could not create new frame-time evidence");
+            std::fprintf(frame_times,"frame,time_ns,present_call_ns\n");
+        }
         pump(true);
         return 1;
     } catch (const std::exception& e) { fail(e.what());stop();return 0; }
 }
 int fifo(const uint8_t* bytes,uint32_t size) {
+    Measure measurement(fifo_cost);
     if (!initialized || state.failed || (!bytes && size)) return 0;
     try {
         if (!frontend->write_fifo({bytes,size}) || !frontend->flush(sink.get()))
@@ -321,9 +391,26 @@ void status(GcnllrNativeGxStatus* output) {
 }
 int peek(uint32_t depth,uint16_t x,uint16_t y,uint32_t* value) {
     if (!value || !drain()) return 0;
+    if (depth==2) return gcnllr::gpu_bridge::peek_scanout(x,y,value);
     return depth ? aurora_peek_z(x,y,value) : aurora_peek_argb(x,y,value);
 }
-const GcnllrNativeGxApi api={GCNLLR_NATIVE_GX_ABI,start,fifo,drain,status,peek,stop};
+int present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) {
+    Measure measurement(present_cost);
+    if (!initialized || state.failed || !drain()) return 0;
+    const auto start=Clock::now();
+    try {
+        if (!gcnllr::gpu_bridge::present(yuy2,width,height,stride))
+            throw std::runtime_error("VI frame could not be presented");
+        aurora::gfx::gxcore::note_frame_presented();
+        ++state.presents;
+        const auto now=Clock::now();
+        if (frame_times) std::fprintf(frame_times,"%llu,%llu,%llu\n",(unsigned long long)state.presents,
+            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now-start).count());
+        pump(true);return 1;
+    } catch (const std::exception& e) {fail(e.what());return 0;}
+}
+const GcnllrNativeGxApi api={GCNLLR_NATIVE_GX_ABI,start,fifo,drain,status,peek,stop,present};
 }
 #ifdef _WIN32
 #define GCNLLR_EXPORT __declspec(dllexport)

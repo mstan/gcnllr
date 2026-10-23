@@ -23,16 +23,17 @@ class Config(c.Structure):
 class Status(c.Structure):
     _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
               ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
-              ("quit",c.c_uint32),("pad",Pad)]
+              ("quit",c.c_uint32),("pad",Pad),("presents",c.c_uint64)]
 START=c.CFUNCTYPE(c.c_int,c.POINTER(Config))
 FIFO=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32)
 DRAIN=c.CFUNCTYPE(c.c_int)
 STATUS=c.CFUNCTYPE(None,c.POINTER(Status))
 PEEK=c.CFUNCTYPE(c.c_int,c.c_uint32,c.c_uint16,c.c_uint16,c.POINTER(c.c_uint32))
 STOP=c.CFUNCTYPE(None)
+PRESENT=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32,c.c_uint32,c.c_uint32)
 class Api(c.Structure):
     _fields_=[("abi",c.c_uint32),("start",START),("fifo",FIFO),("drain",DRAIN),
-              ("status",STATUS),("peek",PEEK),("stop",STOP)]
+              ("status",STATUS),("peek",PEEK),("stop",STOP),("present",PRESENT)]
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -52,7 +53,7 @@ def main():
     dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
     if dll.gcnllr_native_gx_get_api(999):raise RuntimeError("Unknown native GX ABI accepted")
-    api=dll.gcnllr_native_gx_get_api(1).contents
+    api=dll.gcnllr_native_gx_get_api(2).contents
     mem=(c.c_uint8*(24*1024*1024))()
     copies,events,timeline=[],[],[]
     @BP
@@ -73,7 +74,7 @@ def main():
     data.mkdir(parents=True,exist_ok=True)
     cache=Path(tempfile.mkdtemp(prefix="cold-pipelines-",dir=data))
     (data/"result.json").unlink(missing_ok=True)
-    config=Config(1,b"GameCube graphics contract",str(data).encode(),str(cache).encode(),
+    config=Config(2,b"GameCube graphics contract",str(data).encode(),str(cache).encode(),
                   1,mem,len(mem),None,bp,copy)
     result=None
     try:
@@ -147,9 +148,70 @@ def main():
             raise RuntimeError("GPU RGBA8 copy did not encode actual red AR/GB planes")
         if bytes(mem[texture_address+64:texture_address+96])!=bytes([0xA5])*32:
             raise RuntimeError("Native texture copy overwrote BP stride padding")
+        token_count=20000
+        tokens_before=sum(reg==0x47 for reg,value in events)
+        send([(0x47,n) for n in range(token_count)])
+        if sum(reg==0x47 for reg,value in events)-tokens_before!=token_count or events[-1]!=(0x47,token_count-1):
+            raise RuntimeError("Long-running FIFO lost hardware effects after its trace ring filled")
+        # The IPL renders a frame in bands by changing BP's raster origin.
+        # Render the same red-top/blue-bottom scene twice; the lower-origin
+        # copy must contain its blue lower half, not a duplicate red top.
+        send_raw(xf(0x101A,floats([32,-32,16777215,374,374,16777215])))
+        def band_scene(origin_y,destination):
+            send([(0x20,(342<<12)|342),(0x21,(405<<12)|405),
+                  (0x59,171|((origin_y//2)<<10)),(0x49,0),(0x4A,(31<<10)|63),
+                  (0x4B,destination>>5),(0x4D,4)])
+            vertices=b""
+            for y0,y1,color in [(0,1,bytes([255,0,0,255])),(-1,0,bytes([0,0,255,255]))]:
+                vertices+=b"\x80\0\4"
+                for x,y in [(-1,y0),(1,y0),(1,y1),(-1,y1)]:vertices+=floats([x,y,.5])+color
+            send_raw(vertices)
+            send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+        band_scene(342,0x300000)
+        band_scene(374,0x301000)
+        for item,expected_yuv in zip(copies[-2:],[[82,90,82,240],[41,240,41,110]]):
+            if any(abs(a-b)>4 for a,b in zip(item["sample"],expected_yuv)):
+                raise RuntimeError(f"Raster-origin band duplication: {copies[-2:]}")
+        clear_top,kept_bottom=c.c_uint32(),c.c_uint32()
+        if not api.peek(0,32,16,c.byref(clear_top)) or not api.peek(0,32,48,c.byref(kept_bottom)) or \
+           ((clear_top.value>>16)&255)<245 or (kept_bottom.value&255)<245:
+            raise RuntimeError(f"Partial EFB clear damaged pixels outside its rectangle: {clear_top.value:08x} {kept_bottom.value:08x}")
+        scanout=c.cast(c.addressof(mem)+0x300000,c.POINTER(c.c_uint8))
+        if not api.present(scanout,64,64,128):raise RuntimeError("Actual VI scanout presentation failed")
+        top,bottom=c.c_uint32(),c.c_uint32()
+        if not api.peek(2,32,16,c.byref(top)) or not api.peek(2,32,48,c.byref(bottom)):
+            raise RuntimeError("Actual GPU scanout readback failed")
+        if ((top.value>>16)&255)<245 or (top.value&255)>8 or (bottom.value&255)<245 or ((bottom.value>>16)&255)>8:
+            raise RuntimeError(f"Composed VI presentation differs from guest XFB: {top.value:08x} {bottom.value:08x}")
         api.status(c.byref(status))
         result.update(fifo_bytes=status.bytes,readback_ns=status.readback_ns,
-                      texture_copies=status.textures,rgba8_cpu_copy=True,pe_completion_order=True)
+                      texture_copies=status.textures,rgba8_cpu_copy=True,pe_completion_order=True,
+                      long_fifo_events=token_count,raster_bands=True,presents=status.presents,vi_scanout=True,
+                      partial_clear=True)
+        # A GX_MTX2x4 texgen consumes exactly eight XF words. Its unwritten
+        # third row must not discard the matrix. Sample the white right half
+        # of an I8 tile using a constant translation; raw position UVs sample
+        # its black left half at the center instead.
+        tile_address=0x380000
+        c.memmove(c.addressof(mem)+tile_address,bytes([0]*4+[255]*4)*4,32)
+        send_raw(xf(0x101A,floats([320,-240,16777215,662,582,16777215]))+
+                 xf(0x1018,struct.pack('>I',30<<6))+
+                 xf(120,floats([0,0,0,.75,0,0,0,.5]))+
+                 xf(0x103F,struct.pack('>I',1))+
+                 xf(0x1040,struct.pack('>I',1<<2)))
+        send([(0x00,0x11),(0x20,(342<<12)|342),(0x21,(981<<12)|821),
+              (0x59,171|(171<<10)),(0x28,1<<6),(0x30,7),(0x31,3),
+              (0x80,0),(0x84,0),(0x88,(1<<20)|(3<<10)|7),(0x94,tile_address>>5),
+              (0xC0,8|(15<<4)|(15<<8)|(15<<12)|(1<<19)),
+              (0xC1,(4<<4)|(7<<7)|(7<<10)|(7<<13)|(1<<19)),
+              (0x49,0),(0x4A,(479<<10)|639),(0x4B,0x400000>>5),(0x4D,40)])
+        raw=b'\x80\0\4'
+        for x,y in [(-1,-1),(1,-1),(1,1),(-1,1)]:raw+=floats([x,y,.5])+bytes([255]*4)
+        send_raw(raw)
+        send([(0x52,1<<14),(0x45,2)])
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
+            raise RuntimeError(f'Two-row texture matrix was discarded: {copies[-1]}')
+        result['two_row_texture_matrix']=True
         # A valid aligned list whose last command is truncated must fail parsing,
         # rather than merely exercising the resource alignment guard.
         c.memmove(c.addressof(mem)+0x200000,b"\0"*31+b"\x08",32)

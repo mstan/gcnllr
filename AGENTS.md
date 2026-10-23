@@ -18,10 +18,18 @@ save-state compatibility is never required.
 Use the central Beads database, F:/Software/beads/issues. System: beads-dvy;
 gcnllr epic: beads-dvy.1; initial implementation: beads-dvy.1.1.
 
-Keep bulk generated data off C:. Set TEMP/TMP and tool-specific caches before
-running builds/tests/games. Use tools/gcnllr.py and an explicit work root on F:
-or G:. Check free space and I/O load before heavy work. Do not crawl project
-roots or drives. Scope searches to this repository and narrow donor paths.
+Use storage responsibly: check free space and I/O load before heavy work,
+prefer an unsaturated F:/G: work root when practical, and track temporary data
+for cleanup. C: is allowed for bounded temporary work, tools and fixtures.
+Preserve saves and ongoing evidence. Do not crawl project roots or drives.
+Scope searches to this repository and narrow donor paths.
+
+Current milestone: pristine real-reset/IPL/BIOS boot, full-speed animation and
+menus, responsive controls, clean rendering and audio with measured cadence.
+Wind Waker work is deferred until that BIOS gate passes. Both LLE correctness
+and HLE performance implementations must function behind interchangeable caller
+contracts. Neither the prototype nor donor APIs impose preservation or backward
+compatibility requirements. ModernGekko is replaceable and not prescribed.
 
 Mute automated runs; owner handoffs use a normal window and normal audio.
 Capture screenshots AND execution/framebuffer liveness before claiming visible

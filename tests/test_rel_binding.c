@@ -38,6 +38,11 @@ int main(void) {
     CHECK(gcn_rel_call(&cpu, code));
     CHECK(cpu.gpr[3] == (u32)-7 && cpu.pc == code && cpu.lr == code + 8);
     CHECK(cpu.native_pc_bias == 0);
+    GcnRelStats before,after;
+    gcn_rel_stats(&before);
+    put(&cpu,code+16,123); /* unrelated data shares the executable's page */
+    CHECK(gcn_rel_call(&cpu,code));gcn_rel_stats(&after);
+    CHECK(after.verifications==before.verifications);
     CHECK(!gcn_rel_call(&cpu, code & 0x1FFFFFFFu));
     CHECK(!gcn_rel_call(&cpu, code | 0x40000000u));
     CHECK(!gcn_rel_call(&cpu, code + 1));
@@ -47,6 +52,11 @@ int main(void) {
     CHECK(!gcn_rel_call(&cpu, code)); /* changed destination register must fail */
     code += 0x2000; install(&cpu, code); cpu.pc = code;
     CHECK(gcn_rel_call(&cpu, code) && cpu.pc == code && cpu.lr == code + 8);
+    cpu.ram[code-GC_RAM_BASE+1]=0x80; /* device-DMA-style mutation, no store helper */
+    gcn_native_code_content_dirty(code,4);
+    CHECK(!gcn_rel_call(&cpu,code));
+    install(&cpu,code);
+    CHECK(gcn_rel_call(&cpu,code));
     put(&cpu, GC_RAM_BASE + 0x8000 + 16, 0xFFFFFFFCu);
     gcn_rel_reset(); cpu.pc = code;
     CHECK(!gcn_rel_call(&cpu, code)); /* invalid guest section table */

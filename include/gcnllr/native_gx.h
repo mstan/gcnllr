@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define GCNLLR_NATIVE_GX_ABI 1u
+#define GCNLLR_NATIVE_GX_ABI 2u
 typedef struct {
     uint32_t abi;
     const char* title;
@@ -25,6 +25,7 @@ typedef struct {
     uint64_t fifo_bytes, draws, display_copies, texture_copies, readback_ns;
     uint32_t failed, quit;
     GcnllrPad pad;
+    uint64_t presents;
 } GcnllrNativeGxStatus;
 typedef struct {
     uint32_t abi;
@@ -34,6 +35,7 @@ typedef struct {
     void (*status)(GcnllrNativeGxStatus*);
     int (*peek)(uint32_t depth, uint16_t x, uint16_t y, uint32_t* value);
     void (*stop)(void);
+    int (*present)(const uint8_t* yuy2, uint32_t width, uint32_t height, uint32_t stride);
 } GcnllrNativeGxApi;
 typedef const GcnllrNativeGxApi* (*GcnllrNativeGxGetApi)(uint32_t abi);
 #ifdef __cplusplus

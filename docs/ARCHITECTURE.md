@@ -5,12 +5,19 @@ implementation uses substantial donors rather than rebuilding their useful
 systems. The owner explicitly authorizes whole-runtime forks, changed APIs,
 and one HLE implementation owning several low-level systems.
 
-Owner clarification, 2026-10-23: the primary architecture is a static/native
-CPU executing the real BIOS boot sequence, with Aurora preferred for native
-graphics/services. ModernGekko is not the architecture. HLE is an explicit
-opt-in build choice, satisfying interchangeable LLE outcomes with freedom to
-change internals. BlueWake is a separate donor/comparison workload; its useful
-code does not authorize replacing the real BIOS route with direct-title boot.
+Owner clarification, 2026-10-23: build a fresh LLE/HLE bridge with two functioning
+implementations behind interchangeable caller contracts. The LLE correctness
+implementation may be slow; expedited HLE may replace multiple subsystems or
+the service stack. Select implementations at build time. No inherited API,
+CPU implementation, prototype architecture or backward compatibility obligation
+constrains the design. ModernGekko is replaceable, with a preference to avoid it
+where practical. A substantial performant-runtime fork with added real firmware
+boot is authorized. Native static execution and actual reset/IPL/BIOS behavior
+remain required; a direct-title launch does not establish those behaviors.
+
+The immediate milestone is pristine BIOS operation: full-speed real boot and
+menus, responsive controls, clean rendering and sustained audio. Wind Waker
+implementation and boot validation are deferred until the BIOS gate passes.
 The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.

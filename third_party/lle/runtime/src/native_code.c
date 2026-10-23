@@ -93,6 +93,7 @@ void gcn_native_code_invalidate(u32 address, u32 size) {
 }
 
 void gcn_native_code_content_dirty(u32 address, u32 size) {
+    gcn_rel_invalidate(address, size);
     u32 offset;
     if (!size || !mem1_offset(address, &offset))
         return;
