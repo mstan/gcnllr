@@ -5,7 +5,8 @@
       "name": "reference", "generator": "Ninja",
       "binaryDir": "$env{GCNLLR_WORK_ROOT}/reference/build",
       "cacheVariables": {
-        "GCNLLR_PROFILE": "reference", "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GCNLLR_PROFILE": "reference", "GCNLLR_HOST": "REFERENCE",
+        "GCNLLR_STATIC_CPU": "ON", "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "GCN_VULKAN": "ON", "GCN_DSP_LTO": "OFF"
       },
       "condition": {"type": "notEquals", "lhs": "$env{GCNLLR_WORK_ROOT}", "rhs": ""}

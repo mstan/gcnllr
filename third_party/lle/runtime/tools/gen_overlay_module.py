@@ -123,7 +123,7 @@ def recompile(dolrecomp: Path, blob: Path, addr: int, suffix: str,
     and the block loop spins on an unchanging pc forever. That is not
     hypothetical: it happened, and presented as 5M blocks/s with zero frames.
     """
-    out = workdir / suffix
+    out = workdir / ("%08X%s" % (addr, suffix))
     cmd = [str(dolrecomp), "--gamecube-ipl", str(blob), str(out),
            "--base", "0x%08X" % addr, "--entry", "0x%08X" % addr,
            "--chunk-instructions", "1024", "--symbol-suffix", suffix]

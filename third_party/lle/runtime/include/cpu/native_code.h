@@ -17,6 +17,15 @@ void gcn_native_code_invalidate(u32 address, u32 size);
 bool gcn_native_code_is_invalid(u32 pc);
 u32 gcn_native_code_invalid_page_count(void);
 
+/* A bounded content-verified native candidate for code installed during boot.
+ * Registration does not clear the monotonic IPL invalidation fence. The
+ * candidate must verify its own exact executable ranges before dispatch. */
+typedef int (*GcnNativeCandidateFn)(CPUState*, u32);
+typedef void (*GcnNativeCandidateInvalidateFn)(u32, u32);
+void gcn_native_code_set_candidate(u32 physical_start, u32 physical_end,
+    GcnNativeCandidateFn call, GcnNativeCandidateInvalidateFn invalidate);
+int gcn_native_code_try_candidate(CPUState* cpu, u32 pc);
+
 /* Content-dirtiness WITHOUT icache invalidation: the page's bytes changed,
  * but architecturally the instruction cache still holds the old line (dcbz's
  * zeroing store, gather-pipe redirect writes, GX XFB/EFB->RAM copies, any

@@ -4,7 +4,10 @@
 #include <aurora/aurora.h>
 #include <aurora/event.h>
 #include <dolphin/gx.h>
+#include <dolphin/vi.h>
 #include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -68,14 +71,15 @@ void draw(const std::vector<std::uint8_t>& texture, std::uint32_t w, std::uint32
     GXPosition3f32(1, -1, 0); GXTexCoord2f32(1, 1);
     GXPosition3f32(-1, -1, 0); GXTexCoord2f32(0, 1);
     GXEnd();
-    GXSetDispCopySrc(0, 0, w, h);
-    GXSetDispCopyDst(w, h);
-    GXSetDispCopyYScale(1);
-    GXCopyDisp(nullptr, GX_FALSE);
 }
 
 void thread_main() {
     try {
+        // This worker owns every SDL/window/GPU operation. Explicitly establish
+        // it as SDL's main thread before initialization, even when the DLL was
+        // loaded from a CPU/Python thread which will wait for startup.
+        SDL_SetMainReady();
+        SDL_SetHint("GCNLLR_RENDER_HIDDEN", hidden ? "1" : "0");
         AuroraConfig config{};
         config.appName = title.c_str();
         config.userPath = data_dir.c_str();
@@ -84,13 +88,20 @@ void thread_main() {
         config.windowHeight = 600;
         config.pauseOnFocusLost = false;
         config.allowJoystickBackgroundEvents = true;
-        config.desiredBackend = BACKEND_AUTO;
+        config.desiredBackend = GCNLLR_AURORA_BACKEND;
         config.vsync = true;
         config.logLevel = LOG_INFO;
         config.logCallback = log_message;
         auto info = aurora_initialize(0, nullptr, &config);
         if (!info.window) throw std::runtime_error("Aurora did not create a render window");
         if (hidden) SDL_HideWindow(info.window);
+        // Establish SDK shadow-register defaults before emitting any GX calls.
+        // Aurora owns its native FIFO; this is host setup, not guest GXInit.
+        GXInit(nullptr, 0);
+        GXSetDither(GX_FALSE);
+        AuroraSetDrawsBlocking(true);
+        const auto readback = AuroraReadbackCreateStream();
+        std::fprintf(stderr, "gcnllr Aurora: initialized, awaiting real VI fields\n");
         {
             std::lock_guard guard(lock);
             ready = true;
@@ -105,6 +116,17 @@ void thread_main() {
                 ++event;
             }
             const bool* keys = SDL_GetKeyboardState(nullptr);
+            std::uint32_t samples[3]{};
+            AuroraReadbackDest destinations[3] = {
+                {0, &samples[0], sizeof(std::uint32_t), GX_FALSE},
+                {1, &samples[1], sizeof(std::uint32_t), GX_FALSE},
+                {2, &samples[2], sizeof(std::uint32_t), GX_FALSE}};
+            if (AuroraReadbackGet(readback, destinations, 3) &&
+                destinations[0].found && destinations[1].found && destinations[2].found) {
+                std::lock_guard guard(lock);
+                std::memcpy(state.sample_argb, samples, sizeof(samples));
+                state.readback_ready = 1;
+            }
             std::uint32_t w{}, h{};
             {
                 std::unique_lock guard(lock);
@@ -125,12 +147,28 @@ void thread_main() {
                 w = width; h = height;
                 pending = false;
             }
+            static std::uint32_t configured_w{}, configured_h{};
+            if (w != configured_w || h != configured_h) {
+                GXRenderModeObj mode{};
+                mode.viTVmode = VI_TVMODE_NTSC_PROG;
+                mode.fbWidth = mode.viWidth = std::uint16_t(w);
+                mode.efbHeight = mode.xfbHeight = mode.viHeight = std::uint16_t(h);
+                VIConfigure(&mode);
+                configured_w = w; configured_h = h;
+            }
             if (!aurora_begin_frame()) continue;
             draw(pixels, w, h);
+            const AuroraReadbackPeekRequest points[] = {
+                {0, AURORA_READBACK_PEEK_ARGB, std::uint16_t(w/8), std::uint16_t(h/2)},
+                {1, AURORA_READBACK_PEEK_ARGB, std::uint16_t(w/2), std::uint16_t(h/2)},
+                {2, AURORA_READBACK_PEEK_ARGB, std::uint16_t(w*7/8), std::uint16_t(h/2)}};
+            if (!AuroraReadbackCapturePeeks(readback, points, 3))
+                throw std::runtime_error("Aurora rejected actual GPU readback");
             aurora_end_frame();
             std::lock_guard guard(lock);
             ++state.presented;
         }
+        AuroraReadbackDestroyStream(readback);
         aurora_shutdown();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "gcnllr Aurora failed: %s\n", error.what());
@@ -151,6 +189,8 @@ int start(const GcnllrDisplayConfig* config) {
     cache_dir = config->cache_directory;
     hidden = config->hidden != 0;
     state = {};
+    state.pad.stick_x = state.pad.stick_y = 128;
+    state.pad.substick_x = state.pad.substick_y = 128;
     stopping = ready = pending = false;
     worker = std::thread(thread_main);
     changed.wait(guard, [] { return ready; });

@@ -488,6 +488,8 @@ static inline int gcn_dispatch_native(CPUState* ctx) {
     if (!gcn_native_code_is_invalid(ctx->pc) &&
         dolrecomp_call(ctx, ctx->pc))
         return 1;
+    if (gcn_native_code_try_candidate(ctx, ctx->pc))
+        return 1;
     if (gcn_title_module_call(ctx, ctx->pc))
         return 1;
     /* Relocated overlay code (REL modules) is keyed by CONTENT, not address,
@@ -496,6 +498,23 @@ static inline int gcn_dispatch_native(CPUState* ctx) {
      * whose live bytes match nothing we compiled misses here and falls through
      * to the interpreter, same as before. */
     return gcn_overlay_call(ctx, ctx->pc);
+}
+
+static int s_static_failure;
+int gcn_dispatch_static_failure(void) { return s_static_failure; }
+
+static int gcn_dispatch_coverage_step(CPUState* cpu, bool cosim) {
+#ifdef GCNLLR_STATIC_CPU
+    (void)cosim;
+    s_static_failure = 1;
+    fprintf(stderr, "gcnllr: STATIC CPU coverage miss at PC=0x%08X; no interpreter execution\n", cpu->pc);
+    return 0;
+#else
+    /* Explicit development/bootstrap build only. Never silent in the final
+     * native product: a normal build rejects an uncompiled instruction. */
+    gcn_interpreter_set_cache_loop_batch_enabled(!cosim);
+    return gcn_interpreter_step(cpu);
+#endif
 }
 
 /* SNAPSHOT_RESUME (docs/SNAPSHOT_RESUME.md) SAVE-side timing-model state.
@@ -745,8 +764,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
                 /* Cosim grants exactly one retired instruction per budget --
                  * the counted-cache-loop batch fast path (interpreter.c)
                  * must never retire more than that under cosim. */
-                gcn_interpreter_set_cache_loop_batch_enabled(!cosim);
-                ok = gcn_interpreter_step(ctx);
+                ok = gcn_dispatch_coverage_step(ctx, cosim);
             }
             u64 t1 = __rdtsc(); s_tsc[0] += t1 - t0;
             if (s_toppc) gcn_dispatch_toppc_note(entry_pc, t1 - t0);
@@ -791,8 +809,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         if (!dispatch_ok) {
             /* See the s_dstats branch above: cosim must never let the batch
              * fast path retire more than the one granted instruction. */
-            gcn_interpreter_set_cache_loop_batch_enabled(!cosim);
-            dispatch_ok = gcn_interpreter_step(ctx);
+            dispatch_ok = gcn_dispatch_coverage_step(ctx, cosim);
         }
         if (s_toppc) gcn_dispatch_toppc_note(entry_pc, __rdtsc() - tpc0);
         if (!dispatch_ok) {   /* off-image PC and interpreter cannot continue */

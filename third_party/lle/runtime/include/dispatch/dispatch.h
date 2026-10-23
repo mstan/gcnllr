@@ -21,6 +21,8 @@
  * MMIO touched along the way is reported by the memory layer (loud warning),
  * which is the M0 signal for which device to model next. */
 int gcn_dispatch_run(CPUState* ctx, u32 max_blocks);
+/* A strict native build exits nonzero if any required block was missing. */
+int gcn_dispatch_static_failure(void);
 
 /* The recompiled image's entry point (DOLRECOMP_ENTRY_POINT). */
 u32 gcn_dispatch_entry(void);

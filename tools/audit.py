@@ -20,6 +20,9 @@ def main():
         actual = subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
         if actual != donor["commit"]:
             failures.append(f"{name}: pin mismatch {actual}")
+        dirty = subprocess.check_output(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], text=True)
+        if dirty.strip():
+            failures.append(f"{name}: pinned source has unrecorded modifications")
         if not (path / "LICENSE").is_file():
             failures.append(f"{name}: missing LICENSE")
     for relative in ("third_party/lle/LICENSE", "third_party/lle/THIRD_PARTY_NOTICES.md",

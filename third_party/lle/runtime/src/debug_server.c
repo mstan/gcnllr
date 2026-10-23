@@ -24,6 +24,8 @@
 #include "host/host_window.h" /* present_state: GCN_PRESENT_STATS=1 cadence counters */
 #include "memory/memory.h"   /* coherent MEM1/MEM2/locked-L1 debug reads */
 #include "debug/snapshot.h"  /* SNAPSHOT_RESUME: GCN_SNAPSHOT_SAVE hooks the checkpoint park below */
+#include "cpu/interpreter.h"
+#include "cpu/native_code.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -700,6 +702,16 @@ static void handle_line(Client* c, const char* line) {
             (unsigned)dsp_lle_pc(), (unsigned)dsp_lle_read_control(),
             (unsigned)dsp_lle_peek_mbox_dsp(), (unsigned)dsp_lle_peek_mbox_cpu());
     }
+    else if (!strcmp(cmd, "execution_state")) {
+        n = snprintf(s_resp, GCN_DBG_RESP_CAP,
+            "{\"ok\":true,\"interpreter_instructions\":%llu,"
+            "\"unique_native_misses\":%llu,\"invalid_native_pages\":%u,"
+            "\"cpu_cycles\":%llu,\"pc\":%u}\n",
+            (unsigned long long)gcn_interpreter_instruction_count(),
+            (unsigned long long)gcn_interpreter_unique_miss_count(),
+            gcn_native_code_invalid_page_count(),
+            (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0);
+    }
     else if (!strcmp(cmd, "rtc_state")) {
         /* Query the same latch the IPL reads. This advances only from current
          * emulated CPU cycles; it never samples the host clock. Exposing both
@@ -731,7 +743,9 @@ static void handle_line(Client* c, const char* line) {
             "\"buffers_submitted\":%llu,\"underruns\":%llu,"
             "\"wait_milliseconds\":%llu,\"dropped_frames\":%llu,"
             "\"aid_source\":%u,\"aid_cur_addr\":%u,"
-            "\"aid_blocks_left\":%u,\"aid_ctrl\":%u}\n",
+            "\"aid_blocks_left\":%u,\"aid_ctrl\":%u,"
+            "\"capture_frames\":%llu,\"capture_signal_frames\":%llu,"
+            "\"capture_peak\":%u,\"capture_failed\":%s}\n",
             a.enabled ? "true" : "false", a.device_open ? "true" : "false",
             a.sample_rate, a.peak, a.buffered_frames,
             (unsigned long long)a.frames_received,
@@ -740,7 +754,9 @@ static void handle_line(Client* c, const char* line) {
             (unsigned long long)a.underruns,
             (unsigned long long)a.wait_milliseconds,
             (unsigned long long)a.dropped_frames,
-            aid_source, aid_cur_addr, aid_blocks_left, aid_ctrl);
+            aid_source, aid_cur_addr, aid_blocks_left, aid_ctrl,
+            (unsigned long long)a.capture_frames, (unsigned long long)a.capture_signal_frames,
+            a.capture_peak, a.capture_failed ? "true" : "false");
     }
     else if (!strcmp(cmd, "present_state")) {
         /* Mirrors audio_state above: a flat JSON dump of the GCN_PRESENT_STATS=1

@@ -33,6 +33,9 @@ py -3 tools/gcnllr.py build reference --work-root G:/Temp/Codex/gcnllr --bios F:
 # Explicit native Aurora display/input for that same BIOS/runtime path
 py -3 tools/gcnllr.py build bios-aurora --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware
 
+# Same real boot route with content-verified native Wind Waker DOL
+py -3 tools/gcnllr.py build bios-aurora --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --disc F:/path/to/GZLE01.iso --title windwaker
+
 # Native Wind Waker, translated locally from your disc
 py -3 tools/gcnllr.py build windwaker-comparison --work-root G:/Temp/Codex/gcnllr --disc F:/path/to/GZLE01.iso
 ```
@@ -45,6 +48,18 @@ disc copy are private local outputs and must not be published.
 `bios-aurora` initially replaces display/input at the real VI field boundary.
 It retains LLE GX rendering and is not a whole-GX HLE or speedup claim. Its
 upstream Aurora library uses an isolated C ABI with the MinGW native CPU build.
+Normal machine builds stop on missing native CPU code. For development source
+discovery only, `build ... --coverage` enables and explicitly records interpreter
+coverage. It does not qualify static CPU execution. Automated runs capture up
+to 30 emulated seconds of silent PCM in a fresh session's `audio.wav`.
+
+To turn actual discovery misses into bounded native candidates, use
+`tools/prepare_apploader.py --work-root ... --captures .../sessions/NAME/pages`.
+For the title's guest-installed physical exception handlers, use
+`tools/prepare_vectors.py --work-root ... --title-page .../pages/00000000_HASH.bin`.
+Then rebuild without `--coverage` and rerun the route. These tools never install
+captured machine state. Missing native code still fails the strict build's run;
+captured-page discovery is not a substitute for complete title REL support.
 
 ## Run and inspect
 

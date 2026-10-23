@@ -52,10 +52,15 @@ compatibility does not.
 The reference uses newline-delimited JSON over localhost, port 4381 by default:
 `{"id":1,"cmd":"ping"}`. `tools/gcnllr.py probe` validates success/error
 responses. Useful commands: `get_registers`, `read_ram`, `screenshot`,
-`set_input`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
+`set_input`, `execution_state`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
 `mmio_dump`, `event_dump`, `pc_seen`, `checkpoint_arm`, `checkpoint_resume`,
 `insert_disc`, `eject_disc`, `quit`. See imported debug source for parameter
 details; screenshots are actual decoded guest XFBs.
+`execution_state` exposes retired interpreter instructions and unique native
+misses; static acceptance requires both to remain zero throughout the exercised
+route. `audio_state` separates optional silent capture counters from actual
+speaker-device counters. A valid nonzero PCM capture is delivery evidence,
+not a fidelity or audible-quality claim.
 
 The native donor retains its own input scripts, player probes, audio capture,
 retrace limits and framebuffer captures. An adapter need not impersonate the

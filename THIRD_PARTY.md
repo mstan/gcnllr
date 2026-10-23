@@ -31,6 +31,14 @@ exact commit in donors.lock.json. It is distinct from the modified Aurora
 inside the comparison donor's RecompCore checkout. Its own license and
 transitive dependency notices remain in that submodule.
 
+`src/aurora/adapt_window.cmake` makes bounded adaptations to two pinned source
+files in the build directory, leaving the submodule intact. Hidden automated
+rendering continues when explicitly requested, paused event waits are bounded,
+and owning GX WebGPU objects are released before DLL/static destruction. Those
+adapted translation units remain Aurora-derived MIT code, with upstream notices.
+The native display currently qualifies Vulkan on Windows; other native host
+backends and platforms require their own live checks.
+
 ## Wind Waker comparison donor
 
 `third_party/bluewake` is an exact Git submodule at the commit recorded in

@@ -12,6 +12,9 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 
 #define GCN_AUDIO_FRAME_BYTES 4u
 #define GCN_AUDIO_RING_FRAMES 16384u
@@ -56,6 +59,92 @@ static const u64 s_last_underrun_at = 0;
 #endif
 
 static GcnHostAudioStats s_stats;
+static FILE* s_capture;
+static u64 s_capture_limit;
+
+static void capture_u32(u8* out, u32 value) {
+    for (u32 i = 0; i < 4; ++i) out[i] = (u8)(value >> (i * 8));
+}
+
+static bool capture_header(void) {
+    u8 header[44] = {0};
+    memcpy(header, "RIFF", 4);
+    capture_u32(header + 4, 36u + (u32)s_stats.capture_frames * 4u);
+    memcpy(header + 8, "WAVEfmt ", 8);
+    capture_u32(header + 16, 16);
+    header[20] = 1; header[22] = 2; /* PCM, stereo */
+    capture_u32(header + 24, s_stats.sample_rate);
+    capture_u32(header + 28, s_stats.sample_rate * 4u);
+    header[32] = 4; header[34] = 16;
+    memcpy(header + 36, "data", 4);
+    capture_u32(header + 40, (u32)s_stats.capture_frames * 4u);
+    return fseek(s_capture, 0, SEEK_SET) == 0 && fwrite(header, 1, 44, s_capture) == 44;
+}
+
+static void capture_close(void) {
+    if (!s_capture) return;
+    if (!capture_header()) s_stats.capture_failed = true;
+    if (fclose(s_capture)) s_stats.capture_failed = true;
+    s_capture = NULL;
+}
+
+static bool capture_start(u32 rate) {
+    const char* path = getenv("GCN_AUDIO_CAPTURE");
+    if (!path || !*path) return false;
+    const char* limit = getenv("GCN_AUDIO_CAPTURE_FRAMES");
+    s_capture_limit = limit && *limit ? strtoull(limit, NULL, 10) : (u64)rate * 30u;
+    /* WAV uses 32-bit lengths. Bound diagnostics to at most ten minutes. */
+    if (!s_capture_limit || s_capture_limit > (u64)rate * 600u) {
+        s_stats.capture_failed = true;
+        return false;
+    }
+    /* Captures are new evidence; never truncate an existing file or save. */
+#ifdef _WIN32
+    int descriptor = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    s_capture = descriptor < 0 ? NULL : _fdopen(descriptor, "wb");
+    if (descriptor >= 0 && !s_capture) _close(descriptor);
+#else
+    s_capture = fopen(path, "wbx");
+#endif
+    if (!s_capture || !capture_header()) {
+        s_stats.capture_failed = true;
+        if (s_capture) { fclose(s_capture); s_capture = NULL; }
+        fprintf(stderr, "gcn audio: could not create capture %s\n", path);
+        return false;
+    }
+    return true;
+}
+
+static void capture_samples(const u8* source, u32 bytes) {
+    u8 converted[1024];
+    while (s_capture && bytes >= 4u && s_stats.capture_frames < s_capture_limit) {
+        u32 frames = bytes / 4u;
+        if (frames > sizeof(converted) / 4u) frames = sizeof(converted) / 4u;
+        if (frames > s_capture_limit - s_stats.capture_frames)
+            frames = (u32)(s_capture_limit - s_stats.capture_frames);
+        gcn_host_audio_convert_be_s16(converted, source, frames * 4u);
+        if (fwrite(converted, 4, frames, s_capture) != frames) {
+            s_stats.capture_failed = true;
+            capture_close();
+            return;
+        }
+        for (u32 i = 0; i < frames; ++i) {
+            bool signal = false;
+            for (u32 channel = 0; channel < 2; ++channel) {
+                const u8* p = source + i * 4u + channel * 2u;
+                s16 sample = (s16)(((u16)p[0] << 8) | p[1]);
+                u32 amplitude = sample < 0 ? (u32)(-(s32)sample) : (u32)sample;
+                if (amplitude > s_stats.capture_peak) s_stats.capture_peak = amplitude;
+                signal |= sample != 0;
+            }
+            s_stats.capture_signal_frames += signal;
+        }
+        s_stats.capture_frames += frames;
+        source += frames * 4u;
+        bytes -= frames * 4u;
+    }
+    if (s_capture && s_stats.capture_frames == s_capture_limit) capture_close();
+}
 
 u32 gcn_host_audio_convert_be_s16(u8* dst, const u8* src, u32 bytes) {
     if (!dst || !src)
@@ -287,6 +376,7 @@ static void close_worker_handles(void) {
 #endif
 
 bool gcn_host_audio_start(u32 sample_rate) {
+    capture_close();
     memset(&s_stats, 0, sizeof s_stats);
     const char* audio = getenv("GCN_AUDIO");
     const char* window = getenv("GCN_WINDOW");
@@ -294,8 +384,9 @@ bool gcn_host_audio_start(u32 sample_rate) {
                      (window && *window && *window != '0');
     s_stats.enabled = requested;
     s_stats.sample_rate = sample_rate;
+    bool capturing = capture_start(sample_rate);
     if (!requested)
-        return false;
+        return capturing;
 
 #ifdef _WIN32
     memset(s_ring, 0, sizeof s_ring);
@@ -409,6 +500,8 @@ void gcn_host_audio_submit_be_s16(void* user, const u8* samples, u32 bytes) {
     if (!samples || bytes < 4u)
         return;
     bytes -= bytes % 4u;
+    capture_samples(samples, bytes);
+    if (!s_stats.enabled) return;
 
 #ifdef _WIN32
     while (bytes != 0u) {
@@ -445,6 +538,7 @@ void gcn_host_audio_get_stats(GcnHostAudioStats* out) {
 }
 
 void gcn_host_audio_stop(void) {
+    capture_close();
 #ifdef _WIN32
     if (s_sync_ready) {
         if (s_input_batch_bytes != 0u) {

@@ -15,6 +15,15 @@ The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.
 
+Normal machine builds enforce `GCNLLR_STATIC_CPU=ON`: a missing native block
+is recorded and stops execution before any interpreter instruction retires.
+Only cold source discovery and explicitly requested `--coverage` development
+builds enable the interpreter. Completed binary receipts and session records
+identify that distinction. The current emitter is salvaged DolRecomp code,
+including its disclosed ancestry; it is a replaceable CPU compiler component,
+not adoption of a ModernGekko runtime architecture. Aurora supplies native
+graphics/host services and does not supply a PowerPC CPU compiler.
+
 ## Ownership
 
 | Boundary | Reference implementation | Native Wind Waker implementation |
@@ -75,6 +84,14 @@ activation verifies live guest code before entering a native chunk. Disc/title
 profiles must match the actual binary revision, not merely a game name.
 The native donor's reported fallback and generated coverage need separate
 measurement. A strict-AOT acceptance gate is distinct from a game boot gate.
+
+Boot code and discovery builds may add content-verified code variants from
+actual execution. These are executable-code candidates, never machine-state
+initialization. Physical exception handlers retain their original PC namespace;
+cached overlay bodies cannot silently rewrite physical/uncached PCs. This is
+bounded reference/discovery tooling. The preferred complete title pipeline must
+adopt the donor's proper REL identity/relocation/binding approach; accumulating
+captured heap pages alone is not a general multi-title architecture.
 
 Current-build snapshots may support debugging. Cross-version/backend snapshot
 compatibility, live HLE/LLE migration and product dual execution are not goals.

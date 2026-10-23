@@ -9,6 +9,9 @@
 
 static u8 s_invalid[(GCN_MEM1_PAGE_COUNT + 7u) / 8u];
 static u32 s_invalid_count;
+static u32 s_candidate_start, s_candidate_end;
+static GcnNativeCandidateFn s_candidate;
+static GcnNativeCandidateInvalidateFn s_candidate_invalidate;
 
 /* Content-staleness companion to s_invalid, consumed by interpreter.c's
  * native-miss page-CRC memo. A page's CRC identity can only change through
@@ -45,6 +48,22 @@ void gcn_native_code_reset(void) {
      * before the reset, and reset means the backing bytes are about to be
      * repopulated. */
     memset(s_content_stale, 0xFF, sizeof s_content_stale);
+    if (s_candidate_invalidate)
+        s_candidate_invalidate(s_candidate_start, s_candidate_end - s_candidate_start);
+}
+
+void gcn_native_code_set_candidate(u32 start, u32 end,
+    GcnNativeCandidateFn call, GcnNativeCandidateInvalidateFn invalidate) {
+    s_candidate_start = start;
+    s_candidate_end = end;
+    s_candidate = start < end && end <= GC_MAIN_RAM_SIZE ? call : NULL;
+    s_candidate_invalidate = s_candidate ? invalidate : NULL;
+    if (s_candidate_invalidate) s_candidate_invalidate(start, end - start);
+}
+
+int gcn_native_code_try_candidate(CPUState* cpu, u32 pc) {
+    return s_candidate && pc >= s_candidate_start && pc < s_candidate_end
+        ? s_candidate(cpu, pc) : 0;
 }
 
 void gcn_native_code_invalidate(u32 address, u32 size) {
@@ -55,6 +74,8 @@ void gcn_native_code_invalidate(u32 address, u32 size) {
     u64 end = (u64)offset + size;
     if (end > GC_MAIN_RAM_SIZE)
         end = GC_MAIN_RAM_SIZE;
+    if (s_candidate_invalidate && offset < s_candidate_end && end > s_candidate_start)
+        s_candidate_invalidate(address, size);
     u32 first = offset >> GCN_CODE_PAGE_SHIFT;
     u32 last = (u32)(end - 1u) >> GCN_CODE_PAGE_SHIFT;
     for (u32 page = first; page <= last; page++) {

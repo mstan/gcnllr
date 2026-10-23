@@ -30,14 +30,21 @@ def request(port: int, command: str, **params):
 
 def launch(args, work: Path):
     env = environment(work, playback=args.playtest)
+    if not args.playtest and args.profile != "windwaker-comparison":
+        env["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0"
     data = work / "sessions" / args.session
     data.mkdir(parents=True, exist_ok=True)
+    cpu_mode = "donor-managed"
     if args.profile in ("reference", "bios-aurora"):
         if not args.bios:
             raise ValueError("reference run requires --bios")
         bios = args.bios.resolve()
         name = "gcnllr-bios-aurora.exe" if args.profile == "bios-aurora" else "gcnllr-reference.exe"
         executable = work / "reference/build/reference/runtime" / name
+        machine = json.loads((work / f"reference/machine-{args.profile}.json").read_text())
+        if digest(executable) != machine["sha256"]:
+            raise ValueError("Machine executable differs from the completed build receipt; rebuild first")
+        cpu_mode = "static-required" if machine["native_required"] else "development-coverage"
         stamp = json.loads((work / "reference/ipl.json").read_text())
         for firmware, expected in stamp["identity"]["firmware"].items():
             if digest(bios / firmware) != expected:
@@ -50,6 +57,16 @@ def launch(args, work: Path):
                    GCN_DEBUG_PORT=str(args.port), GCN_RTC_FIXED="803433600",
                    GCN_INTERP_JOURNAL=str(data / "native-misses.jsonl"),
                    GCN_GX_BACKEND="vulkan" if args.gpu else "software")
+        if args.playtest:
+            env.pop("GCN_RTC_FIXED", None)
+            env["GCN_RTC_HOST"] = "1"
+        (data / "pages").mkdir(exist_ok=True)
+        env["GCN_INTERP_BLOB_DIR"] = str(data / "pages")
+        if not args.playtest:
+            capture = data / "audio.wav"
+            if capture.exists():
+                raise FileExistsError(f"Use a fresh session to preserve audio evidence: {capture}")
+            env["GCN_AUDIO_CAPTURE"] = str(capture)
         if args.disc:
             env["GCN_DISC"] = str(args.disc.resolve())
         if args.profile == "bios-aurora":
@@ -75,6 +92,9 @@ def launch(args, work: Path):
                        BLUEWAKE_DSP_COEF=str(args.bios.resolve() / "dsp_coef.bin"))
         if not args.gpu and not args.playtest:
             env["BLUEWAKE_RENDERER"] = "headless"
+        elif not args.playtest:
+            env.update(BLUEWAKE_CAPTURE_OPENING_FRAME=str(data / "gameplay.ppm"),
+                       BLUEWAKE_CAPTURE_PLAYER_READY="1")
         if args.opening:
             spec = importlib.util.spec_from_file_location("donor_builder", ROOT / "third_party/bluewake/scripts/windows/build.py")
             donor = importlib.util.module_from_spec(spec)
@@ -92,6 +112,7 @@ def launch(args, work: Path):
     write_json(data / "session.json", {"profile": args.profile, "command": list(map(str, command)),
                                       "boot_route": "donor-direct-title" if args.profile == "windwaker-comparison" else "real-ipl",
                                       "playback": args.playtest, "headless": not args.gpu and not args.playtest,
+                                      "cpu_mode": cpu_mode,
                                       "qualification": "unverified"})
     print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
     start = time.monotonic()
@@ -120,6 +141,8 @@ def launch(args, work: Path):
     write_json(data / "result.json", {"returncode": process.returncode, "wall_seconds": time.monotonic()-start,
                                      "qualification": "unverified; review frames, liveness, audio and route evidence"})
     print(f"Exited {process.returncode}; evidence: {data}", flush=True)
+    if process.returncode:
+        raise SystemExit(process.returncode)
 
 
 def main():
@@ -133,6 +156,8 @@ def main():
     build.add_argument("--bios", type=Path)
     build.add_argument("--disc", type=Path)
     build.add_argument("--jobs", type=int, default=2)
+    build.add_argument("--title", choices=("windwaker",))
+    build.add_argument("--coverage", action="store_true", help="Build-only development interpreter coverage")
     test = commands.add_parser("test")
     test.add_argument("--work-root", required=True)
     launch_parser = commands.add_parser("run")
@@ -151,20 +176,40 @@ def main():
     probe.add_argument("debug_command")
     probe.add_argument("--port", type=int, default=4381)
     probe.add_argument("--params", type=json.loads, default={})
+    probe.add_argument("--field", action="append", default=[], metavar="NAME=VALUE")
     args = parser.parse_args()
     if args.command == "inspect":
         files = [ROOT / "profiles" / (args.profile + ".json")] if args.profile else sorted((ROOT / "profiles").glob("*.json"))
         print(json.dumps([json.loads(path.read_text()) for path in files], indent=2))
         return
     if args.command == "probe":
+        for field in args.field:
+            key, sep, value = field.partition("=")
+            if not sep or not key:
+                parser.error("--field requires NAME=VALUE")
+            try:
+                value = int(value, 0)
+            except ValueError:
+                pass
+            args.params[key] = value
         print(json.dumps(request(args.port, args.debug_command, **args.params), indent=2))
         return
     work = work_root(args.work_root)
     env = environment(work)
     if args.command == "build":
+        if args.profile == "bios-aurora" and not args.bios:
+            parser.error("bios-aurora requires --bios for the real firmware route")
+        if args.title and (not args.bios or not args.disc or args.profile == "windwaker-comparison"):
+            parser.error("--title requires a BIOS profile, --bios and --disc")
+        if args.coverage and args.profile == "windwaker-comparison":
+            parser.error("--coverage applies only to the machine CPU build")
         script = "native_build.py" if args.profile == "windwaker-comparison" else "reference_build.py"
         command = [sys.executable, ROOT / "tools" / script, "--work-root", work, "--jobs", args.jobs]
         if args.profile != "windwaker-comparison":
+            if args.title:
+                command += ["--defer-runner"]
+            if args.coverage:
+                command += ["--coverage"]
             if args.bios:
                 command += ["--bios", args.bios]
             if args.profile == "bios-aurora":
@@ -176,6 +221,16 @@ def main():
                 parser.error("windwaker-comparison requires --disc")
             command += ["--disc", args.disc, "--out", work / "native"]
         subprocess.run(list(map(str, command)), env=env, check=True)
+        if args.title:
+            if args.profile == "windwaker-comparison" or not args.disc:
+                parser.error("--title windwaker requires a BIOS profile and --disc")
+            command = [sys.executable, ROOT / "tools/title_build.py", "--work-root", work,
+                       "--disc", args.disc, "--jobs", args.jobs]
+            if args.profile == "bios-aurora":
+                command += ["--aurora-library", library]
+            if args.coverage:
+                command += ["--coverage"]
+            subprocess.run(list(map(str, command)), env=env, check=True)
     elif args.command == "test":
         ctest = shutil.which("ctest", path=env["PATH"])
         run([ctest, "--test-dir", work / "reference/build", "--output-on-failure"], env=env,

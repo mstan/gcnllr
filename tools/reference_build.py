@@ -22,7 +22,8 @@ def validate_handoff(data: bytes, descrambled: bytes) -> None:
 
 
 class ReferenceBuild:
-    def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None):
+    def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
+                 coverage: bool = False):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -31,6 +32,7 @@ class ReferenceBuild:
         self.jobs = jobs
         self.vulkan = vulkan
         self.aurora = aurora
+        self.coverage = coverage
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
         if not self.cmake:
@@ -41,12 +43,14 @@ class ReferenceBuild:
                    allow_failure=allow_failure)
 
     def configure(self, generated: Path | None = None, title: Path | None = None,
-                  dol: Path | None = None):
+                  dol: Path | None = None, *, bootstrap=False):
         args = [self.cmake, "-S", ROOT, "-B", self.build, "-G", "Ninja",
                 "-DGCNLLR_PROFILE=reference", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
                 "-DGCN_DSP_LTO=OFF", f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
                 f"-DPython3_EXECUTABLE={sys.executable}",
                 f"-DGCN_WITH_GENERATED={'ON' if generated else 'OFF'}"]
+        args += [f"-DGCNLLR_STATIC_CPU={'OFF' if bootstrap or self.coverage else 'ON'}"]
+        self.native_required = not (bootstrap or self.coverage)
         args += [f"-DGCNLLR_HOST={'AURORA' if self.aurora else 'REFERENCE'}"]
         if self.aurora:
             args += [f"-DGCNLLR_DISPLAY_LIBRARY={self.aurora}"]
@@ -57,7 +61,12 @@ class ReferenceBuild:
                      f"-DCMAKE_MAKE_PROGRAM={toolchain / 'ninja.exe'}"]
         if generated:
             args += [f"-DGCN_GENERATED_DIR={generated}"]
+            vector_receipt = self.base / "vectors/identity.json"
+            if vector_receipt.is_file():
+                args += [f"-DGCNLLR_VECTORS_DIR={vector_receipt.parent}"]
         args += [f"-DGCN_TITLE_GENERATED_DIR={title or ''}", f"-DGCN_TITLE_DOL={dol or ''}"]
+        boot_module = self.base / "bootmodules/module"
+        args += [f"-DGCN_OVERLAY_GENERATED_DIR={boot_module if generated and title and (boot_module / 'overlay_module_tables.inc').is_file() else ''}"]
         self.command("configure", args)
 
     def compile(self, target: str | None = None):
@@ -65,6 +74,11 @@ class ReferenceBuild:
         if target:
             args += ["--target", target]
         self.command("compile-" + (target or "all"), args)
+        if target == "gcn_boot":
+            profile = "bios-aurora" if self.aurora else "reference"
+            write_json(self.base / f"machine-{profile}.json", {
+                "profile": profile, "native_required": self.native_required,
+                "executable": str(self.runner), "sha256": digest(self.runner)})
 
     @property
     def runner(self) -> Path:
@@ -84,21 +98,25 @@ class ReferenceBuild:
             raise RuntimeError(f"Expected one generated IPL tree under {output}")
         return headers[0].parent
 
-    def firmware(self, bios: Path):
+    def firmware(self, bios: Path, *, link=True):
         for name, size in (("ipl.bin", 2097152), ("dsp_rom.bin", 8192), ("dsp_coef.bin", 4096)):
             path = bios / name
             if not path.is_file() or path.stat().st_size != size:
                 raise ValueError(f"Expected {name}: {size} bytes in {bios}")
         inputs = {name: digest(bios / name) for name in ("ipl.bin", "dsp_rom.bin", "dsp_coef.bin")}
-        source_key = digest(ROOT / "third_party/lle/recompiler/src/backend/emitter.c")
-        identity = {"firmware": inputs, "emitter": source_key, "bootstrap_version": 1}
+        compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
+        identity = {"firmware": inputs, "compiler": digest(compiler), "bootstrap_version": 1}
         stamp = self.base / "ipl.json"
         if stamp.is_file():
             previous = json.loads(stamp.read_text())
             generated = Path(previous["generated"])
             if previous.get("identity") == identity and (generated / "generated.h").is_file():
-                self.configure(generated)
-                self.compile("gcn_boot")
+                from prepare_vectors import prepare
+                compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
+                prepare(self.work, compiler, generated.parents[1] / "lowmem.bin", self.jobs)
+                if link:
+                    self.configure(generated)
+                    self.compile("gcn_boot")
                 print("Reusing content-identified IPL generated tree")
                 return
         generation = self.base / ("ipl-" + inputs["ipl.bin"][:12])
@@ -112,7 +130,7 @@ class ReferenceBuild:
         bs1 = generation / "bs1.bin"
         bs1.write_bytes(descrambled.read_bytes()[0x100:0x800])
         bootstrap = self.generate(bs1, generation / "bootstrap", "0xFFF00100", "0xFFF00100")
-        self.configure(bootstrap)
+        self.configure(bootstrap, bootstrap=True)
         self.compile("gcn_boot")
         handoff = generation / "handoff.bin"
         env = dict(self.env, GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(descrambled),
@@ -136,10 +154,14 @@ class ReferenceBuild:
             raise ValueError("Post-DMA stage two changed unexpectedly")
         generated = self.generate(postdma, generation / "complete", "0x81200000", "0x81200150",
                                   [("0x80000000", lowmem), ("0xFFF00100", bs1)])
-        self.configure(generated)
-        self.compile("gcn_boot")
         write_json(stamp, {"identity": identity, "generated": str(generated),
                            "real_bs1_dma": "passed", "installed_syscall_vector": "passed"})
+        from prepare_vectors import prepare
+        compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
+        prepare(self.work, compiler, lowmem, self.jobs)
+        if link:
+            self.configure(generated)
+            self.compile("gcn_boot")
 
 
 def main():
@@ -149,14 +171,16 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--software", action="store_true")
     parser.add_argument("--aurora-library", type=Path)
+    parser.add_argument("--coverage", action="store_true", help="Explicit development interpreter coverage build")
+    parser.add_argument("--defer-runner", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software, args.aurora_library)
+    build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software, args.aurora_library, args.coverage)
     build.configure()
     build.compile()
     if args.bios:
-        build.firmware(args.bios.resolve())
+        build.firmware(args.bios.resolve(), link=not args.defer_runner)
 
 
 if __name__ == "__main__":

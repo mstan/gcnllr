@@ -81,6 +81,11 @@ bool gcn_overlay_module_call(GcnOverlayModule* module, CPUState* cpu,
     if (!module || !module->page_count || !cpu || !cpu->ram ||
         !canonical_mem1(address, &canonical, &offset))
         return false;
+    /* These bodies were compiled at cached PCs. Rewriting a physical/uncached
+     * PC changes observable branch/LR/exception semantics, even for identical
+     * RAM bytes. Such aliases need separately compiled native candidates. */
+    if (address != canonical)
+        return false;
 
     int found = find_page(module, canonical);
     if (found < 0)
@@ -97,7 +102,6 @@ bool gcn_overlay_module_call(GcnOverlayModule* module, CPUState* cpu,
         return false;
 
     /* The generated body switches on ctx->pc, so a mid-page entry is fine. */
-    cpu->pc = canonical;
     module->variants[resident].fn(cpu);
     module->dispatches++;
     return true;

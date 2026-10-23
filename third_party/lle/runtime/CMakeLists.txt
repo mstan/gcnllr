@@ -418,9 +418,8 @@ if(GCN_WITH_GENERATED)
   # verbatim — one algorithm, one compiled object, two consumers).
   target_include_directories(gcn_boot PRIVATE include "${GCN_GENERATED_DIR}")
   if(GCN_TITLE_GENERATED_DIR)
-    target_include_directories(gcn_boot PRIVATE
-      "${GCN_TITLE_GENERATED_DIR}"
-      "${CMAKE_CURRENT_BINARY_DIR}")
+    set_source_files_properties(${GCN_TITLE_MODULE_SOURCE} ${GCN_TITLE_GENERATED_CHUNKS}
+      PROPERTIES INCLUDE_DIRECTORIES "${GCN_TITLE_GENERATED_DIR};${CMAKE_CURRENT_BINARY_DIR}")
   endif()
   # ws2_32: Winsock for the TCP debug server (debug_server.c).
   # synchronization: WaitOnAddress/WakeByAddressAll for the GX-MT worker

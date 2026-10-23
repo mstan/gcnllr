@@ -11,6 +11,7 @@
 #error Aurora host builds must provide their fixed display library path
 #endif
 static const GcnllrDisplayApi* api;
+static HMODULE display_library;
 static int failed, quit;
 static unsigned polls;
 static GcnllrPad previous_pad = {0,128,128,128,128,0,0};
@@ -23,7 +24,12 @@ int gcn_present_stats_enabled(void) {
     const char* enabled = getenv("GCN_PRESENT_STATS");
     return enabled && *enabled && *enabled != '0';
 }
-static void stop(void) { if (api) api->stop(); }
+static void stop(void) {
+    if (api) api->stop();
+    api = NULL;
+    if (display_library) FreeLibrary(display_library);
+    display_library = NULL;
+}
 static void poll(void) {
     if (!api) return;
     GcnllrDisplayStatus status = {0};
@@ -45,12 +51,18 @@ static void poll(void) {
 void gcn_host_window_start(CPUState* cpu) {
     (void)cpu;
     if (!gcn_host_window_enabled() || api) return;
-    HMODULE library = LoadLibraryA(GCNLLR_DISPLAY_LIBRARY);
-    GcnllrDisplayGetApi get_api = library
-        ? (GcnllrDisplayGetApi)(void*)GetProcAddress(library, "gcnllr_display_get_api") : NULL;
+    char full_path[32768];
+    DWORD path_size = GetFullPathNameA(GCNLLR_DISPLAY_LIBRARY, sizeof(full_path), full_path, NULL);
+    display_library = path_size && path_size < sizeof(full_path)
+        ? LoadLibraryExA(full_path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) : NULL;
+    DWORD load_error = display_library ? 0 : GetLastError();
+    GcnllrDisplayGetApi get_api = display_library
+        ? (GcnllrDisplayGetApi)(void*)GetProcAddress(display_library, "gcnllr_display_get_api") : NULL;
     if (!get_api || !(api = get_api(GCNLLR_DISPLAY_ABI))) {
-        fprintf(stderr, "gcnllr: Aurora display library missing or ABI mismatch: %s\n", GCNLLR_DISPLAY_LIBRARY);
+        fprintf(stderr, "gcnllr: Aurora display library missing or ABI mismatch (Win32 error %lu): %s\n",
+            (unsigned long)load_error, GCNLLR_DISPLAY_LIBRARY);
         failed = 1;
+        stop();
         return;
     }
     atexit(stop);
@@ -75,6 +87,7 @@ int gcn_host_window_quit_requested(void) {
     if ((++polls & 4095u) == 0) poll();
     return failed || quit;
 }
+int gcn_host_window_failed(void) { return failed; }
 void gcn_host_window_get_stats(GcnPresentStats* out) {
     memset(out, 0, sizeof(*out));
     if (!api) return;

@@ -26,10 +26,16 @@ typedef struct {
     u64  underruns;
     u64  wait_milliseconds;
     u64  dropped_frames;
+    u64  capture_frames;
+    u64  capture_signal_frames;
+    u32  capture_peak;
+    bool capture_failed;
 } GcnHostAudioStats;
 
 /* Default-on with GCN_WINDOW=1; default-off for headless/oracle runs.
- * GCN_AUDIO=1 or 0 overrides that policy. Returns true when a device opened. */
+ * GCN_AUDIO=1 or 0 overrides that policy. GCN_AUDIO_CAPTURE optionally writes
+ * bounded WAV evidence, including with output disabled. True enables the sink,
+ * not necessarily a speaker device; device_open is reported separately. */
 bool gcn_host_audio_start(u32 sample_rate);
 void gcn_host_audio_stop(void);
 

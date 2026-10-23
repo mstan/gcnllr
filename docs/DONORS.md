@@ -5,7 +5,7 @@ below have not been reproduced unless STATUS.md explicitly records them.
 
 | Project | Useful boundary | Initial decision |
 |---|---|---|
-| [chrissotraidis/bluewake](https://github.com/chrissotraidis/bluewake) | Complete native Wind Waker source pipeline, DOL/REL handling, host, graphics/audio/input/card services | Pinned product donor; separately qualify direct-title and IPL routes |
+| [chrissotraidis/bluewake](https://github.com/chrissotraidis/bluewake) | Complete native Wind Waker source pipeline, DOL/REL handling, host, graphics/audio/input/card services | Pinned comparison and substantial HLE donor; separately qualify its direct-title route and the main real-IPL route |
 | [encounter/aurora](https://github.com/encounter/aurora) | MIT GX/WebGPU, disc/input/card host services | Preferred permissive service donor; BlueWake currently uses its own pinned fork |
 | [sonsegajp/SA2B](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled) | Separate compiler/runtime, 95 modules, Aurora command adapter, native audio/services | Public-source architectural candidate; original code PolyForm Noncommercial, not imported into MIT/GPL targets |
 | [rob646464/Luigi's Mansion](https://github.com/rob646464/luigis-mansion-recompiled) | Compiler, Aurora integration, memory layout, EFB effects and shader preparation | Candidate; clarify original-code rights before importing; component licenses alone are not a root license |
@@ -31,6 +31,16 @@ BlueWake's upstream performance notes separate the original 30 Hz game from
 60/120 Hz interpolated presentation. SA2B and Luigi's Mansion also advertise
 interpolation. Treat steady game execution, distinct content and host presents
 as separate metrics when selecting donors.
+
+Local BlueWake evidence now includes two actual rendered Outset Island frames
+and an input route which changes the player position after the opening finishes.
+Both headless and rendered runs completed 23,000 retraces. The rendered run took
+151.828 seconds on a Ryzen 7 9800X3D / RTX 3080 Ti, with interpolation disabled
+and wall pacing disabled. Its final game/present reports were about 40–50 Hz;
+those unpaced counters are not a paced endurance or full-game qualification.
+The audio summary records substantial dropped frames, so audio delivery/fidelity
+remains unqualified. This is a useful tested donor, not an assertion that the
+separate runtime already satisfies gcnllr's BIOS and replacement contracts.
 
 The Xbox precedent is substantial reuse at a useful ownership boundary,
 verified binary/ABI bindings, maintained bounded LLE fixtures and real scene

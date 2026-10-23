@@ -76,5 +76,7 @@ void gcn_host_window_present(const u8* xfb, u32 width, u32 height, u32 stride);
  * gcn_debug_server_quit_requested — dispatch.c polls this to end the run
  * cleanly). 0 if the window was never enabled/started. */
 int gcn_host_window_quit_requested(void);
+/* Startup/render failure is distinct from an ordinary owner close. */
+int gcn_host_window_failed(void);
 
 #endif /* GCN_HOST_HOST_WINDOW_H */

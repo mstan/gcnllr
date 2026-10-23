@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define GCNLLR_DISPLAY_ABI 1u
+#define GCNLLR_DISPLAY_ABI 2u
 typedef struct {
     uint32_t abi;
     const char* title;
@@ -22,6 +22,8 @@ typedef struct {
     uint64_t published, presented, coalesced;
     uint32_t failed, quit;
     GcnllrPad pad;
+    uint32_t readback_ready;
+    uint32_t sample_argb[3];
 } GcnllrDisplayStatus;
 /* Immutable C ABI across the MinGW CPU and MSVC-ABI Aurora builds. No host
  * allocations, exceptions, C++ types or device internals cross this boundary.

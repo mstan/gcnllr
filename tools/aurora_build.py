@@ -55,7 +55,7 @@ def build(work: Path, jobs: int) -> Path:
     library = base / "build" / ("gcnllr-display.dll" if os.name == "nt" else "libgcnllr-display.so")
     if not library.is_file():
         raise RuntimeError("Aurora display build produced no library")
-    write_json(base / "build.json", {"aurora": actual, "abi": 1, "library": str(library),
+    write_json(base / "build.json", {"aurora": actual, "abi": 2, "library": str(library),
                                     "role": "native display/input for real BIOS execution; not a GX HLE claim"})
     return library
 

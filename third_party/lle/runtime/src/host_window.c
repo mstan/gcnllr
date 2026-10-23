@@ -178,6 +178,8 @@ static volatile LONG s_present_posted = 0; /* latest-frame mailbox wake bit */
 static HWND     s_hwnd = NULL;
 static CPUState* s_cpu = NULL;          /* see host_window.h doc: unused today */
 static volatile LONG s_quit = 0;        /* 1 once WM_DESTROY has been seen     */
+static int s_failed;
+int gcn_host_window_failed(void) { return s_failed; }
 
 static u8*  s_scratch     = NULL;       /* window-thread copy-out of the shared frame */
 static u32  s_scratch_cap = 0;
@@ -917,12 +919,14 @@ void gcn_host_window_start(CPUState* cpu) {
     ctx.cpu = cpu;
     ctx.ready_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (!ctx.ready_event) {
+        s_failed = 1;
         fprintf(stderr, "gcn host window: CreateEventA failed — GCN_WINDOW disabled this run\n");
         return;
     }
 
     HANDLE th = CreateThread(NULL, 0, window_thread_proc, &ctx, 0, NULL);
     if (!th) {
+        s_failed = 1;
         fprintf(stderr, "gcn host window: CreateThread failed — GCN_WINDOW disabled this run\n");
         CloseHandle(ctx.ready_event);
         return;
@@ -933,9 +937,11 @@ void gcn_host_window_start(CPUState* cpu) {
     DWORD wr = WaitForSingleObject(ctx.ready_event, 5000);
     CloseHandle(ctx.ready_event);
     if (wr != WAIT_OBJECT_0) {
+        s_failed = 1;
         fprintf(stderr, "gcn host window: window did not become ready within 5s\n");
         return;
     }
+    if (!s_hwnd) { s_failed = 1; return; }
     fprintf(stdout,
         "gcn host window: GCN_WINDOW=1 — native window up (arrows=stick  X=A Z=B "
         "C=X V=Y  Enter/Space=Start  WASD=dpad  IJKL=cstick  Q/E=L/R; close the "

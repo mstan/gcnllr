@@ -68,6 +68,9 @@ def main() -> None:
         "gameplay_mods": False, "native_host_isa": "x86-64",
         "boot_route": "donor-direct-title", "qualification": "unverified"})
     module.main()
+    receipt = json.loads((out / "gcnllr-build.json").read_text())
+    receipt["build_completed"] = True
+    write_json(out / "gcnllr-build.json", receipt)
 
 
 if __name__ == "__main__":

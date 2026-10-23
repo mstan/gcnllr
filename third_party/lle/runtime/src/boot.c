@@ -111,6 +111,9 @@
 #include "host/host_window.h"  /* GCN_WINDOW=1: opt-in native display window */
 #include "util/crc32.h"
 #include "descramble_core.h"   /* IPL_SCRAMBLE_END etc. — the M1 integrity check */
+#ifdef GCNLLR_VECTORS
+void gcnllr_vectors_install(void);
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -846,6 +849,9 @@ int main(int argc, char** argv) {
         cpu.pc, run_blocks);
     fflush(stdout);
 
+#ifdef GCNLLR_VECTORS
+    gcnllr_vectors_install();
+#endif
     int still_live = gcn_dispatch_run(&cpu, run_blocks);
     /* G3: retire and join the GX worker before anything below (debug park,
      * trace close, GCN_MEM_DUMP, XFB hashes, RAM teardown) can observe or
@@ -889,6 +895,7 @@ int main(int argc, char** argv) {
      * never silent — and skipped (loudly) rather than assumed if no
      * reference was configured. This is the M1 headline; the M0 default path
      * never runs this block. */
+    int integrity_failed = 0;
     if (bs1_mode) {
         const char* ref_path = getenv("GCN_BS1_REFERENCE");
         if (!ref_path || !*ref_path) {
@@ -899,6 +906,7 @@ int main(int argc, char** argv) {
         } else {
             u8* ref = NULL; u32 ref_size = 0;
             if (!gcn_seed_read_file(ref_path, &ref, &ref_size)) {
+                integrity_failed = 1;
                 fprintf(stderr,
                     "gcn boot: GCN_BS1_REFERENCE '%s' unreadable — INTEGRITY CHECK "
                     "SKIPPED (not a pass)\n", ref_path);
@@ -933,6 +941,7 @@ int main(int argc, char** argv) {
                 if (len > have_ref) len = have_ref;
 
                 if (!snap || len == 0) {
+                    integrity_failed = 1;
                     fprintf(stderr,
                         "gcn boot: INTEGRITY CHECK FAIL — execution never reached "
                         "the BS1->BS2 handoff (pc 0x81300000), or the reference is "
@@ -942,6 +951,7 @@ int main(int argc, char** argv) {
                     u32 ref_crc = gcn_crc32(ref + ref_bs2_off, len);
                     int match = (mem_crc == ref_crc) &&
                                 (memcmp(snap, ref + ref_bs2_off, len) == 0);
+                    integrity_failed |= !match;
                     fprintf(stdout,
                         "\n--- M1 INTEGRITY CHECK: handoff snapshot MEM1[0x81300000,+0x%X) "
                         "vs %s[0x%X,+0x%X) ---\n"
@@ -1006,5 +1016,5 @@ int main(int argc, char** argv) {
     gcn_di_free(&di);     /* no-op unless GCN_DISC mounted an image */
     cpu_free(&cpu);
     free(payload);
-    return 0;
+    return (gcn_dispatch_static_failure() || gcn_host_window_failed() || integrity_failed) ? 2 : 0;
 }

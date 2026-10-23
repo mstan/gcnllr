@@ -25,6 +25,8 @@ def environment(work: Path, *, playback: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     for name, leaf in {"TEMP": "temp", "TMP": "temp", "TMPDIR": "temp",
                        "CCACHE_DIR": "cache/ccache", "SCCACHE_DIR": "cache/sccache",
+                       "__GL_SHADER_DISK_CACHE_PATH": "cache/nvidia",
+                       "MESA_SHADER_CACHE_DIR": "cache/mesa", "DXVK_STATE_CACHE_PATH": "cache/dxvk",
                        "XDG_CACHE_HOME": "cache", "XDG_DATA_HOME": "data",
                        "APPDATA": "data/roaming", "LOCALAPPDATA": "data/local",
                        "CARGO_HOME": "cache/cargo", "RUSTUP_HOME": "cache/rustup"}.items():
