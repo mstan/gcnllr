@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT
+# Adapt a generated copy; preserve the pinned dependency checkout verbatim.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/window.cpp" _gcnllr_window)
+set(_gcnllr_hidden "if ((flags & SDL_WINDOW_HIDDEN) != 0u) {")
+string(FIND "${_gcnllr_window}" "${_gcnllr_hidden}" _gcnllr_offset)
+if(_gcnllr_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native Aurora hidden-window adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_hidden}"
+  "if ((flags & SDL_WINDOW_HIDDEN) != 0u && !SDL_GetHintBoolean(\"GCNLLR_RENDER_HIDDEN\", false)) {"
+  _gcnllr_window "${_gcnllr_window}")
+string(REPLACE "void show_window() {"
+  "void show_window() {\n  if (SDL_GetHintBoolean(\"GCNLLR_RENDER_HIDDEN\", false)) return;"
+  _gcnllr_window "${_gcnllr_window}")
+string(REPLACE "SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, \"1\")"
+  "(SDL_GetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN) != nullptr || SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, \"1\"))"
+  _gcnllr_window "${_gcnllr_window}")
+string(REPLACE "if (SDL_WaitEvent(&event)) {" "if (SDL_WaitEventTimeout(&event, 16)) {"
+  _gcnllr_window "${_gcnllr_window}")
+set(_gcnllr_window_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/window.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_window_path}" CONTENT "${_gcnllr_window}" @ONLY)
+get_target_property(_gcnllr_core_sources aurora_core SOURCES)
+list(REMOVE_ITEM _gcnllr_core_sources lib/window.cpp)
+list(APPEND _gcnllr_core_sources "${_gcnllr_window_path}")
+set_property(TARGET aurora_core PROPERTY SOURCES "${_gcnllr_core_sources}")
+target_include_directories(aurora_core PRIVATE "${GXRUNTIME_DIR}/graphics/aurora/lib")
+
+# Dawn's Windows loader requires absolute runtime search directories. A DLL
+# service cannot assume that the caller's executable sits beside Dawn/DXC.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu/gpu.cpp" _gcnllr_gpu)
+string(PREPEND _gcnllr_gpu "#include <SDL3/SDL_hints.h>\n")
+set(_gcnllr_instance "dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;")
+string(REPLACE "${_gcnllr_instance}"
+  "${_gcnllr_instance}\n    const char* nativeRuntimePaths[] = {SDL_GetHint(\"GCNLLR_NATIVE_RUNTIME_DIR\"), SDL_GetHint(\"GCNLLR_SYSTEM_RUNTIME_DIR\")};\n    if (nativeRuntimePaths[0] && nativeRuntimePaths[1]) {\n      dawnInstanceDescriptor.additionalRuntimeSearchPathsCount = 2;\n      dawnInstanceDescriptor.additionalRuntimeSearchPaths = nativeRuntimePaths;\n    }"
+  _gcnllr_gpu "${_gcnllr_gpu}")
+set(_gcnllr_gpu_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gpu.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_gpu_path}" CONTENT "${_gcnllr_gpu}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/webgpu/gpu.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_gpu_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+target_include_directories(aurora_gx PRIVATE "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu")
+
+# Release live-device owners during shutdown, before Windows' loader lock is
+# held by FreeLibrary. The unmodified donor executable never tested DLL unload.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gx/gx.cpp" _gcnllr_gx)
+set(_gcnllr_shutdown "void shutdown() noexcept {\n  // TODO we should probably store this all in g_state.gx instead")
+string(FIND "${_gcnllr_gx}" "${_gcnllr_shutdown}" _gcnllr_shutdown_offset)
+if(_gcnllr_shutdown_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native GX shutdown adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_shutdown}"
+  "void shutdown() noexcept {\n  sPipelineLayout = {};\n  g_emptyTextureBindGroup = {};\n  sEmptyTextureView = {};\n  sEmptyTexture = {};\n  sEmptySampler = {};"
+  _gcnllr_gx "${_gcnllr_gx}")
+set(_gcnllr_gx_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gx.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_gx_path}" CONTENT "${_gcnllr_gx}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gx/gx.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_gx_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_gx_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gx")
+
+# Specialized shaders may compile asynchronously only when a ready fallback
+# can draw the frame. The donor also queued that fallback asynchronously,
+# losing first-use draws. Wait for the fallback (or the specialized shader on
+# a backend without fallback support) instead of omitting guest geometry.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/pipeline_cache.cpp" _gcnllr_pipeline)
+set(_gcnllr_hash "const PipelineRef hash = xxh3_hash(config, static_cast<HashType>(type));")
+string(FIND "${_gcnllr_pipeline}" "${_gcnllr_hash}" _gcnllr_pipeline_offset)
+if(_gcnllr_pipeline_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native GX pipeline adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_hash}"
+  "#ifdef AURORA_ENABLE_GXCORE\n  if constexpr (std::is_same_v<PipelineConfig, gxcore::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal && (config.depthOnly == 2u || ubershader_mode() == 0))\n      priority = PipelinePriority::Blocking;\n  }\n#endif\n  ${_gcnllr_hash}"
+  _gcnllr_pipeline "${_gcnllr_pipeline}")
+string(PREPEND _gcnllr_pipeline "#include <type_traits>\n")
+set(_gcnllr_pipeline_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/pipeline_cache.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_pipeline_path}" CONTENT "${_gcnllr_pipeline}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/pipeline_cache.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_pipeline_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_pipeline_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
+
+# Dropping an unparsed display list loses required geometry. Preserve the
+# diagnostic and reject the command instead of clearing its failure state.
+file(READ "${GXRUNTIME_DIR}/graphics/frontend/src/retail_gx_frontend.cpp" _gcnllr_frontend)
+set(_gcnllr_drop "last_error_ = nullptr;\n        ++display_lists_skipped_;")
+string(FIND "${_gcnllr_frontend}" "${_gcnllr_drop}" _gcnllr_frontend_offset)
+if(_gcnllr_frontend_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned display-list failure adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_drop}"
+  "return fail_parse(\"Display list did not parse completely\", cmd, pos, address, size, static_cast<uint32_t>(dl_consumed));"
+  _gcnllr_frontend "${_gcnllr_frontend}")
+set(_gcnllr_frontend_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/retail_gx_frontend.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_frontend_path}" CONTENT "${_gcnllr_frontend}" @ONLY)
+get_target_property(_gcnllr_frontend_sources gxruntime_retail_gx_frontend SOURCES)
+list(REMOVE_ITEM _gcnllr_frontend_sources src/retail_gx_frontend.cpp)
+list(APPEND _gcnllr_frontend_sources "${_gcnllr_frontend_path}")
+set_property(TARGET gxruntime_retail_gx_frontend PROPERTY SOURCES "${_gcnllr_frontend_sources}")
+
+# Materialize supported native EFB copies into the machine's tiled MEM1 ABI.
+# The donor only encoded I8/RGB565 because its own CPU path bypassed other
+# consumers. Our actual retail CPU can observe every copied buffer.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/gxcore_draw.cpp" _gcnllr_draw)
+set(_gcnllr_copy_guard "it == g_efbCopyTextures.end() || !it->second.handle ||\n      (cmd.format != 1u && cmd.format != 4u)")
+string(FIND "${_gcnllr_draw}" "${_gcnllr_copy_guard}" _gcnllr_copy_offset)
+if(_gcnllr_copy_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native texture-copy readback adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_copy_guard}" "it == g_efbCopyTextures.end() || !it->second.handle"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(REPLACE "gxc::encode_efb_copy(cmd.format" "gcnllr::encode_native_copy(cmd.format"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(PREPEND _gcnllr_draw "#include \"${CMAKE_CURRENT_LIST_DIR}/texture_encode.hpp\"\n")
+set(_gcnllr_draw_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gxcore_draw.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_draw_path}" CONTENT "${_gcnllr_draw}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/gxcore_draw.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_draw_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_draw_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")

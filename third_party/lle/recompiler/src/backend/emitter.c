@@ -7,6 +7,63 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct { u32 address; unsigned kind; } EmitRelocation;
+static EmitRelocation* s_relocations;
+static size_t s_relocation_count;
+static int s_relocatable;
+static _Thread_local int s_live_immediate;
+
+/* Immutable after CLI setup; chunk workers only read this table. */
+int emit_load_relocation_words(const char* path) {
+    FILE* input = fopen(path, "r");
+    if (!input) { perror(path); return 0; }
+    u32 address; unsigned kind;
+    while (fscanf(input, "%x %u", &address, &kind) == 2) {
+        if ((address & 3u) || (kind != 4 && kind != 6 && kind != 10) ||
+            (s_relocation_count && address <= s_relocations[s_relocation_count - 1].address)) {
+            fprintf(stderr, "error: invalid/unsorted instruction relocation table\n");
+            fclose(input); return 0;
+        }
+        EmitRelocation* next = realloc(s_relocations, (s_relocation_count + 1) * sizeof(*next));
+        if (!next) { fclose(input); return 0; }
+        s_relocations = next;
+        s_relocations[s_relocation_count++] = (EmitRelocation){address, kind};
+    }
+    if (!feof(input)) { fclose(input); return 0; }
+    fclose(input);
+    s_relocatable = 1;
+    return 1;
+}
+static unsigned relocation_kind(u32 address) {
+    size_t lo = 0, hi = s_relocation_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s_relocations[mid].address < address) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < s_relocation_count && s_relocations[lo].address == address
+        ? s_relocations[lo].kind : 0;
+}
+static const char* emit_pc_literal(u32 address) {
+    static _Thread_local char text[8][48];
+    static _Thread_local unsigned slot;
+    char* result = text[(slot++) & 7u];
+    snprintf(result, 48, s_relocatable ? "DR_PC(0x%08Xu)" : "0x%08Xu", address);
+    return result;
+}
+static const char* emit_branch_literal(const PPCInst* inst) {
+    if (!inst->aa) return emit_pc_literal(inst->branch_target);
+    static _Thread_local char text[24];
+    snprintf(text, sizeof(text), "0x%08Xu", inst->branch_target);
+    return text;
+}
+static const char* emit_simm_literal(s16 value) {
+    static _Thread_local char text[24];
+    if (s_live_immediate) return "dr_linked_imm";
+    snprintf(text, sizeof(text), "%d", (int)value);
+    return text;
+}
+
 static u32 cr_field_shift(u8 crf) {
     return 4u * (7u - (u32)crf);
 }
@@ -110,9 +167,9 @@ static void emit_fcompare(FILE* out, const PPCInst* inst) {
 
 static void emit_dform_ea(FILE* out, u8 ra, s16 simm, bool update) {
     if (ra == 0 && !update) {
-        fprintf(out, "(u32)(s32)(%d)", (int)simm);
+        fprintf(out, "(u32)(s32)(%s)", emit_simm_literal(simm));
     } else {
-        fprintf(out, "ctx->gpr[%u] + (u32)(s32)(%d)", ra, (int)simm);
+        fprintf(out, "ctx->gpr[%u] + (u32)(s32)(%s)", ra, emit_simm_literal(simm));
     }
 }
 
@@ -151,11 +208,11 @@ static void emit_load_fast(FILE* out, const PPCInst* inst, u32 width,
     emit_dform_ea(out, inst->rA, inst->simm, update);
     fprintf(out, ";\n");
     if (sign_extend) {
-        fprintf(out, "        ctx->gpr[%u] = (u32)(s32)(%s)%s(ctx, dr_ram, ea, 0x%08Xu);\n",
-                inst->rD, width == 16 ? "s16" : "s8", fn, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = (u32)(s32)(%s)%s(ctx, dr_ram, ea, %s);\n",
+                inst->rD, width == 16 ? "s16" : "s8", fn, emit_pc_literal(inst->address));
     } else {
-        fprintf(out, "        ctx->gpr[%u] = %s(ctx, dr_ram, ea, 0x%08Xu);\n",
-                inst->rD, fn, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = %s(ctx, dr_ram, ea, %s);\n",
+                inst->rD, fn, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -173,11 +230,11 @@ static void emit_loadx_fast(FILE* out, const PPCInst* inst, u32 width,
     emit_xform_ea(out, inst->rA, inst->rB, update);
     fprintf(out, ";\n");
     if (sign_extend) {
-        fprintf(out, "        ctx->gpr[%u] = (u32)(s32)(%s)%s(ctx, dr_ram, ea, 0x%08Xu);\n",
-                inst->rD, width == 16 ? "s16" : "s8", fn, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = (u32)(s32)(%s)%s(ctx, dr_ram, ea, %s);\n",
+                inst->rD, width == 16 ? "s16" : "s8", fn, emit_pc_literal(inst->address));
     } else {
-        fprintf(out, "        ctx->gpr[%u] = %s(ctx, dr_ram, ea, 0x%08Xu);\n",
-                inst->rD, fn, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = %s(ctx, dr_ram, ea, %s);\n",
+                inst->rD, fn, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -194,8 +251,8 @@ static void emit_store_fast(FILE* out, const PPCInst* inst, u32 width, bool upda
     fprintf(out, "        u32 ea = ");
     emit_dform_ea(out, inst->rA, inst->simm, update);
     fprintf(out, ";\n");
-    fprintf(out, "        %s(ctx, dr_ram, ea, (%s)ctx->gpr[%u], 0x%08Xu);\n",
-            fn, cast, inst->rS, inst->address);
+    fprintf(out, "        %s(ctx, dr_ram, ea, (%s)ctx->gpr[%u], %s);\n",
+            fn, cast, inst->rS, emit_pc_literal(inst->address));
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
     }
@@ -211,8 +268,8 @@ static void emit_storex_fast(FILE* out, const PPCInst* inst, u32 width, bool upd
     fprintf(out, "        u32 ea = ");
     emit_xform_ea(out, inst->rA, inst->rB, update);
     fprintf(out, ";\n");
-    fprintf(out, "        %s(ctx, dr_ram, ea, (%s)ctx->gpr[%u], 0x%08Xu);\n",
-            fn, cast, inst->rS, inst->address);
+    fprintf(out, "        %s(ctx, dr_ram, ea, (%s)ctx->gpr[%u], %s);\n",
+            fn, cast, inst->rS, emit_pc_literal(inst->address));
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
     }
@@ -225,13 +282,13 @@ static void emit_fload_fast(FILE* out, const PPCInst* inst, bool single, bool up
     emit_dform_ea(out, inst->rA, inst->simm, update);
     fprintf(out, ";\n");
     if (single) {
-        fprintf(out, "        f64 value = dolrecomp_f32_from_bits(dolrecomp_mem_read32_fast(ctx, dr_ram, ea, 0x%08Xu));\n",
-                inst->address);
+        fprintf(out, "        f64 value = dolrecomp_f32_from_bits(dolrecomp_mem_read32_fast(ctx, dr_ram, ea, %s));\n",
+                emit_pc_literal(inst->address));
         fprintf(out, "        ctx->fpr[%u] = value;\n", inst->rD);
         fprintf(out, "        ctx->ps1[%u] = value;\n", inst->rD);
     } else {
-        fprintf(out, "        ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_mem_read64_fast(ctx, dr_ram, ea, 0x%08Xu));\n",
-                inst->rD, inst->address);
+        fprintf(out, "        ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_mem_read64_fast(ctx, dr_ram, ea, %s));\n",
+                inst->rD, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -245,13 +302,13 @@ static void emit_floadx_fast(FILE* out, const PPCInst* inst, bool single, bool u
     emit_xform_ea(out, inst->rA, inst->rB, update);
     fprintf(out, ";\n");
     if (single) {
-        fprintf(out, "        f64 value = dolrecomp_f32_from_bits(dolrecomp_mem_read32_fast(ctx, dr_ram, ea, 0x%08Xu));\n",
-                inst->address);
+        fprintf(out, "        f64 value = dolrecomp_f32_from_bits(dolrecomp_mem_read32_fast(ctx, dr_ram, ea, %s));\n",
+                emit_pc_literal(inst->address));
         fprintf(out, "        ctx->fpr[%u] = value;\n", inst->rD);
         fprintf(out, "        ctx->ps1[%u] = value;\n", inst->rD);
     } else {
-        fprintf(out, "        ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_mem_read64_fast(ctx, dr_ram, ea, 0x%08Xu));\n",
-                inst->rD, inst->address);
+        fprintf(out, "        ctx->fpr[%u] = dolrecomp_f64_from_bits(dolrecomp_mem_read64_fast(ctx, dr_ram, ea, %s));\n",
+                inst->rD, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -265,11 +322,11 @@ static void emit_fstore_fast(FILE* out, const PPCInst* inst, bool single, bool u
     emit_dform_ea(out, inst->rA, inst->simm, update);
     fprintf(out, ";\n");
     if (single) {
-        fprintf(out, "        dolrecomp_mem_write32_fast(ctx, dr_ram, ea, dolrecomp_f32_to_bits(ctx->fpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        dolrecomp_mem_write32_fast(ctx, dr_ram, ea, dolrecomp_f32_to_bits(ctx->fpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
     } else {
-        fprintf(out, "        dolrecomp_mem_write64_fast(ctx, dr_ram, ea, dolrecomp_f64_to_bits(ctx->fpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        dolrecomp_mem_write64_fast(ctx, dr_ram, ea, dolrecomp_f64_to_bits(ctx->fpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -283,11 +340,11 @@ static void emit_fstorex_fast(FILE* out, const PPCInst* inst, bool single, bool 
     emit_xform_ea(out, inst->rA, inst->rB, update);
     fprintf(out, ";\n");
     if (single) {
-        fprintf(out, "        dolrecomp_mem_write32_fast(ctx, dr_ram, ea, dolrecomp_f32_to_bits(ctx->fpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        dolrecomp_mem_write32_fast(ctx, dr_ram, ea, dolrecomp_f32_to_bits(ctx->fpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
     } else {
-        fprintf(out, "        dolrecomp_mem_write64_fast(ctx, dr_ram, ea, dolrecomp_f64_to_bits(ctx->fpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        dolrecomp_mem_write64_fast(ctx, dr_ram, ea, dolrecomp_f64_to_bits(ctx->fpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
     }
     if (update) {
         fprintf(out, "        ctx->gpr[%u] = ea;\n", inst->rA);
@@ -305,9 +362,9 @@ static void emit_psq_load(FILE* out, const PPCInst* inst, bool indexed,
         emit_dform_ea(out, inst->rA, inst->simm, update);
     }
     fprintf(out, ";\n");
-    fprintf(out, "        ppc_psq_load(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
+    fprintf(out, "        ppc_psq_load(ctx, %uu, ea, %s, %uu, %s, %s);\n",
             inst->rD, inst->w ? "true" : "false", inst->i,
-            indexed ? "true" : "false", inst->address);
+            indexed ? "true" : "false", emit_pc_literal(inst->address));
     /* Premature exit mid-block: charge this instruction's block-leader..here
      * prefix (see emit_function's cum[]/PREFIX design note) before leaving,
      * since the block's normal end-of-block charge is never reached on this
@@ -330,9 +387,9 @@ static void emit_psq_store(FILE* out, const PPCInst* inst, bool indexed,
         emit_dform_ea(out, inst->rA, inst->simm, update);
     }
     fprintf(out, ";\n");
-    fprintf(out, "        ppc_psq_store(ctx, %uu, ea, %s, %uu, %s, 0x%08Xu);\n",
+    fprintf(out, "        ppc_psq_store(ctx, %uu, ea, %s, %uu, %s, %s);\n",
             inst->rS, inst->w ? "true" : "false", inst->i,
-            indexed ? "true" : "false", inst->address);
+            indexed ? "true" : "false", emit_pc_literal(inst->address));
     fprintf(out, "        if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n",
             cycle_charge);
     if (update) {
@@ -346,8 +403,8 @@ static void emit_dcbz(FILE* out, const PPCInst* inst) {
     fprintf(out, "        u32 ea = ");
     emit_xform_ea(out, inst->rA, inst->rB, false);
     fprintf(out, ";\n");
-    fprintf(out, "        ppc_dcbz(ctx, ea, 0x%08Xu);\n",
-            inst->address);
+    fprintf(out, "        ppc_dcbz(ctx, ea, %s);\n",
+            emit_pc_literal(inst->address));
     fprintf(out, "    }\n");
 }
 
@@ -448,7 +505,7 @@ static void emit_lwz_cmpli_beq_poll(FILE* out, const PPCInst* load,
     fprintf(out, "                    ctx->gpr[%u] = dr_poll_value;\n", load->rD);
     fprintf(out, "                    ctx->cr = (ctx->cr & ~0x%08Xu) | ((0x2u | ((ctx->xer >> 31) & 1u)) << %uu);\n",
             cr_mask, cr_shift);
-    fprintf(out, "                    ctx->pc = 0x%08Xu;\n", branch->branch_target);
+    fprintf(out, "                    ctx->pc = %s;\n", emit_branch_literal(branch));
     fprintf(out, "                    DR_RET();\n");
     fprintf(out, "                }\n");
     fprintf(out, "            }\n");
@@ -519,16 +576,16 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst, bool local_target
         bool local_call = local_target &&
                            branch_target_is_local(func_start, func_end, inst->address + 4u);
         fprintf(out, "            dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
+        fprintf(out, "            ctx->lr = %s;\n", emit_pc_literal(inst->address + 4));
         if (local_call) {
             fprintf(out, "            if (dr_ret_sp < DOLRECOMP_BL_SHADOW_DEPTH && dr_cycles < dr_deadline) {\n");
-            fprintf(out, "                dr_ret_pc[dr_ret_sp] = 0x%08Xu;\n", inst->address + 4);
+            fprintf(out, "                dr_ret_pc[dr_ret_sp] = %s;\n", emit_pc_literal(inst->address + 4));
             fprintf(out, "                dr_ret_lbl[dr_ret_sp] = &&label_%08X;\n", inst->address + 4);
             fprintf(out, "                dr_ret_sp++;\n");
             fprintf(out, "                goto label_%08X;\n", inst->branch_target);
             fprintf(out, "            }\n");
         }
-        fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
+        fprintf(out, "            ctx->pc = %s;\n", emit_branch_literal(inst));
         fprintf(out, "            DR_RET();\n");
         return;
     }
@@ -581,14 +638,14 @@ static void emit_direct_branch(FILE* out, const PPCInst* inst, bool local_target
             fprintf(out, "            if (dr_cycles < dr_deadline) goto label_%08X;\n",
                     inst->branch_target);
         }
-        fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
+        fprintf(out, "            ctx->pc = %s;\n", emit_branch_literal(inst));
         fprintf(out, "            DR_RET();\n");
     } else if (local_target) {
         fprintf(out, "            dr_cycles += %uu;\n", cycle_charge);
         fprintf(out, "            goto label_%08X;\n", inst->branch_target);
     } else {
         fprintf(out, "            dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "            ctx->pc = 0x%08Xu;\n", inst->branch_target);
+        fprintf(out, "            ctx->pc = %s;\n", emit_branch_literal(inst));
         fprintf(out, "            DR_RET();\n");
     }
 }
@@ -632,13 +689,13 @@ static void emit_dynamic_branch(FILE* out, const PPCInst* inst,
         fprintf(out, "                dr_cycles < dr_deadline) {\n");
         fprintf(out, "                void* dr_ret_target = dr_ret_lbl[--dr_ret_sp];\n");
         if (inst->lk) {
-            fprintf(out, "                ctx->lr = 0x%08Xu;\n", inst->address + 4);
+            fprintf(out, "                ctx->lr = %s;\n", emit_pc_literal(inst->address + 4));
         }
         fprintf(out, "                goto *dr_ret_target;\n");
         fprintf(out, "            }\n");
     }
     if (inst->lk) {
-        fprintf(out, "            ctx->lr = 0x%08Xu;\n", inst->address + 4);
+        fprintf(out, "            ctx->lr = %s;\n", emit_pc_literal(inst->address + 4));
     }
     fprintf(out, "            ctx->pc = target;\n");
     fprintf(out, "            DR_RET();\n");
@@ -687,6 +744,8 @@ static const char* emit_cpu_label(DolRecompCPU cpu) {
 }
 
 void emit_header_for_cpu(FILE* out, DolRecompCPU cpu) {
+    if (s_relocatable)
+        fprintf(out, "#include \"cpu/rel_module.h\"\n#define DR_PC(pc) ((u32)((pc) + dr_bias))\n");
     fprintf(out,
         "// DolRecomp output\n"
         "// cpu: %s\n"
@@ -1075,7 +1134,36 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     ppc_disasm(disasm, sizeof(disasm), inst);
     fprintf(out, "    // %08X: %s\n", inst->address, disasm);
 
-    if (inst->embedded_data) {
+    unsigned reloc = s_relocatable ? relocation_kind(inst->address) : 0;
+    s_live_immediate = reloc == 4 || reloc == 6;
+    if (reloc == 10) {
+        if (inst->op != PPC_OP_B) {
+            fprintf(stderr, "error: REL24 relocation is not an unconditional branch\n");
+            exit(1);
+        }
+        /* The instruction's branch opcode/AA/LK bits are validated at binding.
+         * Only its linked displacement is read, never decoded/interpreted. */
+        fprintf(out, "    { u32 dr_word = gcn_rel_instruction_word(ctx, %s);\n", emit_pc_literal(inst->address));
+        fprintf(out, "      s32 dr_delta = (s32)((dr_word & 0x03FFFFFCu) << 6) >> 6;\n");
+        if (inst->lk) fprintf(out, "      ctx->lr = %s;\n", emit_pc_literal(inst->address + 4u));
+        if (inst->aa) fprintf(out, "      ctx->pc = (u32)dr_delta;\n");
+        else fprintf(out, "      ctx->pc = %s + (u32)dr_delta;\n", emit_pc_literal(inst->address));
+        fprintf(out, "      dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
+        return;
+    }
+    if (s_live_immediate) {
+        unsigned opcode = inst->raw >> 26;
+        if (!((reloc == 6 && opcode == 15) ||
+              (reloc == 4 && (opcode == 13 || opcode == 14 || (opcode >= 32 && opcode <= 55))))) {
+            fprintf(stderr, "error: unsupported relocated immediate opcode %u\n", opcode);
+            exit(1);
+        }
+        /* Scope this per label so arbitrary interior entries cannot skip a
+         * local initializer used by a different instruction. */
+        fprintf(out, "    { s32 dr_linked_imm = (s16)gcn_rel_instruction_word(ctx, %s);\n", emit_pc_literal(inst->address));
+    }
+
+    if (inst->embedded_data && !reloc) {
         fprintf(out, "    // embedded data\n\n");
         return;
     }
@@ -1088,7 +1176,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
      * pc-pure whitelist). */
     if (ppc_op_is_fp(inst->op)) {
         fprintf(out, "    if (!(ctx->msr & 0x2000u)) {\n");
-        fprintf(out, "        ppc_fp_unavailable(ctx, 0x%08Xu);\n", inst->address);
+        fprintf(out, "        ppc_fp_unavailable(ctx, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        dr_cycles += %uu; DR_RET();\n", cycle_charge);
         fprintf(out, "    }\n");
     }
@@ -1110,11 +1198,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
 
     case PPC_OP_ADDI:
         if (inst->rA == 0) {
-            fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%d);\n",
-                    inst->rD, (int)inst->simm);
+            fprintf(out, "    ctx->gpr[%u] = (u32)(s32)(%s);\n",
+                    inst->rD, emit_simm_literal(inst->simm));
         } else {
-            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + (u32)(s32)(%d);\n",
-                    inst->rD, inst->rA, (int)inst->simm);
+            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + (u32)(s32)(%s);\n",
+                    inst->rD, inst->rA, emit_simm_literal(inst->simm));
         }
         break;
 
@@ -1122,7 +1210,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     case PPC_OP_ADDIC_DOT:
         fprintf(out, "    {\n");
         fprintf(out, "        u64 a = ctx->gpr[%u];\n", inst->rA);
-        fprintf(out, "        u64 b = (u32)(s32)(%d);\n", (int)inst->simm);
+        fprintf(out, "        u64 b = (u32)(s32)(%s);\n", emit_simm_literal(inst->simm));
         fprintf(out, "        u64 res = a + b;\n");
         fprintf(out, "        ctx->gpr[%u] = (u32)res;\n", inst->rD);
         fprintf(out, "        ctx->xer = (ctx->xer & ~0x20000000u) | (((u32)(res >> 32) & 1u) << 29);\n");
@@ -1134,11 +1222,11 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
 
     case PPC_OP_ADDIS:
         if (inst->rA == 0) {
-            fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%d) << 16);\n",
-                    inst->rD, (int)inst->simm);
+            fprintf(out, "    ctx->gpr[%u] = ((u32)(s32)(%s) << 16);\n",
+                    inst->rD, emit_simm_literal(inst->simm));
         } else {
-            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + ((u32)(s32)(%d) << 16);\n",
-                    inst->rD, inst->rA, (int)inst->simm);
+            fprintf(out, "    ctx->gpr[%u] = ctx->gpr[%u] + ((u32)(s32)(%s) << 16);\n",
+                    inst->rD, inst->rA, emit_simm_literal(inst->simm));
         }
         break;
 
@@ -1990,8 +2078,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        ctx->gpr[%u] = bswap32(mem_read32(ctx, ea, 0x%08Xu));\n",
-                inst->rD, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = bswap32(mem_read32(ctx, ea, %s));\n",
+                inst->rD, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2000,8 +2088,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        ctx->gpr[%u] = bswap16(mem_read16(ctx, ea, 0x%08Xu));\n",
-                inst->rD, inst->address);
+        fprintf(out, "        ctx->gpr[%u] = bswap16(mem_read16(ctx, ea, %s));\n",
+                inst->rD, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2054,8 +2142,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        mem_write32(ctx, ea, bswap32(ctx->gpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        mem_write32(ctx, ea, bswap32(ctx->gpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2064,8 +2152,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        mem_write16(ctx, ea, bswap16((u16)ctx->gpr[%u]), 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        mem_write16(ctx, ea, bswap16((u16)ctx->gpr[%u]), %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2083,8 +2171,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
             fprintf(out, "            u32 reg = (%uu + r) & 31u;\n", inst->rD);
             fprintf(out, "            if (reg == %uu || reg == %uu) {\n", inst->rA, inst->rB);
             fprintf(out, "                dr_cycles += %uu;\n", cycle_charge);
-            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, 0x%08Xu);\n",
-                    inst->address);
+            fprintf(out, "                ppc_program_exception(ctx, PPC_PROGRAM_ILLEGAL, %s);\n",
+                    emit_pc_literal(inst->address));
             fprintf(out, "                DR_RET();\n");
             fprintf(out, "            }\n");
             fprintf(out, "        }\n");
@@ -2096,8 +2184,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        for (u32 n = 0; n < count; n++) {\n");
         fprintf(out, "            u32 reg = (%uu + n / 4u) & 31u;\n", inst->rD);
         fprintf(out, "            if ((n & 3u) == 0) ctx->gpr[reg] = 0;\n");
-        fprintf(out, "            ctx->gpr[reg] |= (u32)mem_read8(ctx, ea + n, 0x%08Xu) << (24u - 8u * (n & 3u));\n",
-                inst->address);
+        fprintf(out, "            ctx->gpr[reg] |= (u32)mem_read8(ctx, ea + n, %s) << (24u - 8u * (n & 3u));\n",
+                emit_pc_literal(inst->address));
         fprintf(out, "        }\n");
         fprintf(out, "    }\n");
         break;
@@ -2119,7 +2207,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        for (u32 n = 0; n < count; n++) {\n");
         fprintf(out, "            u32 reg = (%uu + n / 4u) & 31u;\n", inst->rS);
         fprintf(out, "            u8 value = (u8)(ctx->gpr[reg] >> (24u - 8u * (n & 3u)));\n");
-        fprintf(out, "            mem_write8(ctx, ea + n, value, 0x%08Xu);\n", inst->address);
+        fprintf(out, "            mem_write8(ctx, ea + n, value, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        }\n");
         fprintf(out, "    }\n");
         break;
@@ -2128,8 +2216,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     case PPC_OP_LWARX:
         fprintf(out, "    {\n        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
-        fprintf(out, ";\n        ctx->gpr[%u] = mem_read32(ctx, ea, 0x%08Xu);\n",
-                inst->rD, inst->address);
+        fprintf(out, ";\n        ctx->gpr[%u] = mem_read32(ctx, ea, %s);\n",
+                inst->rD, emit_pc_literal(inst->address));
         fprintf(out, "        ctx->reserve_addr = ea;\n        ctx->reserve_valid = true;\n    }\n");
         break;
 
@@ -2138,8 +2226,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n        bool success = ctx->reserve_valid;\n");
         fprintf(out, "        ctx->reserve_valid = false;\n");
-        fprintf(out, "        if (success) mem_write32(ctx, ea, ctx->gpr[%u], 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        if (success) mem_write32(ctx, ea, ctx->gpr[%u], %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "        ctx->cr = (ctx->cr & 0x0FFFFFFFu) | ((success ? 2u : 0u) << 28) | ((ctx->xer >> 3) & 0x10000000u);\n");
         fprintf(out, "    }\n");
         break;
@@ -2147,8 +2235,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
     case PPC_OP_STFIWX:
         fprintf(out, "    {\n        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
-        fprintf(out, ";\n        mem_write32(ctx, ea, (u32)dolrecomp_f64_to_bits(ctx->fpr[%u]), 0x%08Xu);\n    }\n",
-                inst->rS, inst->address);
+        fprintf(out, ";\n        mem_write32(ctx, ea, (u32)dolrecomp_f64_to_bits(ctx->fpr[%u]), %s);\n    }\n",
+                inst->rS, emit_pc_literal(inst->address));
         break;
 
     case PPC_OP_DCBZ:
@@ -2160,7 +2248,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        ppc_dcbz_l(ctx, ea, 0x%08Xu);\n", inst->address);
+        fprintf(out, "        ppc_dcbz_l(ctx, ea, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         fprintf(out, "    }\n");
         break;
@@ -2184,8 +2272,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_dform_ea(out, inst->rA, inst->simm, false);
         fprintf(out, ";\n");
-        fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) ctx->gpr[r] = mem_read32(ctx, ea, 0x%08Xu);\n",
-                inst->rD, inst->address);
+        fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) ctx->gpr[r] = mem_read32(ctx, ea, %s);\n",
+                inst->rD, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2194,8 +2282,8 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_dform_ea(out, inst->rA, inst->simm, false);
         fprintf(out, ";\n");
-        fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) mem_write32(ctx, ea, ctx->gpr[r], 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        for (u32 r = %u; r < 32; r++, ea += 4) mem_write32(ctx, ea, ctx->gpr[r], %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "    }\n");
         break;
 
@@ -2239,7 +2327,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], (u32)(s32)%d)) {\n",
                 inst->to, inst->rA, (int)inst->simm);
         fprintf(out, "        dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
+        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        DR_RET();\n");
         fprintf(out, "    }\n");
         break;
@@ -2248,20 +2336,20 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "    if (ppc_trap_condition(%uu, ctx->gpr[%u], ctx->gpr[%u])) {\n",
                 inst->to, inst->rA, inst->rB);
         fprintf(out, "        dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, 0x%08Xu);\n", inst->address);
+        fprintf(out, "        ppc_program_exception(ctx, PPC_PROGRAM_TRAP, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        DR_RET();\n");
         fprintf(out, "    }\n");
         break;
 
     case PPC_OP_SC:
         fprintf(out, "    dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "    ppc_system_call_exception(ctx, 0x%08Xu);\n", inst->address);
+        fprintf(out, "    ppc_system_call_exception(ctx, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "    DR_RET();\n");
         break;
 
     case PPC_OP_RFI:
         fprintf(out, "    dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "    ppc_rfi(ctx, 0x%08Xu);\n", inst->address);
+        fprintf(out, "    ppc_rfi(ctx, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "    DR_RET();\n");
         break;
 
@@ -2342,25 +2430,25 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         break;
 
     case PPC_OP_MFTB:
-        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, 0x%08Xu);\n",
-                inst->rD, inst->spr, inst->address);
+        fprintf(out, "    ctx->gpr[%u] = ppc_mftb(ctx, %uu, %s);\n",
+                inst->rD, inst->spr, emit_pc_literal(inst->address));
         fprintf(out, "    if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         break;
 
     case PPC_OP_MFSPR:
-        fprintf(out, "    ctx->gpr[%u] = ppc_mfspr(ctx, %uu, 0x%08Xu);\n",
-                inst->rD, inst->spr, inst->address);
+        fprintf(out, "    ctx->gpr[%u] = ppc_mfspr(ctx, %uu, %s);\n",
+                inst->rD, inst->spr, emit_pc_literal(inst->address));
         fprintf(out, "    if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         break;
 
     case PPC_OP_MTSPR:
-        fprintf(out, "    ppc_mtspr(ctx, %uu, ctx->gpr[%u], 0x%08Xu);\n",
-                inst->spr, inst->rS, inst->address);
+        fprintf(out, "    ppc_mtspr(ctx, %uu, ctx->gpr[%u], %s);\n",
+                inst->spr, inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "    if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         break;
 
     case PPC_OP_TLBIE:
-        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], 0x%08Xu);\n", inst->rB, inst->address);
+        fprintf(out, "    ppc_tlbie(ctx, ctx->gpr[%u], %s);\n", inst->rB, emit_pc_literal(inst->address));
         fprintf(out, "    if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         break;
 
@@ -2376,7 +2464,7 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, 0x%08Xu);\n", inst->address);
+        fprintf(out, "        u32 value = ppc_eciwx(ctx, ea, %s);\n", emit_pc_literal(inst->address));
         fprintf(out, "        if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         fprintf(out, "        ctx->gpr[%u] = value;\n", inst->rD);
         fprintf(out, "    }\n");
@@ -2387,20 +2475,21 @@ static void emit_instruction_with_range(FILE* out, const PPCInst* inst,
         fprintf(out, "        u32 ea = ");
         emit_xform_ea(out, inst->rA, inst->rB, false);
         fprintf(out, ";\n");
-        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], 0x%08Xu);\n",
-                inst->rS, inst->address);
+        fprintf(out, "        ppc_ecowx(ctx, ea, ctx->gpr[%u], %s);\n",
+                inst->rS, emit_pc_literal(inst->address));
         fprintf(out, "        if (ctx->exception) { dr_cycles += %uu; DR_RET(); }\n", cycle_charge);
         fprintf(out, "    }\n");
         break;
 
     default:
         fprintf(out, "    dr_cycles += %uu;\n", cycle_charge);
-        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, 0x%08Xu);\n",
-                inst->raw, inst->address);
+        fprintf(out, "    ppc_fallback_instruction(ctx, 0x%08Xu, %s);\n",
+                inst->raw, emit_pc_literal(inst->address));
         fprintf(out, "    DR_RET();\n");
         break;
     }
 
+    if (s_live_immediate) fprintf(out, "    }\n");
     fprintf(out, "\n");
 }
 
@@ -2828,6 +2917,8 @@ void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
 
     fprintf(out, "void func_%08X%s(CPUState* ctx) {\n", func_addr,
             dolrecomp_symbol_suffix());
+    if (s_relocatable)
+        fprintf(out, "    const u32 dr_bias = ctx->native_pc_bias;\n");
     /* In-chunk bl/blr fast-path shadow call stack (see emit_direct_branch's
      * lk-branch handling and emit_dynamic_branch's is_blr_class handling).
      * Declared UNCONDITIONALLY, before the switch, so `dr_ret_sp = 0` runs on
@@ -2860,7 +2951,7 @@ void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
     fprintf(out, "    u64 dr_cycles = ctx->cycles;\n");
     fprintf(out, "    const u64 dr_deadline = ctx->cycle_deadline;\n");
     fprintf(out, "    (void)dr_ram; (void)dr_deadline;\n");
-    fprintf(out, "    switch (ctx->pc) {\n");
+    fprintf(out, s_relocatable ? "    switch (ctx->pc - dr_bias) {\n" : "    switch (ctx->pc) {\n");
     for (i = 0; i < count; i++) {
         /* Every label below is a valid switch-dispatch entry point (a call
          * return, an external tail branch, ...), not just this chunk's block
@@ -2898,13 +2989,13 @@ void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
          * ctx->pc explicitly -- both of which happen on every path that can
          * actually leave this chunk or call into the host. */
         if (!insts[i].embedded_data && !ppc_op_is_pc_pure(insts[i].op)) {
-            fprintf(out, "    ctx->pc = 0x%08Xu;\n", insts[i].address);
+            fprintf(out, "    ctx->pc = %s;\n", emit_pc_literal(insts[i].address));
         }
         /* The fast path is emitted only at the load label.  Interior switch
          * entries still land on their ordinary cmplwi/bc labels below, and
          * uniform mode (deadline==0) cannot enter it, preserving the pinned
          * uniform control-flow shape exactly. */
-        if (is_lwz_cmpli_beq_poll(insts, count, i)) {
+        if (!s_relocatable && is_lwz_cmpli_beq_poll(insts, count, i)) {
             emit_lwz_cmpli_beq_poll(out, &insts[i], &insts[i + 1u],
                                     &insts[i + 2u], cum[i + 2u],
                                     insts[i + 3u].address);
@@ -2932,7 +3023,7 @@ void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr) {
         }
     }
 
-    fprintf(out, "    ctx->pc = 0x%08Xu;\n", func_end);
+    fprintf(out, "    ctx->pc = %s;\n", emit_pc_literal(func_end));
     /* Falling off the chunk's end is an exit like any other — spill the
      * cycles local (DR_RET()'s job everywhere else). */
     fprintf(out, "    ctx->cycles = dr_cycles;\n");

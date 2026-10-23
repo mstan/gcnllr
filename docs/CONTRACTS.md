@@ -62,6 +62,19 @@ route. `audio_state` separates optional silent capture counters from actual
 speaker-device counters. A valid nonzero PCM capture is delivery evidence,
 not a fidelity or audible-quality claim.
 
+`rel_state` reports catalog size, bindings, calls and rejected identities.
+Native REL eligibility comes from the live OSModuleInfo list and masked
+disc-derived instruction checks. It does not install module bytes or recreate
+loader state. A relocated immediate is an operand of a fixed native body;
+changing an opcode or register selector invalidates eligibility.
+
+`machine-native` uses `include/gcnllr/native_gx.h` at the machine's FIFO
+boundary. MEM1 belongs to the machine. Service callbacks materialize actual
+GPU copies before ordered PE effects; copied tile rows preserve guest stride
+padding. Window input feeds the existing SI device. Current native GX debug
+snapshots are rejected because GPU resources are not serialized; native game
+memory cards continue through the machine's separate persistence device.
+
 The native donor retains its own input scripts, player probes, audio capture,
 retrace limits and framebuffer captures. An adapter need not impersonate the
 reference debug wire format to validate the same behavior.

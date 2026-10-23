@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cpu/native_code.h"
+#include "cpu/rel_module.h"
 
 #include <string.h>
 
@@ -42,6 +43,7 @@ static bool mem1_offset(u32 address, u32* offset) {
 }
 
 void gcn_native_code_reset(void) {
+    gcn_rel_reset();
     memset(s_invalid, 0, sizeof s_invalid);
     s_invalid_count = 0;
     /* All-stale, not all-clean: interpreter.c may hold CRCs cached from
@@ -67,6 +69,7 @@ int gcn_native_code_try_candidate(CPUState* cpu, u32 pc) {
 }
 
 void gcn_native_code_invalidate(u32 address, u32 size) {
+    gcn_rel_invalidate(address, size);
     u32 offset;
     if (!size || !mem1_offset(address, &offset))
         return;

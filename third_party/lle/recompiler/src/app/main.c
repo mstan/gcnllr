@@ -27,6 +27,8 @@ int main(int argc, char** argv) {
     /* Applies to every emission path below; empty by default, which keeps
      * the historical func_<addr> names byte for byte. */
     dolrecomp_set_symbol_suffix(opts.symbol_suffix);
+    if (opts.relocation_words && !emit_load_relocation_words(opts.relocation_words))
+        return 1;
     if (opts.setup_mode)
         return run_setup() ? 0 : 1;
 

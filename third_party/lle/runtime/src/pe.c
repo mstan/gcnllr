@@ -9,6 +9,9 @@
 #include "gx/gx.h"
 #include "gx/gx_raster.h"
 #include "gx/gx_render.h"
+#ifdef GCNLLR_NATIVE_GX
+#include "machine.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -151,6 +154,15 @@ u32 gcn_pe_efb_read(void* user, CPUState* cpu, u32 addr, u8 size) {
      * FIFO worker, then download a resident Vulkan EFB if that backend owns
      * accepted draws, leaving gx_raster's packed planes authoritative here. */
     gcn_gx_pipeline_drain();
+#ifdef GCNLLR_NATIVE_GX
+    u32 value=0;
+    int depth=(addr&0x00400000u)!=0;
+    if (!gcn_native_gx_machine_peek(depth,(u16)((addr>>2)&0x3FFu),(u16)((addr>>12)&0x3FFu),&value)) {
+        fprintf(stderr,"gcnllr: native EFB peek not ready at 0x%08X\n",addr);
+        cpu->halted=true;cpu->halt_reason=GCN_HALT_EXCEPTION;
+    }
+    return value;
+#else
     gx_render_sync_efb_to_software();
     u32 value = 0;
     if (!gx_raster_efb_cpu_read(addr, &value)) {
@@ -162,6 +174,7 @@ u32 gcn_pe_efb_read(void* user, CPUState* cpu, u32 addr, u8 size) {
         return 0;
     }
     return value;
+#endif
 }
 
 void gcn_pe_efb_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {

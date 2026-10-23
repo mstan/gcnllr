@@ -174,6 +174,9 @@ struct CPUState {
      * never gcn_mem_resolve, so a WRITE there stays loud/unmapped). */
     const u8* rom_window;
     u32       rom_window_size;
+    /* Private compiler binding for relocatable native sections. Architectural
+     * PC/LR/exception addresses always remain in the actual guest namespace. */
+    u32 native_pc_bias;
 };
 
 enum {

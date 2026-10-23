@@ -200,6 +200,14 @@ int parse_cli(int argc, char** argv, CliOptions* opts) {
          * share one guest address, so the address alone stops identifying the
          * code. A suffix (in practice the content hash) keeps their symbols
          * distinct in a single link. */
+        if (strcmp(arg, "--relocatable") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "error: --relocatable needs an instruction-relocation table\n");
+                return 0;
+            }
+            opts->relocation_words = argv[++i];
+            continue;
+        }
         if (strcmp(arg, "--symbol-suffix") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "error: --symbol-suffix needs a value\n");

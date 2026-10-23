@@ -13,6 +13,7 @@
 #include "cpu/timing.h"
 #include "cpu/title_module.h"
 #include "cpu/overlay_module.h"
+#include "cpu/rel_module.h"
 #include "dsp/dsp.h"          /* advance the real DSP core alongside the CPU */
 #include "ai/ai.h"            /* advance the AI sample counter/AIINT per block */
 #include "vi/vi.h"            /* advance the VI beam counter per block       */
@@ -497,7 +498,7 @@ static inline int gcn_dispatch_native(CPUState* ctx) {
      * and anything still unclaimed may be an overlay resident in RAM. A page
      * whose live bytes match nothing we compiled misses here and falls through
      * to the interpreter, same as before. */
-    return gcn_overlay_call(ctx, ctx->pc);
+    return gcn_rel_call(ctx, ctx->pc) || gcn_overlay_call(ctx, ctx->pc);
 }
 
 static int s_static_failure;

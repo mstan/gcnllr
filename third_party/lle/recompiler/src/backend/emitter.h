@@ -16,6 +16,9 @@ typedef enum {
 // emit the boilerplate header (includes, typedefs, etc)
 void emit_header(FILE* out);
 void emit_header_for_cpu(FILE* out, DolRecompCPU cpu);
+/* A relocation build emits native instruction semantics with live linked
+ * operands and a per-section PC bias. No instruction interpreter is used. */
+int emit_load_relocation_words(const char* path);
 
 // emit a single recompiled function as C code
 void emit_function(FILE* out, const PPCInst* insts, u32 count, u32 func_addr);

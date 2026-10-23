@@ -16,10 +16,12 @@ def main():
     parser.add_argument("--disc", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--aurora-library", type=Path)
+    parser.add_argument("--native-gx-library", type=Path)
     parser.add_argument("--coverage", action="store_true")
     args = parser.parse_args()
     work = work_root(args.work_root)
-    build = ReferenceBuild(work, args.jobs, aurora=args.aurora_library, coverage=args.coverage)
+    build = ReferenceBuild(work, args.jobs, aurora=args.aurora_library, coverage=args.coverage,
+                           native_gx=args.native_gx_library)
     stamp = json.loads((work / "reference/ipl.json").read_text())
     if digest(args.disc) != DISC_SHA256:
         raise ValueError("This pilot requires the exact GZLE01 revision 0 disc identity")
@@ -41,11 +43,13 @@ def main():
                                              "--chunk-instructions", "1024", "-j", args.jobs])
     if not (generated / "generated.h").is_file():
         raise RuntimeError("No generated title module")
+    from prepare_rels import prepare as prepare_rels
+    prepare_rels(work, compiler, base / "extracted/files", args.jobs)
     build.configure(Path(stamp["generated"]), generated, dol)
     build.compile("gcn_boot")
     write_json(receipt, {"identity": identity, "generated": str(generated),
                          "boot_route": "real-ipl-di-apploader-title", "qualification": "unverified",
-                         "rel_coverage": "reported interpreter/overlay coverage; not complete AOT"})
+                         "rel_coverage": "415 disc-derived native REL modules; runtime routes require qualification"})
 
 
 if __name__ == "__main__":

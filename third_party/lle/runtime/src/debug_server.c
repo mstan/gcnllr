@@ -21,6 +21,7 @@
 #include "si/si.h"         /* set_input: injected pad-report surface */
 #include "di/di.h"         /* insert_disc/eject_disc: runtime disc mount lifecycle */
 #include "host/host_audio.h" /* audio_state: WASAPI queue/signal acceptance */
+#include "cpu/rel_module.h"
 #include "host/host_window.h" /* present_state: GCN_PRESENT_STATS=1 cadence counters */
 #include "memory/memory.h"   /* coherent MEM1/MEM2/locked-L1 debug reads */
 #include "debug/snapshot.h"  /* SNAPSHOT_RESUME: GCN_SNAPSHOT_SAVE hooks the checkpoint park below */
@@ -711,6 +712,16 @@ static void handle_line(Client* c, const char* line) {
             (unsigned long long)gcn_interpreter_unique_miss_count(),
             gcn_native_code_invalid_page_count(),
             (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0);
+    }
+    else if (!strcmp(cmd, "rel_state")) {
+        GcnRelStats state;
+        gcn_rel_stats(&state);
+        n = snprintf(s_resp, GCN_DBG_RESP_CAP,
+            "{\"ok\":true,\"dispatches\":%llu,\"bindings\":%llu,\"verifications\":%llu,"
+            "\"mismatches\":%llu,\"invalidations\":%llu}\n",
+            (unsigned long long)state.dispatches, (unsigned long long)state.bindings,
+            (unsigned long long)state.verifications, (unsigned long long)state.mismatches,
+            (unsigned long long)state.invalidations);
     }
     else if (!strcmp(cmd, "rtc_state")) {
         /* Query the same latch the IPL reads. This advances only from current

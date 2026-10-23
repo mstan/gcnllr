@@ -13,6 +13,9 @@ import sys
 import time
 from common import ROOT, digest, environment, run, work_root, write_json
 
+MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
+PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
+
 
 def request(port: int, command: str, **params):
     with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
@@ -35,15 +38,19 @@ def launch(args, work: Path):
     data = work / "sessions" / args.session
     data.mkdir(parents=True, exist_ok=True)
     cpu_mode = "donor-managed"
-    if args.profile in ("reference", "bios-aurora"):
+    if args.profile in MACHINE_PROFILES:
         if not args.bios:
             raise ValueError("reference run requires --bios")
         bios = args.bios.resolve()
-        name = "gcnllr-bios-aurora.exe" if args.profile == "bios-aurora" else "gcnllr-reference.exe"
+        name = "gcnllr-native.exe" if args.profile == "machine-native" else "gcnllr-bios-aurora.exe" if args.profile == "bios-aurora" else "gcnllr-reference.exe"
         executable = work / "reference/build/reference/runtime" / name
         machine = json.loads((work / f"reference/machine-{args.profile}.json").read_text())
         if digest(executable) != machine["sha256"]:
             raise ValueError("Machine executable differs from the completed build receipt; rebuild first")
+        if args.profile == "machine-native":
+            service = machine.get("native_gx")
+            if not service or digest(Path(service["path"])) != service["sha256"]:
+                raise ValueError("Native graphics service differs from the machine build receipt")
         cpu_mode = "static-required" if machine["native_required"] else "development-coverage"
         stamp = json.loads((work / "reference/ipl.json").read_text())
         for firmware, expected in stamp["identity"]["firmware"].items():
@@ -69,8 +76,9 @@ def launch(args, work: Path):
             env["GCN_AUDIO_CAPTURE"] = str(capture)
         if args.disc:
             env["GCN_DISC"] = str(args.disc.resolve())
-        if args.profile == "bios-aurora":
-            display_data, display_cache = data / "display", work / "aurora/cache"
+        if args.profile in ("bios-aurora", "machine-native"):
+            cache_name = "native-services/cache" if args.profile == "machine-native" else "aurora/cache"
+            display_data, display_cache = data / "display", work / cache_name
             display_data.mkdir(parents=True, exist_ok=True)
             display_cache.mkdir(parents=True, exist_ok=True)
             env.update(GCN_WINDOW="1", GCNLLR_BACKGROUND="0" if args.playtest else "1",
@@ -111,7 +119,8 @@ def launch(args, work: Path):
         raise FileNotFoundError(f"Build {args.profile} first: missing {executable}")
     write_json(data / "session.json", {"profile": args.profile, "command": list(map(str, command)),
                                       "boot_route": "donor-direct-title" if args.profile == "windwaker-comparison" else "real-ipl",
-                                      "playback": args.playtest, "headless": not args.gpu and not args.playtest,
+                                      "playback": args.playtest,
+                                      "headless": args.profile not in ("bios-aurora", "machine-native") and not args.gpu and not args.playtest,
                                       "cpu_mode": cpu_mode,
                                       "qualification": "unverified"})
     print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
@@ -149,9 +158,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect")
-    inspect.add_argument("--profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    inspect.add_argument("--profile", choices=PROFILES)
     build = commands.add_parser("build")
-    build.add_argument("profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    build.add_argument("profile", choices=PROFILES)
     build.add_argument("--work-root", required=True)
     build.add_argument("--bios", type=Path)
     build.add_argument("--disc", type=Path)
@@ -161,7 +170,7 @@ def main():
     test = commands.add_parser("test")
     test.add_argument("--work-root", required=True)
     launch_parser = commands.add_parser("run")
-    launch_parser.add_argument("profile", choices=("reference", "bios-aurora", "windwaker-comparison"))
+    launch_parser.add_argument("profile", choices=PROFILES)
     launch_parser.add_argument("--work-root", required=True)
     launch_parser.add_argument("--bios", type=Path)
     launch_parser.add_argument("--disc", type=Path)
@@ -197,8 +206,8 @@ def main():
     work = work_root(args.work_root)
     env = environment(work)
     if args.command == "build":
-        if args.profile == "bios-aurora" and not args.bios:
-            parser.error("bios-aurora requires --bios for the real firmware route")
+        if args.profile in ("bios-aurora", "machine-native") and not args.bios:
+            parser.error("A native machine build requires --bios for the real firmware route")
         if args.title and (not args.bios or not args.disc or args.profile == "windwaker-comparison"):
             parser.error("--title requires a BIOS profile, --bios and --disc")
         if args.coverage and args.profile == "windwaker-comparison":
@@ -216,6 +225,10 @@ def main():
                 from aurora_build import build as build_display
                 library = build_display(work, args.jobs)
                 command += ["--aurora-library", library]
+            elif args.profile == "machine-native":
+                from native_services_build import build as build_services
+                library = build_services(work, args.jobs)
+                command += ["--native-gx-library", library]
         else:
             if not args.disc:
                 parser.error("windwaker-comparison requires --disc")
@@ -228,6 +241,8 @@ def main():
                        "--disc", args.disc, "--jobs", args.jobs]
             if args.profile == "bios-aurora":
                 command += ["--aurora-library", library]
+            elif args.profile == "machine-native":
+                command += ["--native-gx-library", library]
             if args.coverage:
                 command += ["--coverage"]
             subprocess.run(list(map(str, command)), env=env, check=True)

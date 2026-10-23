@@ -3,6 +3,48 @@
 Tracked centrally as `beads-dvy.1.1`, under `beads-dvy.1` / GameCube `beads-dvy`.
 This file distinguishes actual local evidence from intended capability.
 
+## Active integrated-runtime work, 2026-10-23
+
+The owner rejected a separate donor demo as a handoff. The active acceptance
+target is smooth BIOS and Wind Waker under the integrated machine, with native
+CPU execution, functional native saves and measured sustained cadence/audio.
+That target remains **incomplete**. The old comparison route does not close it.
+
+The current implementation adds a proper disc-derived REL catalog and
+relocatable native instruction bodies. The actual guest OSModuleInfo list owns
+placement and relocation; native binding validates live immutable instruction
+bits and executes the patched operands without an interpreter. Synthetic native
+code matches the ISA reference for arithmetic, loads/stores, branches and FPU
+exception addresses at different placements. Binding tests cover relocation,
+reload, changed-code rejection and invalid guest metadata. Eight actual loaded
+REL sections from the strict boot failure match the new masked identities,
+including `d_a_tsubo` at `0x80F091B4`. All 415 original-disc modules are generated;
+the full optimized strict machine build is still running. Real REL execution
+and title/gameplay acceptance are not yet established by these tests.
+
+The compiler's ordinary output remains byte-identical across all 631 IPL and
+825 DOL C/header files after adding relocation support. Parser checks reject malformed REL and
+Yaz0 input. The build now selects the RELEASE generated-code profile and DSP
+LTO, replacing the prior development settings; no speedup is claimed yet.
+
+`machine-native` is the developing integrated graphics build. It adapts the
+pinned donor's retail FIFO frontend and Aurora/GXCore into a service library,
+without the BlueWake executable, title startup or CPU runtime. The existing
+machine retains reset, firmware, CPU, RAM, FIFO DMA, interrupts, VI, disc,
+persistence and DSP/audio. The library uses a fixed C ABI and synchronous
+machine-owned resource callbacks. LLE GX remains available in the other builds.
+The new library builds. An actual D3D12 retail FIFO check passes black/red
+GPU copies and a blue quad into the machine-memory callback with an empty
+shader cache. It verifies ordered copy destinations, PE completion after
+memory copies, and RGBA8 AR/GB tile planes with preserved stride padding.
+Malformed display lists are rejected; shutdown/unload completes. These checks
+caught host GXInit overwriting guest clear, asynchronous fallback shaders
+dropping first draws, and premature trace-based PE completion. Native texture
+copy encoding now covers the donor's color/channel/depth layouts; actual depth
+and other format routes still require qualification. Integrated BIOS/game boot
+remains unverified. The ROM-free Windows suite passes 39/39 checks (3.21s),
+including native REL generation/binding and tiled-copy edge cases.
+
 ## Local checks, 2026-10-23
 
 | Check | Result | Evidence / limit |

@@ -15,6 +15,7 @@ typedef struct {
     const char* title_id_arg;
     const char* output_arg;
     const char* symbol_suffix;   /* appended to emitted func_<addr> symbols */
+    const char* relocation_words; /* instruction operands supplied by the guest REL linker */
     DolRecompCPU cpu;
     u32 jobs;
     u32 chunk_instructions;

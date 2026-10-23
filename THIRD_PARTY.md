@@ -53,6 +53,18 @@ Original author identities remain in donor Git history and source notices.
 The native adapter uses existing builder APIs to redirect storage and select
 the local baseline; it does not relabel donor implementation bodies as MIT.
 
+The integrated `machine-native` service uses that same pinned RecompCore graph,
+without the BlueWake executable, CPU runtime or title startup. Adaptations in
+`src/native_services/adapt_window.cmake` generate copies of Aurora's window,
+WebGPU loader, GX shutdown, pipeline cache and GXCore draw translation units,
+and the GPL retail frontend. Original implementation licenses still apply to
+those adapted files. Changes provide DLL lifecycle/runtime loading, ordered
+hardware effects, first-use pipeline fallback, strict display-list errors and
+machine-visible texture readback. New C ABI glue and tile encoder are original
+code. The combined library includes GPL components; its fixed donor pin and
+binary hash are recorded under the private work root. Nothing here changes
+the redistribution terms of the donor or its dependencies.
+
 ## Research-only sources
 
 docs/DONORS.md distinguishes candidates from incorporated code. No SA2B,

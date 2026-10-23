@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: MIT
+"""Drive retail BP FIFO through the adapted GPU and verify real MEM1 copies."""
+import argparse
+import ctypes as c
+import _ctypes
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+from common import environment, work_root, write_json
+from check_aurora import Pad
+
+BP=c.CFUNCTYPE(None,c.c_void_p,c.c_uint32,c.c_uint32)
+WRITE=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint32,c.POINTER(c.c_uint8),
+                 c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32)
+class Config(c.Structure):
+    _fields_=[("abi",c.c_uint32),("title",c.c_char_p),("data",c.c_char_p),("cache",c.c_char_p),
+              ("hidden",c.c_uint32),("mem1",c.POINTER(c.c_uint8)),("mem1_size",c.c_uint32),
+              ("user",c.c_void_p),("bp",BP),("write",WRITE)]
+class Status(c.Structure):
+    _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
+              ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
+              ("quit",c.c_uint32),("pad",Pad)]
+START=c.CFUNCTYPE(c.c_int,c.POINTER(Config))
+FIFO=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32)
+DRAIN=c.CFUNCTYPE(c.c_int)
+STATUS=c.CFUNCTYPE(None,c.POINTER(Status))
+PEEK=c.CFUNCTYPE(c.c_int,c.c_uint32,c.c_uint16,c.c_uint16,c.POINTER(c.c_uint32))
+STOP=c.CFUNCTYPE(None)
+class Api(c.Structure):
+    _fields_=[("abi",c.c_uint32),("start",START),("fifo",FIFO),("drain",DRAIN),
+              ("status",STATUS),("peek",PEEK),("stop",STOP)]
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-root",required=True)
+    parser.add_argument("--worker",action="store_true")
+    args=parser.parse_args()
+    work=work_root(args.work_root)
+    os.environ.update(environment(work))
+    os.environ["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"]="0"
+    if not args.worker:
+        subprocess.run([sys.executable,__file__,"--work-root",str(work),"--worker"],
+                       check=True,timeout=90)
+        return
+    library=Path(json.loads((work/"native-services/build.json").read_text())["library"])
+    directory=os.add_dll_directory(str(library.parent))
+    dll=c.CDLL(str(library))
+    dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
+    dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
+    if dll.gcnllr_native_gx_get_api(999):raise RuntimeError("Unknown native GX ABI accepted")
+    api=dll.gcnllr_native_gx_get_api(1).contents
+    mem=(c.c_uint8*(24*1024*1024))()
+    copies,events,timeline=[],[],[]
+    @BP
+    def bp(user,reg,value):
+        events.append((reg,value))
+        if reg==0x45:timeline.append("finish")
+    @WRITE
+    def copy(user,address,source,size,display,width,height,stride):
+        if address+size>len(mem):return 0
+        c.memmove(c.addressof(mem)+address,source,size)
+        if display:
+            timeline.append("copy")
+            center=c.cast(c.cast(source,c.c_void_p).value+(height//2)*stride+width,c.POINTER(c.c_uint8))
+            copies.append({"address":address,"width":width,"height":height,"stride":stride,
+                           "sample":list(c.string_at(center,4)),"corner":list(c.string_at(source,4))})
+        return 1
+    data=work/"native-services/contract-test"
+    data.mkdir(parents=True,exist_ok=True)
+    cache=Path(tempfile.mkdtemp(prefix="cold-pipelines-",dir=data))
+    (data/"result.json").unlink(missing_ok=True)
+    config=Config(1,b"GameCube graphics contract",str(data).encode(),str(cache).encode(),
+                  1,mem,len(mem),None,bp,copy)
+    result=None
+    try:
+        print("Native GX: starting real GPU",flush=True)
+        if not api.start(c.byref(config)):raise RuntimeError("Native GX initialization failed")
+        print("Native GX: GPU started; sending retail BP commands",flush=True)
+        def send_raw(raw):
+            raw+=b"\0"*((-len(raw))%32)
+            for offset in range(0,len(raw),32):
+                source=(c.c_uint8*32).from_buffer_copy(raw[offset:offset+32])
+                if not api.fifo(source,32):raise RuntimeError("Native retail FIFO rejected")
+        def send(registers):
+            send_raw(b"".join(b"\x61"+struct.pack(">I",reg<<24|value) for reg,value in registers))
+        send([(0x49,0),(0x4A,((480-1)<<10)|(640-1)),(0x4B,0x100000>>5),
+              (0x4D,1280>>5),(0x4E,256),(0x4F,0xFFFF),(0x50,0),(0x51,0xFFFFFF)])
+        send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+        print("Native GX: first actual display copy",copies,flush=True)
+        send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+        status=Status();api.status(c.byref(status))
+        if status.failed or status.displays!=2 or len(copies)!=2:
+            raise RuntimeError(f"Actual native copy counts failed: {status.displays} {copies}")
+        if copies[-1]["address"]!=0x100000 or any(abs(a-b)>3 for a,b in zip(copies[-1]["sample"],[82,90,82,240])):
+            raise RuntimeError(f"GPU red clear readback mismatch: {copies}")
+        if events.count((0x45,2))!=2:raise RuntimeError("PE finish effects missing")
+        if timeline!=["copy","finish","copy","finish"]:
+            raise RuntimeError(f"PE completion preceded its actual memory copy: {timeline}")
+        # Full retail command path: CP layout, XF matrices/projection/viewport,
+        # BP TEV state, direct vertex bytes, native draw and EFB-to-MEM1 copy.
+        def cp(reg,value):return b"\x08"+bytes([reg])+struct.pack(">I",value)
+        def xf(reg,values):return b"\x10"+struct.pack(">I",((len(values)//4-1)<<16)|reg)+values
+        def floats(values):return struct.pack(">"+"f"*len(values),*values)
+        raw=cp(0x50,(1<<9)|(1<<13))+cp(0x60,0)+cp(0x70,1|(4<<1)|(5<<14))+cp(0x80,0)+cp(0x90,0)
+        matrix=[1,0,0,0,0,1,0,0,0,0,1,0]
+        raw+=xf(0,floats(matrix))
+        raw+=xf(0x1018,struct.pack(">I",0))
+        raw+=xf(0x101A,floats([320,-240,16777215,662,582,16777215]))
+        raw+=xf(0x1020,floats([1,0,1,0,-1,0])+struct.pack(">I",1))
+        raw+=xf(0x1009,struct.pack(">I",1))
+        raw+=xf(0x100E,struct.pack(">I",1))+xf(0x1010,struct.pack(">I",1))
+        raw+=b"".join(b"\x61"+struct.pack(">I",reg<<24|value) for reg,value in [
+            (0x00,0x10),(0x28,0),(0x40,0),(0x41,0x18),(0x43,0),(0xF3,0x3F0000),
+            (0xF6,4),(0xF7,14), # TEV swap table 0: R,G,B,A
+            (0xC0,10|(15<<4)|(15<<8)|(15<<12)|(1<<19)),
+            (0xC1,(5<<4)|(7<<7)|(7<<10)|(7<<13)|(1<<19))])
+        raw+=b"\x80\0\4"
+        for x,y in [(-1,-1),(1,-1),(1,1),(-1,1)]:raw+=floats([x,y,.5])+bytes([0,0,255,255])
+        send_raw(raw)
+        send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+        api.status(c.byref(status))
+        if not status.draws or status.failed or any(abs(a-b)>4 for a,b in zip(copies[-1]["sample"],[41,240,41,110])):
+            raise RuntimeError(f"Retail native blue-quad draw failed: draws={status.draws}, copy={copies[-1]}")
+        result={"result":"passed","copies":copies,"fifo_bytes":status.bytes,"readback_ns":status.readback_ns}
+        result["draws"]=status.draws
+        result["cache"]=str(cache)
+        # All five BP commands fit in one FIFO packet. Copy destinations must
+        # use stream-position state, rather than the parser's final state.
+        send([(0x4B,0x110000>>5),(0x52,1<<14),
+              (0x4B,0x120000>>5),(0x52,1<<14),(0x45,2)])
+        if [item["address"] for item in copies[-2:]]!=[0x110000,0x120000]:
+            raise RuntimeError("Copy destination lost its FIFO stream position")
+        result["ordered_copy_destinations"]=True
+        # A native RGBA8 texture copy must preserve the hardware AR/GB planes
+        # and BP row stride, including untouched bytes between tile rows.
+        texture_address=0x240000
+        c.memset(c.addressof(mem)+texture_address,0xA5,192)
+        send([(0x49,0),(0x4A,((8-1)<<10)|(4-1)),
+              (0x4B,texture_address>>5),(0x4D,3),(0x52,12<<3),(0x45,2)])
+        expected=bytes([255,255])*16+bytes(32)
+        if bytes(mem[texture_address:texture_address+64])!=expected or \
+           bytes(mem[texture_address+96:texture_address+160])!=expected:
+            raise RuntimeError("GPU RGBA8 copy did not encode actual red AR/GB planes")
+        if bytes(mem[texture_address+64:texture_address+96])!=bytes([0xA5])*32:
+            raise RuntimeError("Native texture copy overwrote BP stride padding")
+        api.status(c.byref(status))
+        result.update(fifo_bytes=status.bytes,readback_ns=status.readback_ns,
+                      texture_copies=status.textures,rgba8_cpu_copy=True,pe_completion_order=True)
+        # A valid aligned list whose last command is truncated must fail parsing,
+        # rather than merely exercising the resource alignment guard.
+        c.memmove(c.addressof(mem)+0x200000,b"\0"*31+b"\x08",32)
+        invalid=b"\x40"+struct.pack(">II",0x200000,32)
+        invalid+=bytes(32-len(invalid))
+        source=(c.c_uint8*32).from_buffer_copy(invalid)
+        if api.fifo(source,32):raise RuntimeError("Unparsed display-list geometry was silently dropped")
+        result["invalid_display_list_rejected"]=True
+    except BaseException as error:
+        print("Native GX check failed:",repr(error),flush=True)
+        raise
+    finally:
+        print("Native GX: stopping",flush=True)
+        api.stop()
+        print("Native GX: unloading",flush=True)
+        _ctypes.FreeLibrary(dll._handle)
+        directory.close()
+    write_json(data/"result.json",result)
+    print(json.dumps(result),flush=True)
+
+if __name__=="__main__":main()

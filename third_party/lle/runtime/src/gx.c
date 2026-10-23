@@ -12,6 +12,9 @@
 #include "gx/gx_vulkan.h"   /* gx_vulkan_resident_busy — snapshot drain-assert */
 #include "gp/gp.h"          /* GcnGp — snapshot drain-assert reads gp->count  */
 #include "debug/rings.h"
+#ifdef GCNLLR_NATIVE_GX
+#include "machine.h"
+#endif
 
 #include <math.h>        /* fabsf — [gx-xfaudit] matrix-scale classification */
 #include <stdio.h>
@@ -682,6 +685,10 @@ static void gx_pipe_drain_worker(void) {
 }
 
 void gcn_gx_pipeline_drain(void) {
+#ifdef GCNLLR_NATIVE_GX
+    gcn_native_gx_machine_drain();
+    return;
+#endif
     gx_pipe_drain_worker();
     gx_render_flush(GX_RENDER_FLUSH_PIPELINE_DRAIN);
 }
@@ -700,6 +707,10 @@ void gcn_gx_pipeline_drain(void) {
  * written to `why` (best-effort, snprintf-truncated to why_size; `why`/
  * why_size may be 0/NULL to skip the message). */
 int gcn_gx_confirm_drained(GcnGp* gp, GcnCp* cp, char* why, size_t why_size) {
+#ifdef GCNLLR_NATIVE_GX
+    if (why) snprintf(why,why_size,"native GX execution snapshots are not implemented");
+    return 0;
+#endif
     if (gp && gp->count != 0) {
         if (why) snprintf(why, why_size,
             "gather pipe not empty (gp->count=%u)", gp->count);
@@ -744,6 +755,10 @@ int gcn_gx_confirm_drained(GcnGp* gp, GcnCp* cp, char* why, size_t why_size) {
 }
 
 void gcn_gx_pipeline_shutdown(void) {
+#ifdef GCNLLR_NATIVE_GX
+    gcn_native_gx_machine_shutdown();
+    return;
+#endif
     if (s_pipe_on == 1) {
         gcn_gx_pipeline_drain();
         __atomic_store_n(&s_pipe_quit, 1, __ATOMIC_RELEASE);
@@ -1861,6 +1876,19 @@ static u32 gx_run(GcnGx* gx, const u8* data, u32 available) {
 /* ============================================================================
  * Public API
  * ==========================================================================*/
+#ifdef GCNLLR_NATIVE_GX
+void gcn_gx_native_bp(u32 reg,u32 value) {
+    if (reg>=256) return;
+    s_gx.bp[reg]=value;
+    if (reg==GX_BP_SETDRAWDONE && (value&0xFFu)==2u) {
+        __atomic_add_fetch(&s_xfb_generation,1u,__ATOMIC_RELEASE);
+        ++s_gx_frames;
+        gcn_pe_set_finish(s_gx.pe);
+    } else if (reg==GX_BP_PE_TOKEN_ID || reg==GX_BP_PE_TOKEN_INT_ID) {
+        gcn_pe_set_token(s_gx.pe,(u16)value,reg==GX_BP_PE_TOKEN_INT_ID);
+    }
+}
+#endif
 void gcn_gx_init(CPUState* cpu, GcnCp* cp, GcnPe* pe) {
     memset(&s_gx, 0, sizeof s_gx);
     /* Hardware reset value: all 24 BP payload bits writable. A zero reset
@@ -1873,11 +1901,32 @@ void gcn_gx_init(CPUState* cpu, GcnCp* cp, GcnPe* pe) {
     s_gx.pe  = pe;
     /* Bind the persistent BP/XF register files + guest CPU into the rasterizer
      * (they never move) and clear the EFB model. */
+#ifdef GCNLLR_NATIVE_GX
+    gcn_native_gx_machine_init(cpu,cp,pe);
+#else
     gx_render_init(cpu, s_gx.bp, s_gx.xf);
+#endif
 }
 
 void gcn_gx_tick(u32 cycles) {
     (void)cycles;
+#ifdef GCNLLR_NATIVE_GX
+    GcnGx* native=&s_gx;
+    if (!native->cp || !native->cpu || !native->cp->gp_read_enable) return;
+    u32 consumed=0;
+    while (consumed<GCN_GX_DRAIN_BYTES_PER_TICK &&
+        gcn_cp_fifo_rw_distance(native->cp)>=GCN_CP_GATHER_PIPE_SIZE && !gcn_cp_at_breakpoint(native->cp)) {
+        u32 offset=gcn_cp_fifo_read_pointer(native->cp)&0x1FFFFFFFu;
+        if (offset>native->cpu->ram_size || GCN_CP_GATHER_PIPE_SIZE>native->cpu->ram_size-offset) {
+            native->cpu->halted=true;native->cpu->halt_reason=GCN_HALT_EXCEPTION;
+            fprintf(stderr,"gcnllr: native GX FIFO outside MEM1\n");return;
+        }
+        if (!gcn_native_gx_machine_fifo(native->cpu->ram+offset,GCN_CP_GATHER_PIPE_SIZE)) return;
+        gcn_cp_gpu_consume_chunk(native->cp);
+        consumed+=GCN_CP_GATHER_PIPE_SIZE;
+    }
+    return;
+#endif
     /* GCN_GX_STATS=1: resolved once (cached -1 sentinel), then a single
      * `if (s_gxstats)` branch guards every timed site below — see the big
      * comment above s_gx.c's stats statics for the bucket definitions. */

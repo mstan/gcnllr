@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: MIT */
+#include "machine.h"
+#include "gcnllr/native_gx.h"
+#include "host/host_window.h"
+#include "cpu/native_code.h"
+#include "debug/rings.h"
+#include "gx/gx.h"
+#include "si/si.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#ifndef GCNLLR_NATIVE_GX_LIBRARY
+#error A fixed native GX service library is required
+#endif
+static CPUState* machine_cpu;
+static HMODULE library;
+static const GcnllrNativeGxApi* api;
+static int failed,quit;
+static u64 posts;
+static GcnllrPad previous={0,128,128,128,128,0,0};
+
+void gcn_native_gx_machine_init(CPUState* cpu,GcnCp* cp,GcnPe* pe) {
+    (void)cp;(void)pe;machine_cpu=cpu;
+}
+static void bp(void* user,uint32_t reg,uint32_t value) { (void)user;gcn_gx_native_bp(reg,value); }
+static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t size,
+                      uint32_t display,uint32_t width,uint32_t height,uint32_t stride) {
+    CPUState* cpu=(CPUState*)user;
+    u32 offset=address&0x1FFFFFFFu;
+    if (!bytes || offset>cpu->ram_size || size>cpu->ram_size-offset) return 0;
+    if (display) {
+        if (!height || width>640 || width*2u>stride || (u64)height*stride!=size) return 0;
+        gcn_gx_xfb_write_begin();
+        for (u32 row=0;row<height;row++) {
+            memcpy(cpu->ram+offset+(size_t)row*stride,bytes+(size_t)row*stride,width*2u);
+            gcn_native_code_invalidate(offset+row*stride,width*2u);
+        }
+        gcn_ring_xfb_pub_advance();
+        gcn_gx_xfb_hash_feed(cpu->ram+offset,stride,width*2u,height);
+        gcn_gx_xfb_dump_feed(cpu->ram+offset,stride,width*2u,height);
+        gcn_gx_xfb_write_end();
+    } else {
+        memcpy(cpu->ram+offset,bytes,size);
+        gcn_native_code_invalidate(offset,size);
+    }
+    return 1;
+}
+void gcn_native_gx_machine_shutdown(void) {
+    if (api) api->stop();
+    api=NULL;
+    if (library) FreeLibrary(library);
+    library=NULL;
+}
+static void poll(void) {
+    if (!api) return;
+    GcnllrNativeGxStatus status={0};api->status(&status);
+    failed|=status.failed;quit|=status.quit;
+    if (status.pad.buttons!=previous.buttons || status.pad.stick_x!=previous.stick_x ||
+        status.pad.stick_y!=previous.stick_y || status.pad.substick_x!=previous.substick_x ||
+        status.pad.substick_y!=previous.substick_y || status.pad.trigger_l!=previous.trigger_l ||
+        status.pad.trigger_r!=previous.trigger_r) {
+        gcn_si_debug_set_input(1,status.pad.buttons,1,status.pad.stick_x,1,status.pad.stick_y,
+            1,status.pad.substick_x,1,status.pad.substick_y,1,status.pad.trigger_l,1,status.pad.trigger_r,0);
+        previous=status.pad;
+    }
+}
+int gcn_native_gx_machine_fifo(const u8* bytes,u32 size) {
+    if (!api || !api->fifo(bytes,size)) { failed=1;return 0; }
+    return 1;
+}
+void gcn_native_gx_machine_drain(void) { if (api && !api->drain()) failed=1; }
+int gcn_native_gx_machine_peek(int depth,u16 x,u16 y,u32* value) {
+    return api && api->peek(depth,x,y,value);
+}
+int gcn_host_window_enabled(void) { return 1; }
+int gcn_present_stats_enabled(void) { return 1; }
+void gcn_host_window_start(CPUState* cpu) {
+    if (api) return;
+    machine_cpu=cpu;
+    library=LoadLibraryExA(GCNLLR_NATIVE_GX_LIBRARY,NULL,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    GcnllrNativeGxGetApi get=library
+        ? (GcnllrNativeGxGetApi)(void*)GetProcAddress(library,"gcnllr_native_gx_get_api") : NULL;
+    api=get ? get(GCNLLR_NATIVE_GX_ABI) : NULL;
+    if (!api) { fprintf(stderr,"gcnllr: native GX library missing/ABI mismatch (error %lu)\n",GetLastError());failed=1;return; }
+    const char* hidden=getenv("GCNLLR_BACKGROUND");
+    const char* disc=getenv("GCN_DISC");
+    GcnllrNativeGxConfig config={GCNLLR_NATIVE_GX_ABI,
+        disc && *disc ? "The Legend of Zelda: The Wind Waker" : "Nintendo GameCube",
+        getenv("GCNLLR_DISPLAY_DATA"),getenv("GCNLLR_DISPLAY_CACHE"),
+        hidden && *hidden && *hidden!='0',cpu->ram,cpu->ram_size,cpu,bp,write_copy};
+    if (!api->start(&config)) { failed=1;gcn_native_gx_machine_shutdown();return; }
+    atexit(gcn_native_gx_machine_shutdown);
+}
+void gcn_host_window_present(const u8* xfb,u32 width,u32 height,u32 stride) {
+    (void)xfb;(void)width;(void)height;(void)stride;++posts;poll();
+}
+int gcn_host_window_quit_requested(void) {
+    static unsigned calls;
+    if ((++calls&4095u)==0) poll();
+    return failed || quit;
+}
+int gcn_host_window_failed(void) { return failed; }
+void gcn_host_window_get_stats(GcnPresentStats* out) {
+    memset(out,0,sizeof(*out));if (!api) return;
+    GcnllrNativeGxStatus status={0};api->status(&status);
+    out->enabled=true;out->posts=posts;out->distinct=status.display_copies;
+}
+void gcn_host_window_print_stats(void) {
+    if (!api) return;
+    GcnllrNativeGxStatus status={0};api->status(&status);
+    fprintf(stderr,"[native-gx] bytes=%llu draws=%llu display-copies=%llu texture-copies=%llu readback-ms=%.3f failed=%u\n",
+        (unsigned long long)status.fifo_bytes,(unsigned long long)status.draws,
+        (unsigned long long)status.display_copies,(unsigned long long)status.texture_copies,
+        (double)status.readback_ns/1e6,status.failed);
+}

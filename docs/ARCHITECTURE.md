@@ -93,6 +93,24 @@ bounded reference/discovery tooling. The preferred complete title pipeline must
 adopt the donor's proper REL identity/relocation/binding approach; accumulating
 captured heap pages alone is not a general multi-title architecture.
 
+The developing native REL path now generates all 415 original-disc executable
+sections at a compiler-local address. At runtime it finds the guest's actual
+OSModuleInfo list, checks section sizes and immutable instruction bits, and
+binds a per-section address bias. PC/LR/CIA remain actual guest addresses.
+Linked immediate/displacement operands are read by fixed native instruction
+bodies, rather than interpreted or guessed from captured heap placement.
+The real loader still owns the bytes and relocation. Rebinding invalidates
+native eligibility; changed opcodes/register fields fail verification.
+
+`machine-native` is the developing build-selected GPU replacement. A dedicated
+service library borrows the donor's retail frontend, GXCore and Aurora renderer;
+it excludes the BlueWake executable and direct-title startup. The machine's
+FIFO DMA ring feeds that frontend, and actual GPU copies write back through
+machine-owned MEM1 callbacks before PE completion. CPU, firmware, disc, cards,
+VI and DSP/audio remain owned by the real-boot machine. This is an implementation
+under qualification, with current limits in STATUS.md; its build is not a
+gameplay or performance acceptance claim.
+
 Current-build snapshots may support debugging. Cross-version/backend snapshot
 compatibility, live HLE/LLE migration and product dual execution are not goals.
 Native in-game progress remains a persistence contract.

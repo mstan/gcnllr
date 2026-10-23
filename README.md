@@ -36,6 +36,9 @@ py -3 tools/gcnllr.py build bios-aurora --work-root G:/Temp/Codex/gcnllr --bios 
 # Same real boot route with content-verified native Wind Waker DOL
 py -3 tools/gcnllr.py build bios-aurora --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --disc F:/path/to/GZLE01.iso --title windwaker
 
+# Developing integrated native GX service on the same reset/IPL/CPU path
+py -3 tools/gcnllr.py build machine-native --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --disc F:/path/to/GZLE01.iso --title windwaker
+
 # Native Wind Waker, translated locally from your disc
 py -3 tools/gcnllr.py build windwaker-comparison --work-root G:/Temp/Codex/gcnllr --disc F:/path/to/GZLE01.iso
 ```
@@ -48,6 +51,10 @@ disc copy are private local outputs and must not be published.
 `bios-aurora` initially replaces display/input at the real VI field boundary.
 It retains LLE GX rendering and is not a whole-GX HLE or speedup claim. Its
 upstream Aurora library uses an isolated C ABI with the MinGW native CPU build.
+`machine-native` replaces the machine's retail GX FIFO implementation with
+the pinned donor frontend/GXCore and Aurora renderer. It retains machine-owned
+reset, CPU, RAM, interrupts, VI, disc, persistence and DSP/audio. This build is
+under development; integrated boot and gameplay are not yet qualified.
 Normal machine builds stop on missing native CPU code. For development source
 discovery only, `build ... --coverage` enables and explicitly records interpreter
 coverage. It does not qualify static CPU execution. Automated runs capture up

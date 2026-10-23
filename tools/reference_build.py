@@ -23,7 +23,7 @@ def validate_handoff(data: bytes, descrambled: bytes) -> None:
 
 class ReferenceBuild:
     def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
-                 coverage: bool = False):
+                 coverage: bool = False, native_gx: Path | None = None):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -33,6 +33,7 @@ class ReferenceBuild:
         self.vulkan = vulkan
         self.aurora = aurora
         self.coverage = coverage
+        self.native_gx = native_gx
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
         if not self.cmake:
@@ -46,12 +47,15 @@ class ReferenceBuild:
                   dol: Path | None = None, *, bootstrap=False):
         args = [self.cmake, "-S", ROOT, "-B", self.build, "-G", "Ninja",
                 "-DGCNLLR_PROFILE=reference", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
-                "-DGCN_DSP_LTO=OFF", f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
+                "-DGCN_DSP_LTO=ON", "-DGCN_GENERATED_BUILD_PROFILE=RELEASE",
+                f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
                 f"-DPython3_EXECUTABLE={sys.executable}",
                 f"-DGCN_WITH_GENERATED={'ON' if generated else 'OFF'}"]
         args += [f"-DGCNLLR_STATIC_CPU={'OFF' if bootstrap or self.coverage else 'ON'}"]
         self.native_required = not (bootstrap or self.coverage)
-        args += [f"-DGCNLLR_HOST={'AURORA' if self.aurora else 'REFERENCE'}"]
+        args += [f"-DGCNLLR_HOST={'NATIVE' if self.native_gx else 'AURORA' if self.aurora else 'REFERENCE'}"]
+        if self.native_gx:
+            args += [f"-DGCNLLR_NATIVE_GX_LIBRARY={self.native_gx}"]
         if self.aurora:
             args += [f"-DGCNLLR_DISPLAY_LIBRARY={self.aurora}"]
         if os.name == "nt":
@@ -67,6 +71,8 @@ class ReferenceBuild:
         args += [f"-DGCN_TITLE_GENERATED_DIR={title or ''}", f"-DGCN_TITLE_DOL={dol or ''}"]
         boot_module = self.base / "bootmodules/module"
         args += [f"-DGCN_OVERLAY_GENERATED_DIR={boot_module if generated and title and (boot_module / 'overlay_module_tables.inc').is_file() else ''}"]
+        rel_module = self.base / "rels"
+        args += [f"-DGCNLLR_REL_DIR={rel_module if generated and title and (rel_module / 'sources.cmake').is_file() else ''}"]
         self.command("configure", args)
 
     def compile(self, target: str | None = None):
@@ -75,14 +81,16 @@ class ReferenceBuild:
             args += ["--target", target]
         self.command("compile-" + (target or "all"), args)
         if target == "gcn_boot":
-            profile = "bios-aurora" if self.aurora else "reference"
+            profile = "machine-native" if self.native_gx else "bios-aurora" if self.aurora else "reference"
             write_json(self.base / f"machine-{profile}.json", {
                 "profile": profile, "native_required": self.native_required,
-                "executable": str(self.runner), "sha256": digest(self.runner)})
+                "executable": str(self.runner), "sha256": digest(self.runner),
+                "generated_profile": "RELEASE", "dsp_lto": True,
+                "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None})
 
     @property
     def runner(self) -> Path:
-        name = "gcnllr-bios-aurora" if self.aurora else "gcnllr-reference"
+        name = "gcnllr-native" if self.native_gx else "gcnllr-bios-aurora" if self.aurora else "gcnllr-reference"
         return self.build / "reference/runtime" / (name + self.suffix)
 
     def generate(self, image: Path, output: Path, base: str, entry: str,
@@ -171,12 +179,14 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--software", action="store_true")
     parser.add_argument("--aurora-library", type=Path)
+    parser.add_argument("--native-gx-library", type=Path)
     parser.add_argument("--coverage", action="store_true", help="Explicit development interpreter coverage build")
     parser.add_argument("--defer-runner", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software, args.aurora_library, args.coverage)
+    build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software,
+                           args.aurora_library, args.coverage, args.native_gx_library)
     build.configure()
     build.compile()
     if args.bios:

@@ -469,6 +469,10 @@ int main(int argc, char** argv) {
 
     CPUState cpu;
     if (!cpu_init(&cpu)) { free(payload); return 1; }
+#ifdef GCNLLR_RELS
+    extern void gcn_rel_catalog_install(void);
+    gcn_rel_catalog_install();
+#endif
 
     /* GcnSeedConfig still supplies the device-fixture (SRAM/RTC) defaults in
      * BOTH modes — those are independent EXI peripherals, not part of the CPU
