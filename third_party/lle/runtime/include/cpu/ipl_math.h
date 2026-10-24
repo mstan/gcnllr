@@ -9,4 +9,7 @@
 int gcn_ipl_math(CPUState*);
 /* Operation body shared with the ROM-free caller-contract check. */
 int gcn_ipl_matrix_service(CPUState*,int concatenate);
+/* IPL Euler rotation/translation: angles r3/r4/r5, translation f1/f2/f3,
+ * output matrix r6. Reads the actual guest sine/cosine tables. */
+int gcn_ipl_transform_service(CPUState*);
 #endif

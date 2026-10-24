@@ -72,11 +72,22 @@ code. The combined library includes GPL components; its fixed donor pin and
 binary hash are recorded under the private work root. Nothing here changes
 the redistribution terms of the donor or its dependencies.
 
+The GXCore adaptation now permits its existing topology-preserving batching
+for direct vertices with unchanged state/XF identity. Its GPL source/license
+remains intact. Guest-visible memory/copy ordering is unchanged.
+
 `src/cpu/ipl_math.c` adapts the portable 3x4 matrix operations in
 `GXRuntime/graphics/aurora/lib/dolphin/mtx/mtx.c` at the same pinned RecompCore
 revision. Aurora is MIT, Copyright (c) 2022 Luke Street; its retained LICENSE
 applies to this arithmetic adaptation. Firmware binding hashes, guest ABI
 guards and service integration are new code. No firmware body is embedded.
+
+`src/cpu/ipl_gx.c` adapts the TEV order field packing in the same Aurora
+revision's `lib/dolphin/gx/GXTev.cpp` (`GXSetTevOrder`), under the same MIT
+license and Luke Street copyright. It adds original guest ABI validation,
+live firmware binding and actual memory/gather-pipe effects. The GPU YUY2
+encode/decode shaders in `src/native_services/gpu_bridge.cpp` are original
+MIT code, using the existing integer conversion contract.
 
 ## Research-only sources
 

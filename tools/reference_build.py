@@ -107,6 +107,7 @@ class ReferenceBuild:
                 "profile": profile, "native_required": self.native_required,
                 "executable": str(self.runner), "sha256": digest(self.runner),
                 "generated_profile": "RELEASE", "dsp_lto": True,
+                "runtime_lto": "GCNLLR_RUNTIME_LTO_ACTIVE:INTERNAL=ON" in cache.splitlines(),
                 "services": self.services,
                 "dsp_execution": self.dsp,
                 "dsp_catalog": json.loads((self.dsp_aot_dir/"identity.json").read_text()) if self.dsp=="aot" else None,

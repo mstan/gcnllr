@@ -1,10 +1,21 @@
 /* SPDX-License-Identifier: MIT */
 #include "gp/gp.h"
+#include "cpu/fifo_submit.h"
+#include "debug/rings.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}} while(0)
 /* This test uses the real gather/CP devices without a GPU consumer. */
 void gcn_gx_pipeline_drain(void) {}
+static void history(int enabled) {
+#ifdef _WIN32
+    _putenv_s("GCN_DEBUG_HISTORY",enabled ? "1":"0");
+#else
+    setenv("GCN_DEBUG_HISTORY",enabled ? "1":"0",1);
+#endif
+    gcn_rings_init();
+}
 int main(void) {
     CPUState cpu;CHECK(cpu_init(&cpu));
     for(unsigned start=0;start<32;start++) {
@@ -31,6 +42,18 @@ int main(void) {
             CHECK(pi.reg[GCN_PI_FIFO_WPTR>>2]==0x1000+pointer);
             CHECK(gcn_cp_fifo_rw_distance(&cp)==flushed);
         }
+        gcn_cp_init(&cp);gcn_gp_init(&gp,&pi,&cp);cp.gp_link_enable=1;
+        pi.reg[GCN_PI_FIFO_WPTR>>2]=0x1000;memset(cpu.ram+0x1000,0xA5,128);
+        gp.count=start;memcpy(gp.stage,stream,start);
+        history(0);gcn_fifo_set_writer(&cpu,gcn_gp_write_stream,&gp);
+        CHECK(gcn_fifo_try_submit(&cpu,stream+start,length-start));
+        CHECK(gp.count==length-flushed && !memcmp(gp.stage,stream+flushed,gp.count));
+        CHECK(!memcmp(cpu.ram+0x1000,expected,128));
+        CHECK(pi.reg[GCN_PI_FIFO_WPTR>>2]==0x1000+pointer && gcn_cp_fifo_rw_distance(&cp)==flushed);
+        CPUState other=cpu;CHECK(!gcn_fifo_try_submit(&other,stream,1));
+        cpu.external_user_data=&gp;CHECK(!gcn_fifo_try_submit(&cpu,stream,1));cpu.external_user_data=NULL;
+        history(1);CHECK(!gcn_fifo_try_submit(&cpu,stream,1));
+        history(0);gcn_fifo_set_writer(NULL,NULL,NULL);CHECK(!gcn_fifo_try_submit(&cpu,stream,1));
     }
     cpu_free(&cpu);return 0;
 }

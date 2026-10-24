@@ -9,7 +9,7 @@ state conversion or backward compatibility is required.
 | Group | Optimized HLE implementation | Cooperating LLE implementation |
 |---|---|---|
 | `graphics` | Retail FIFO frontend, GXCore and Aurora GPU service | Machine CP/XF/BP/TEV/raster/EFB-copy/PE path |
-| `firmware` | Verified native IPL event wait and SDK matrix operations | Original statically compiled firmware routines |
+| `firmware` | Verified native IPL wait, matrix operations, text/glyph submission and GX setup batches | Original statically compiled firmware routines |
 | `clock` | Bounded device clock batching and MMIO observation barriers | Device progression after individual CPU blocks |
 
 Reset, IPL loading, CPU state, MEM1, PI/interrupts, VI, EXI/SRAM/cards, SI and
@@ -62,7 +62,22 @@ linkage in the BIOS build. The separate title cache remains parked.
 guest inputs/fields, reports actual frame differences and compares captured
 PCM. A difference is retained for investigation, not silently passed by a broad
 tolerance. `check_bios_delivery.py` separately measures paced VI/XFB cadence,
-frame intervals and real WASAPI delivery, with speaker output muted.
+frame intervals and real WASAPI delivery, with speaker output muted by default.
+`--playtest` uses a normal window with normal audio. `--card-fixture PATH` copies
+a native raw card into the fresh session without writing its source. A formatted
+card reaches the full card manager; the fresh blank card reaches its format
+prompt. These are different workloads and must be identified separately.
+`--all-screens` measures Options, Sound and Calendar as well, shifting the
+same real-input route between live intervals. `--root-seconds` sets the length
+of each non-card interval; `--seconds` sets the card interval. Checkpoints are
+not used in these delivery measurements.
+
+`--defer-captures` keeps screenshot I/O outside the measured route. The final
+CSV is buffered during execution and records actual presentation timestamps,
+copy-readback time and main-thread CPU cycles; it flushes at shutdown.
+`delivery-run.json` covers cold boot and navigation as well as measured screen
+intervals. Cumulative underruns and drops must remain zero. `--fail-fast`
+ends a run cleanly after a detected audio failure, retaining complete journals.
 
 ## Checked scope, 2026-10-23
 

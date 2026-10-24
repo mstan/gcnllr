@@ -3,9 +3,10 @@
 GameCube low-level recompiler: a maintained real-IPL machine reference and
 build-selected native/HLE implementations for practical play.
 
-The first acceptance gate is a pristine BIOS implementation: real reset/IPL
-boot, native static execution, clean full-speed animation and menus, responsive
-input and sustained audio. Wind Waker work is deferred until this gate passes.
+The BIOS executes real reset/IPL with static native code and responsive menus.
+Pristine sustained delivery remains an open gate. On 2026-10-24 the owner
+deferred the remaining timing/audio issue and moved Wind Waker integration
+to a fresh `windwakerrecomp` title repository on this infrastructure.
 
 The architecture is a fresh LLE/HLE bridge. Both implementations must function
 behind interchangeable caller contracts; LLE may be slow and HLE may own
@@ -16,13 +17,15 @@ The current products and experiments are described in STATUS.md; their present
 shape does not constrain the final architecture.
 
 The normal Windows CLI now defaults to the optimized BIOS infrastructure.
+Machine-native builds also default to static DSP AOT; `--dsp lle` selects the
+functioning DSP interpreter floor.
 Independent `--lle graphics`, `--lle firmware` and `--lle clock` build choices
 replace whole service groups while preserving the optimized implementations.
 All eight compositions boot the checked BIOS route. See
 [BIOS service composition](docs/BIOS-SERVICES.md) for evidence and open visual
 differences, and [DSP AOT](docs/DSP-AOT.md) for static native audio execution.
-BIOS speed qualification remains incomplete; Wind Waker and other games are
-parked.
+BIOS speed qualification remains incomplete. See the deferred
+[timing/audio follow-up](docs/BIOS-TIMING-FOLLOWUP.md).
 
 This is an engineering project. Build success, firmware boot, a game scene and
 full-game compatibility are separate claims. Read [STATUS.md](STATUS.md) for

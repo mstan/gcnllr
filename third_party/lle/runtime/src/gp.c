@@ -8,6 +8,7 @@
 #include "gp/gp.h"
 #include "gx/gx.h"         /* gcn_gx_pipeline_drain — fifo-reset join (G3) */
 #include "cpu/native_code.h"
+#include "cpu/fifo_submit.h"
 #include "debug/rings.h"
 
 #include <stdio.h>
@@ -116,4 +117,15 @@ void gcn_gp_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
             gp->count = 0;
         }
     }
+}
+
+int gcn_gp_write_stream(void* user,CPUState* cpu,const u8* bytes,u32 size) {
+    GcnGp* gp=user;
+    if(!gp || !cpu || (!bytes && size) || gp->count>=GCN_GP_GATHER_SIZE) return 0;
+    while(size) {
+        const u32 room=GCN_GP_GATHER_SIZE-gp->count,n=size<room ? size:room;
+        memcpy(gp->stage+gp->count,bytes,n);gp->count+=n;bytes+=n;size-=n;
+        if(gp->count==GCN_GP_GATHER_SIZE) {gp_flush_burst(gp,cpu);gp->count=0;}
+    }
+    return 1;
 }

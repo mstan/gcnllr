@@ -6,11 +6,15 @@ from pathlib import Path
 GROUPS = ("graphics", "firmware", "clock")
 
 
-def add_service_options(parser):
+def add_service_options(parser, default_dsp="lle"):
     parser.add_argument("--lle", action="append", choices=GROUPS, default=[], metavar="GROUP",
                         help="Replace an optimized service group with its LLE providers (repeatable)")
-    parser.add_argument("--dsp",choices=("lle","aot"),default="lle",help="DSP execution provider (AOT generates host code at build time)")
+    parser.add_argument("--dsp",choices=("lle","aot"),default=default_dsp,help="DSP execution provider (native CLI defaults to AOT; reference defaults to LLE)")
     parser.add_argument("--dsp-aot-dir",type=Path,help="Private generated DSP AOT catalog")
+
+
+def resolve_dsp(profile, requested):
+    return requested if requested is not None else "aot" if profile=="machine-native" else "lle"
 
 
 def selection(native: bool, lle=()) -> dict[str, str]:

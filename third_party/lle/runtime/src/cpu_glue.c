@@ -980,7 +980,16 @@ static void set_fi_fr(CPUState* cpu, f64 exact, f64 rounded) {
         cpu->fpscr |= FPSCR_FR;
 }
 
-static FPBinaryResult binary_fp(CPUState* cpu, FPBinaryOp op, f64 a, f64 b) {
+/* Keep the operation constant at each public instruction entry. Inlining the
+ * two small dispatch layers removes a runtime opcode switch and a call for
+ * every scalar FP instruction without changing rounding or FPSCR handling.
+ * Other compilers retain the ordinary portable inline implementation. */
+#if defined(__GNUC__) || defined(__clang__)
+#define GCN_FP_INLINE static inline __attribute__((always_inline))
+#else
+#define GCN_FP_INLINE static inline
+#endif
+GCN_FP_INLINE FPBinaryResult binary_fp(CPUState* cpu, FPBinaryOp op, f64 a, f64 b) {
     FPBinaryResult result = {0};
     switch (op) {
     case FP_ADD: result.value = a + b; break;
@@ -1035,7 +1044,7 @@ static void write_single_result(CPUState* cpu, u8 d, f32 value) {
     set_fprf(cpu, classify_f32(value));
 }
 
-static void binary_single(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
+GCN_FP_INLINE void binary_single(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
     FPBinaryResult result = binary_fp(cpu, op, a, b);
     if (!binary_result_enabled(cpu, result))
         return;
@@ -1045,7 +1054,7 @@ static void binary_single(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
     write_single_result(cpu, d, rounded);
 }
 
-static void binary_double(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
+GCN_FP_INLINE void binary_double(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
     FPBinaryResult result = binary_fp(cpu, op, a, b);
     if (!binary_result_enabled(cpu, result))
         return;
@@ -1054,6 +1063,7 @@ static void binary_double(CPUState* cpu, u8 d, f64 a, f64 b, FPBinaryOp op) {
         clear_fi_fr(cpu);
     set_fprf(cpu, classify_f64(cpu->fpr[d]));
 }
+#undef GCN_FP_INLINE
 
 void ppc_fadds(CPUState* cpu, u8 d, u8 a, u8 b) {
     binary_single(cpu, d, cpu->fpr[a], cpu->fpr[b], FP_ADD);

@@ -658,6 +658,10 @@ static void handle_line(Client* c, const char* line) {
             n = snprintf(s_resp, GCN_DBG_RESP_CAP, "{\"ok\":true,\"wrote\":%d}\n", wrote);
         }
     }
+    else if ((!strcmp(cmd,"mmio_dump") || !strcmp(cmd,"block_dump") ||
+              !strcmp(cmd,"gpr_probe_dump") || !strcmp(cmd,"pc_seen")) && !gcn_ring_history_enabled()) {
+        n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"Detailed history disabled; launch with GCN_DEBUG_HISTORY=1\"}\n");
+    }
     else if (!strcmp(cmd, "mmio_dump")) {
         u32 count = 256, addr = 0, rw = 0;
         int have_addr = json_uint(line, "addr", &addr);

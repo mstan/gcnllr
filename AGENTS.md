@@ -24,9 +24,11 @@ for cleanup. C: is allowed for bounded temporary work, tools and fixtures.
 Preserve saves and ongoing evidence. Do not crawl project roots or drives.
 Scope searches to this repository and narrow donor paths.
 
-Current milestone: pristine real-reset/IPL/BIOS boot, full-speed animation and
-menus, responsive controls, clean rendering and audio with measured cadence.
-Wind Waker work is deferred until that BIOS gate passes. Both LLE correctness
+Owner checkpoint, 2026-10-24: commit/publish this framework privately and defer
+the remaining BIOS timing/audio issue to a GitHub issue. Continue Wind Waker
+in a fresh private windwakerrecomp title repository using this infrastructure
+and the matching decompilation as annotations. Pristine BIOS endurance remains
+an open gate; it no longer blocks title integration. Both LLE correctness
 and HLE performance implementations must function behind interchangeable caller
 contracts. Neither the prototype nor donor APIs impose preservation or backward
 compatibility requirements. ModernGekko is replaceable and not prescribed.

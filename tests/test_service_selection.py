@@ -6,10 +6,19 @@ import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from cpu_coverage import receipt_path
-from service_selection import GROUPS, add_service_options, selection, variant_suffix
+from service_selection import GROUPS, add_service_options, resolve_dsp, selection, variant_suffix
 
 
 class ServiceComposition(unittest.TestCase):
+    def test_profile_dsp_defaults_and_explicit_floor(self):
+        parser=argparse.ArgumentParser();add_service_options(parser,default_dsp=None)
+        self.assertEqual(resolve_dsp("machine-native",parser.parse_args([]).dsp),"aot")
+        for profile in ("reference","bios-aurora","windwaker-comparison"):
+            self.assertEqual(resolve_dsp(profile,parser.parse_args([]).dsp),"lle")
+        for profile in ("reference","machine-native"):
+            for provider in ("lle","aot"):
+                self.assertEqual(resolve_dsp(profile,parser.parse_args(["--dsp",provider]).dsp),provider)
+
     def test_default_and_mixed_groups(self):
         parser = argparse.ArgumentParser()
         add_service_options(parser)

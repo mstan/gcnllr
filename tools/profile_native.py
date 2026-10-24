@@ -20,7 +20,7 @@ import struct
 import time
 
 
-def symbols(path):
+def symbols(path, functions_only=True):
     with path.open('rb') as stream, mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as data:
         pe=struct.unpack_from('<I',data,0x3c)[0]
         machine,sections,stamp,table,count,opt_size,flags=struct.unpack_from('<HHIIIHH',data,pe+4)
@@ -32,7 +32,7 @@ def symbols(path):
         result=[];i=0
         while i<count:
             name,value,section,kind,storage,aux=struct.unpack_from('<8sIhHBB',data,table+i*18)
-            if section>0 and kind&0x20 and storage in (2,3):
+            if section>0 and (not functions_only or kind&0x20) and storage in (2,3):
                 if name[:4]==bytes(4):
                     start=strings+struct.unpack_from('<I',name,4)[0]
                     name=data[start:data.find(b'\0',start)]
@@ -87,6 +87,8 @@ def main():
     kernel.ResumeThread.argtypes=[w.HANDLE];kernel.ResumeThread.restype=w.DWORD
     kernel.GetThreadContext.argtypes=[w.HANDLE,c.c_void_p];kernel.GetThreadContext.restype=w.BOOL
     kernel.GetThreadTimes.argtypes=[w.HANDLE,*([c.POINTER(w.FILETIME)]*4)];kernel.GetThreadTimes.restype=w.BOOL
+    kernel.ReadProcessMemory.argtypes=[w.HANDLE,c.c_void_p,c.c_void_p,c.c_size_t,c.POINTER(c.c_size_t)]
+    kernel.ReadProcessMemory.restype=w.BOOL
     psapi.EnumProcessModules.argtypes=[w.HANDLE,c.POINTER(w.HMODULE),w.DWORD,c.POINTER(w.DWORD)]
     psapi.GetModuleFileNameExW.argtypes=[w.HANDLE,w.HMODULE,w.LPWSTR,w.DWORD]
     class ModuleInfo(c.Structure):_fields_=[('base',c.c_void_p),('size',w.DWORD),('entry',c.c_void_p)]
@@ -109,6 +111,18 @@ def main():
         executable=Path(modules[0]['path'])
         if not re.fullmatch(r'gcnllr-(?:native(?:-optimized(?:-lle-graphics)?(?:-lle-firmware)?(?:-lle-clock)?)?|bios-aurora|reference)(?:-dsp-aot)?(?:-strict)?',executable.stem) or executable.suffix!='.exe':
             raise ValueError('Refusing to suspend a process outside our BIOS products')
+        # The registered diagnostic context points at this build's real CPU.
+        # Resolve its local COFF data symbol; never guess another process's
+        # address or call code in the sampled process. CPUState's checked
+        # DolRecomp prefix puts PC/LR at byte640/644 on this supported ABI.
+        with executable.open('rb') as stream:
+            stream.seek(0x3c);pe=struct.unpack('<I',stream.read(4))[0]
+            stream.seek(pe+48);preferred=struct.unpack('<Q',stream.read(8))[0]
+        contexts=[a for a,n in symbols(executable,False) if n=='s_ctx' or n.startswith('s_ctx.lto_priv.')]
+        cpu_pointer=c.c_uint64();copied=c.c_size_t();cpu_address=0
+        if len(contexts)==1 and kernel.ReadProcessMemory(process,modules[0]['base']+contexts[0]-preferred,
+                c.byref(cpu_pointer),8,c.byref(copied)) and copied.value==8:
+            cpu_address=cpu_pointer.value
         snap=kernel.CreateToolhelp32Snapshot(4,0);candidates=[]
         if snap==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
         try:
@@ -124,16 +138,23 @@ def main():
                 valid=kernel.Thread32Next(snap,c.byref(entry))
         finally:kernel.CloseHandle(snap)
         if not candidates:raise RuntimeError('No owned thread found')
-        tid=min(candidates)[1];thread=kernel.OpenThread(0xA,False,tid)
+        tid=min(candidates)[1];thread=kernel.OpenThread(0x4A,False,tid)
         if not thread:raise c.WinError(c.get_last_error())
         storage=c.create_string_buffer(1248);context=(c.addressof(storage)+15)&~15
         c.c_uint32.from_address(context+48).value=0x100001
-        samples=[];start=time.perf_counter()
+        samples=[];trace=[];guest=(c.c_uint32*6)();start=time.perf_counter()
         while time.perf_counter()-start<args.seconds:
             if kernel.SuspendThread(thread)==0xFFFFFFFF:break
             try:
                 if not kernel.GetThreadContext(thread,context):raise c.WinError(c.get_last_error())
-                samples.append(c.c_uint64.from_address(context+248).value)
+                ip=c.c_uint64.from_address(context+248).value;samples.append(ip)
+                item={'time_ns':time.perf_counter_ns(),'rip':ip}
+                if cpu_address and kernel.ReadProcessMemory(process,cpu_address+640,guest,c.sizeof(guest),c.byref(copied)) and copied.value==c.sizeof(guest):
+                    item.update(guest_pc=guest[0],guest_lr=guest[1],fpscr=guest[5])
+                if kernel.GetThreadTimes(thread,c.byref(created),c.byref(exited),c.byref(kt),c.byref(ut)):
+                    item.update(kernel_ns=100*((kt.dwHighDateTime<<32)|kt.dwLowDateTime),
+                                user_ns=100*((ut.dwHighDateTime<<32)|ut.dwLowDateTime))
+                trace.append(item)
             finally:
                 if kernel.ResumeThread(thread)==0xFFFFFFFF:raise c.WinError(c.get_last_error())
             time.sleep(.0047)
@@ -159,6 +180,7 @@ def main():
             'qualification':'diagnostic suspension sampling; not pacing acceptance',
             'modules':modules,'module_counts':dict(by_module),
             'rip_counts':[[ip,count] for ip,count in Counter(samples).items()],
+            'trace':trace,'guest_pc_available':bool(cpu_address),
             'functions':[{'name':n,'samples':v,'percent':100*v/len(samples)} for n,v in counts.most_common(40)]}
     args.out.parent.mkdir(parents=True,exist_ok=True)
     with args.out.open('x') as output:output.write(json.dumps(result,indent=2)+'\n')

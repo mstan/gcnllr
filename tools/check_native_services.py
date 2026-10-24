@@ -5,12 +5,13 @@ import ctypes as c
 import _ctypes
 import json
 import os
+import random
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
-from common import environment, work_root, write_json
+from common import digest, environment, work_root, write_json
 from check_aurora import Pad
 
 BP=c.CFUNCTYPE(None,c.c_void_p,c.c_uint32,c.c_uint32)
@@ -91,13 +92,14 @@ def main():
         print("Native GX: starting real GPU",flush=True)
         if not api.start(c.byref(config)):raise RuntimeError("Native GX initialization failed")
         print("Native GX: GPU started; sending retail BP commands",flush=True)
-        def send_raw(raw):
+        def send_raw(raw,chunk_size=32):
             raw+=b"\0"*((-len(raw))%32)
-            for offset in range(0,len(raw),32):
-                source=(c.c_uint8*32).from_buffer_copy(raw[offset:offset+32])
-                if not api.fifo(source,32):raise RuntimeError("Native retail FIFO rejected")
-        def send(registers):
-            send_raw(b"".join(b"\x61"+struct.pack(">I",reg<<24|value) for reg,value in registers))
+            for offset in range(0,len(raw),chunk_size):
+                part=raw[offset:offset+chunk_size]
+                source=(c.c_uint8*len(part)).from_buffer_copy(part)
+                if not api.fifo(source,len(part)):raise RuntimeError("Native retail FIFO rejected")
+        def send(registers,chunk_size=32):
+            send_raw(b"".join(b"\x61"+struct.pack(">I",reg<<24|value) for reg,value in registers),chunk_size)
         send([(0x49,0),(0x4A,((480-1)<<10)|(640-1)),(0x4B,0x100000>>5),
               (0x4D,1280>>5),(0x4E,256),(0x4F,0xFFFF),(0x50,0),(0x51,0xFFFFFF)])
         send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
@@ -136,7 +138,8 @@ def main():
         api.status(c.byref(status))
         if not status.draws or status.failed or any(abs(a-b)>4 for a,b in zip(copies[-1]["sample"],[41,240,41,110])):
             raise RuntimeError(f"Retail native blue-quad draw failed: draws={status.draws}, copy={copies[-1]}")
-        result={"result":"passed","copies":copies,"fifo_bytes":status.bytes,"readback_ns":status.readback_ns}
+        result={"result":"passed","library":str(library),"sha256":digest(library),
+                "copies":copies,"fifo_bytes":status.bytes,"readback_ns":status.readback_ns}
         result["draws"]=status.draws
         result["cache"]=str(cache)
         # All five BP commands fit in one FIFO packet. Copy destinations must
@@ -228,6 +231,7 @@ def main():
         # Reusing an unchanged texture must take the generation cache. A raw
         # CPU rewrite under the same address must affect the very next draw.
         api.status(c.byref(status));prior_hits=status.generation_hits
+        send([(0x80,0),(0x84,0),(0x88,(1<<20)|(3<<10)|7),(0x94,tile_address>>5)])
         send_raw(raw);send([(0x52,1<<14),(0x45,2)])
         api.status(c.byref(status))
         if status.generation_hits<=prior_hits:raise RuntimeError('Texture generation cache was not used')
@@ -282,6 +286,76 @@ def main():
                       texture_copies=status.textures,generation_hits=status.generation_hits,
                       texture_hashes=status.hashes,epoch_queries=status.epoch_queries,
                       epoch_cached=status.epoch_cached)
+        # Rebinding an identical texture within one service entry must not
+        # split otherwise compatible quads. All actual vertices still draw.
+        # A CPU write between entries must end that reuse immediately.
+        epoch_state['available']=True
+        c.memmove(c.addressof(mem)+tile_address,bytes([255]*32),32);epoch_state['value']+=1
+        send([(0x80,0),(0x84,0),(0x88,(1<<20)|(3<<10)|7),(0x94,tile_address>>5),
+              (0x49,0),(0x4A,(479<<10)|639),(0x4B,0x400000>>5),(0x4D,40)])
+        api.status(c.byref(status));draws_before=status.draws
+        repeated=b'\x61'+struct.pack('>I',0x94<<24|(tile_address>>5))
+        pair=repeated+raw+repeated+raw
+        send_raw(pair,chunk_size=(len(pair)+31)//32*32)
+        send([(0x52,1<<14),(0x45,2)])
+        api.status(c.byref(status))
+        if status.draws-draws_before!=1 or any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
+            raise RuntimeError(f'Identical texture rebind split/lost quads: {status.draws-draws_before}, {copies[-1]}')
+        c.memmove(c.addressof(mem)+tile_address,bytes(32),32);epoch_state['value']+=1
+        send_raw(repeated+raw,chunk_size=(len(repeated+raw)+31)//32*32)
+        send([(0x52,1<<14),(0x45,2)])
+        if any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[16,128,16,128])):
+            raise RuntimeError('Entry-local texture reuse crossed a CPU write')
+        result['entry_local_texture_rebind_fusion']=True
+        c.memmove(c.addressof(mem)+tile_address,bytes([255]*32),32);epoch_state['value']+=1
+        placement=b''.join(b'\x61'+struct.pack('>I',reg<<24|value) for reg,value in
+                          ((reg,0x9000+reg*32) for reg in (*range(0x8C,0x94),*range(0xAC,0xB4))))
+        api.status(c.byref(status));draws_before=status.draws
+        pair=repeated+raw+placement+repeated+raw
+        send_raw(pair,chunk_size=(len(pair)+31)//32*32)
+        send([(0x52,1<<14),(0x45,2)])
+        api.status(c.byref(status))
+        if status.draws-draws_before!=1 or any(abs(a-b)>4 for a,b in zip(copies[-1]['sample'],[235,128,235,128])):
+            raise RuntimeError('Hardware texture-cache placement split/lost native quads')
+        if any((reg,0x9000+reg*32) not in events for reg in (*range(0x8C,0x94),*range(0xAC,0xB4))):
+            raise RuntimeError('Hardware texture-cache placement lost machine BP notifications')
+        result['cache_placement_preserves_draws_and_bp']=True
+        # Exercise integer GPU XFB encoding away from primary colors. Odd
+        # heights and widths not divisible by the compute workgroup cover its
+        # bounds; compare every useful byte to the portable conversion.
+        rng=random.Random(0x584642)
+        send([(0x49,0),(0x4A,(4<<10)|5),(0x4B,0x420000>>5),(0x4D,2),(0x4E,256),
+              (0x41,0x18)])
+        for _ in range(48):
+            r,g,b=(rng.randrange(256) for _ in range(3))
+            send([(0x4F,r|(255<<8)),(0x50,b|(g<<8)),
+                  (0x52,(1<<14)|(1<<11)),(0x52,1<<14),(0x45,2)])
+            yy=((66*r+129*g+25*b+128)>>8)+16
+            uu=((-38*r-74*g+112*b+128)>>8)+128
+            vv=((112*r-94*g-18*b+128)>>8)+128
+            expected=bytes([yy,uu,yy,vv])*3
+            for y in range(5):
+                if bytes(mem[0x420000+y*64:0x420000+y*64+12])!=expected:
+                    raise RuntimeError(f'GPU XFB integer encoding differs for RGB {(r,g,b)} row {y}')
+        result['exact_xfb_color_cases']=48
+        # Actual GPU VI decode must also match the old integer CPU decode,
+        # including non-video-range values, clipping and odd byte strides.
+        decoded=0
+        for width,height,stride in ((2,1,5),(10,3,23)):
+            source=bytes(rng.randrange(256) for _ in range(stride*height))
+            storage=(c.c_uint8*len(source)).from_buffer_copy(source)
+            if not api.present(storage,width,height,stride):raise RuntimeError('VI decode presentation failed')
+            for y in range(height):
+                for x in range(width):
+                    offset=y*stride+(x//2)*4
+                    yy=source[offset+(x%2)*2];d=source[offset+1]-128;e=source[offset+3]-128
+                    expected=[max(0,min(255,value>>8)) for value in
+                        (298*(yy-16)+409*e+128,298*(yy-16)-100*d-208*e+128,298*(yy-16)+516*d+128)]
+                    value=c.c_uint32()
+                    if not api.peek(2,x,y,c.byref(value)) or value.value!=(0xFF000000|expected[0]<<16|expected[1]<<8|expected[2]):
+                        raise RuntimeError(f'GPU VI decode differs at {(width,height,x,y)}: {value.value:08x} {expected}')
+                    decoded+=1
+        result['exact_vi_decode_pixels']=decoded
         # A valid aligned list whose last command is truncated must fail parsing,
         # rather than merely exercising the resource alignment guard.
         c.memmove(c.addressof(mem)+0x200000,b"\0"*31+b"\x08",32)
@@ -300,6 +374,6 @@ def main():
         _ctypes.FreeLibrary(dll._handle)
         directory.close()
     write_json(data/"result.json",result)
-    print(json.dumps(result),flush=True)
+    print(json.dumps({k:v for k,v in result.items() if k!="copies"}),flush=True)
 
 if __name__=="__main__":main()

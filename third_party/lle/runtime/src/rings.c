@@ -254,8 +254,12 @@ static void gpr_probe_init_once(void) {
 #define GCN_IPL_EXEC_COV_BYTES  (GCN_IPL_EXEC_WORDS / 8u)
 static u8 s_ram_pc_coverage[GCN_RAM_EXEC_COV_BYTES];
 static u8 s_ipl_pc_coverage[GCN_IPL_EXEC_COV_BYTES];
+static int s_history=1;
+int gcn_ring_history_enabled(void) {return s_history;}
 
 void gcn_rings_init(void) {
+    const char* history=getenv("GCN_DEBUG_HISTORY");
+    s_history=!history || !*history || *history!='0';
     memset(s_mmio, 0, sizeof s_mmio);
     memset(s_block, 0, sizeof s_block);
     memset(s_event, 0, sizeof s_event);
@@ -274,6 +278,7 @@ void gcn_rings_init(void) {
 }
 
 void gcn_ring_mmio(u32 pc, u32 addr, u32 value, u8 size, u8 rw, u8 mapped) {
+    if (!s_history) return;
     MmioEntry* e = &s_mmio[s_mmio_count & (GCN_MMIO_RING_CAP - 1)];
     e->seq = s_mmio_count++;
     e->block = s_block_index;
@@ -283,6 +288,7 @@ void gcn_ring_mmio(u32 pc, u32 addr, u32 value, u8 size, u8 rw, u8 mapped) {
 
 void gcn_ring_block_ex(u32 pc, u32 lr, u32 ctr, u32 srr0, u32 srr1, u32 msr,
                        u32 exception) {
+    if (!s_history) {++s_block_index;return;}
     BlockEntry* e = &s_block[s_block_count & (GCN_BLOCK_RING_CAP - 1)];
     e->seq = s_block_count++;
     e->pc = pc; e->lr = lr; e->ctr = ctr; e->srr0 = srr0; e->srr1 = srr1;
@@ -301,6 +307,7 @@ void gcn_ring_block_ex(u32 pc, u32 lr, u32 ctr, u32 srr0, u32 srr1, u32 msr,
 
 void gcn_ring_gpr_probe(CPUState* cpu, u32 pc, const u32 gpr[32], u32 lr,
                         u32 ctr, u32 cr, u32 xer, u32 fpscr) {
+    if (!s_history) return;
     gpr_probe_init_once();
     if (s_gpr_probe_pc_count == 0)
         return;

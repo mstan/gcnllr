@@ -15,9 +15,9 @@ where practical. A substantial performant-runtime fork with added real firmware
 boot is authorized. Native static execution and actual reset/IPL/BIOS behavior
 remain required; a direct-title launch does not establish those behaviors.
 
-The immediate milestone is pristine BIOS operation: full-speed real boot and
-menus, responsive controls, clean rendering and sustained audio. Wind Waker
-implementation and boot validation are deferred until the BIOS gate passes.
+Pristine BIOS operation remains an open gate. The owner deferred its remaining
+timing/audio issue on 2026-10-24 so Wind Waker can proceed in its own fresh
+title repository, using this framework and decompilation annotations.
 The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.

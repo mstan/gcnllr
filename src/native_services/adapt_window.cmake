@@ -29,6 +29,17 @@ target_include_directories(aurora_core PRIVATE "${GXRUNTIME_DIR}/graphics/aurora
 # service cannot assume that the caller's executable sits beside Dawn/DXC.
 file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/webgpu/gpu.cpp" _gcnllr_gpu)
 string(PREPEND _gcnllr_gpu "#include <SDL3/SDL_hints.h>\n")
+set(_gcnllr_power ".powerPreference = wgpu::PowerPreference::HighPerformance,")
+string(FIND "${_gcnllr_gpu}" "${_gcnllr_power}" _gcnllr_power_offset)
+if(_gcnllr_power_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned native GPU adapter preference differs")
+endif()
+# Host adapter selection is independent of HLE/LLE selection. Keep the normal
+# preference unless an explicit per-process diagnostic asks for a low-power
+# adapter; this never changes another application's GPU configuration.
+string(REPLACE "${_gcnllr_power}"
+  ".powerPreference = SDL_GetHintBoolean(\"GCNLLR_GPU_LOW_POWER\", false) ? wgpu::PowerPreference::LowPower : wgpu::PowerPreference::HighPerformance,"
+  _gcnllr_gpu "${_gcnllr_gpu}")
 set(_gcnllr_instance "dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;")
 string(REPLACE "${_gcnllr_instance}"
   "${_gcnllr_instance}\n    const char* nativeRuntimePaths[] = {SDL_GetHint(\"GCNLLR_NATIVE_RUNTIME_DIR\"), SDL_GetHint(\"GCNLLR_SYSTEM_RUNTIME_DIR\")};\n    Log.info(\"Native GPU runtime paths: {} | {}\", nativeRuntimePaths[0] ? nativeRuntimePaths[0] : \"unset\", nativeRuntimePaths[1] ? nativeRuntimePaths[1] : \"unset\");\n    if (nativeRuntimePaths[0] && nativeRuntimePaths[1]) {\n      dawnInstanceDescriptor.additionalRuntimeSearchPathsCount = 2;\n      dawnInstanceDescriptor.additionalRuntimeSearchPaths = nativeRuntimePaths;\n    }"
@@ -179,6 +190,18 @@ if(_gcnllr_tex_rows_offset EQUAL -1)
 endif()
 string(REPLACE "${_gcnllr_tex_rows}"
   "identity_rows(rows);\n      const std::uint32_t required_rows = key.tex_gens[i].projection != 0u ? 3u : 2u;\n      for (std::uint32_t k = 0; k < required_rows; ++k)\n        resolved = load_matrix_row(draw, row + k, rows[k]) && resolved;"
+  _gcnllr_core "${_gcnllr_core}")
+# Direct-vertex BIOS quads may batch just like indexed triangles. The inner
+# consumer still requires identical vertex layout and XF version, preserves
+# every primitive's topology, and stops at resources, state and copy fences.
+# Donor interpolation identity was the reason for the indexed-only restriction;
+# this service presents actual VI frames with interpolation disabled.
+set(_gcnllr_direct_fusion "!pending_state_.bp_valid(GxCoreState::kDrawTagRegister) && pending_state_.position_indexed())")
+string(FIND "${_gcnllr_core}" "${_gcnllr_direct_fusion}" _gcnllr_direct_fusion_offset)
+if(_gcnllr_direct_fusion_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned GX direct-primitive fusion adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_direct_fusion}" "!pending_state_.bp_valid(GxCoreState::kDrawTagRegister))"
   _gcnllr_core "${_gcnllr_core}")
 set(_gcnllr_core_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gxcore.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_core_path}" CONTENT "${_gcnllr_core}" @ONLY)

@@ -3,16 +3,81 @@
 Tracked centrally as `beads-dvy.1.1`, under `beads-dvy.1` / GameCube `beads-dvy`.
 This file distinguishes actual local evidence from intended capability.
 
-Latest BIOS performance follow-up: shared MMIO last-device caching and fitting
-word-sized gather writes preserve all five captures and 30-second PCM exactly
-(`bios-bus-cache55-h-h-h` vs isolated53), with zero CPU/DSP fallback or misses.
-The current suite passes 53/53 checks (4.76s), including all staging offsets,
-mixed-width writes, burst/wraparound results and both MMIO clock policies.
-Paced `bios-bus-delivery56` improves the measured card interval from 46.82 to
-52.47 VI Hz and main CPU cost from 19.41 to 17.15 ms/field, but still FAILS with
-654 underruns in 20 seconds. The cube interval has zero underruns at 59.92 Hz
-but one 61.55 ms presentation gap; it also fails the no-gap check. Graphics
-differences remain open. Neither the BIOS gate nor the broader goal is complete.
+Owner checkpoint, 2026-10-24: defer the remaining BIOS audio/frame-time problem,
+file it on GitHub, and proceed with a fresh private `windwakerrecomp` title
+repository. Use the matching Wind Waker decompilation as annotations, following
+the SMW structural-metadata workflow. This does not mark the BIOS gate passed.
+See [the deferred issue record](docs/BIOS-TIMING-FOLLOWUP.md).
+
+The BIOS audio gate still FAILS. Native text/GX submission, matrix operations,
+RGBA blending and the firmware's vector animation curve reduce repeated guest
+instruction work. Fixed-field `bios-curve107-h-h-h` matches all five baseline53
+framebuffer captures and the complete 30-second PCM byte-for-byte, with
+565,804,809 native DSP instructions and zero CPU/DSP fallback or misses.
+This is correctness evidence, not sustained delivery qualification.
+
+Paced `bios-runtime102` reaches 59.916 VI Hz for 30 seconds on the cube with
+zero underruns. Options reaches 60.070 Hz over 10.2 seconds but a temporary
+slowdown still causes eight underruns; the whole route has seven presentation
+gaps over 25 ms. More CPU headroom is needed. Broader generated-shard LTO
+(`bios-ipl-lto104`) regresses to 42.571 Hz / 555 interval underruns on Options
+and is reverted. Ordinary O2 generated objects and small-runtime LTO remain.
+The later `bios-matrix111` run holds all four non-card menus at normal guest
+speed with zero underruns for 30 seconds each. Full card stays clean through
+122 seconds, then reaches 18 underruns by 142.36 seconds, averaging 59.864 VI
+Hz and 13.95 ms CPU/field. The whole route records 27 gaps over 25 ms, maximum
+33.804 ms, so it fails the full delivery gate. No memory leak has been shown.
+Priority diagnostic112 observes main/base priority 17 in all 165 samples;
+the suspected MMCSS quota effect was not established and no policy changed.
+
+Host contention also affects earlier evidence: `bios-menus90` ran while
+another game used 75% of the 3080Ti. Vulkan91 and low-power-adapter92 both
+failed delivery; neither is the default. The other game was absent in two
+post96 observations, and later Options failures remain. No other application's
+process or configuration was changed. The default remains D3D12 with the
+high-performance adapter preference. Explicit low-power selection is only a
+per-process diagnostic.
+
+Earlier measurements:
+`bios-stall82` passes the cube for30s:59.924 VI Hz,8.96ms CPU/field,zero audio
+underruns and no presentation gaps over25ms. Full card90s still fails:
+59.188 VI Hz,13.95ms CPU/field,265 underruns and56 gaps over25ms. The largest
+486.57ms gap includes only0.44ms graphics readback; additional CPU work and
+host scheduling still need attribution. All CPU/DSP native journals are complete
+with zero interpreter execution or misses. No sustained audio fix is claimed.
+
+Visible/audible owner QA reached the full
+formatted card manager, a heavier workload than the automated format prompt.
+`bios-visible77` measured 41.39 VI Hz and 6,542 underruns over 120 seconds there;
+the root cube passed its 30-second interval at 59.95 Hz with zero underruns.
+Native glyph/quad work reduced main-thread card cost from 21.15 to 17.11
+ms/field (`bios-font79`), but 50.07 Hz / 3,284 underruns over 90 seconds still
+fails. Additional native GX setup passed firmware oracles; `bios-gx-sdk80`
+also fails at 47.24 Hz / 1,397 underruns over 30 seconds. Host contention varies;
+these runs do not isolate its contribution. All three have complete journals
+with zero CPU/DSP interpreter execution or native misses. Short hidden prompt
+run71 had zero underruns over90s, but retained75 failed again over300s; no
+sustained fix is claimed. The process-local Windows power-policy A/B76 did not
+improve the failure and no production policy override was adopted.
+
+The current ROM-free suite passes 56/56 checks (8.53s), including optional history
+availability and continuing execution/framebuffer counters with history disabled.
+Current native text/GX firmware tests pass2,240 glyph cases,16 encoding getters,
+1,024 quad submissions,4,096 TEV orders,2,048 texture loads and2,048 SU batches
+against actual supplied firmware, including live-code mutation rejection.
+Another512 single-line layout cases match exact outputs/ABI; its HLE timing
+estimate differs by at most99 guest cycles in that oracle. Another4,100
+multiline/wrapped/line-cap cases match exact outputs/ABI (largest timing estimate
+difference2,640 cycles,about5.4us). Native cached glyph placement and common
+GXBegin each pass2,048 exact geometry/stack/FIFO/flags/cycle cases. Unsupported
+inputs retain original static firmware execution.
+Additional firmware math checks pass 8,000 exact rotation/translation cases
+and 2,000 each rotation-only, scale, inverse-transpose, RGBA and animation-curve
+cases, including caller ABI, cycle cost, supported aliases and changed-code
+rejection. Full route107 passes exact captures/PCM after these changes. Current
+mixed-provider regressions and sustained pacing qualification remain pending.
+Graphics fidelity differences remain open.
+Neither the pristine BIOS gate nor the broader goal is complete.
 
 ## Active integrated-runtime work, 2026-10-23
 
@@ -29,7 +94,9 @@ capture and session summaries. `--strict` selects a separate retained executable
 and build receipt that stops before interpreting a miss. Final acceptance still
 requires zero fallback; development fallback is not a speed or correctness pass.
 Native DSP AOT is now implemented under `beads-dvy.1.2` as current BIOS work.
-It is explicit `--dsp aot`; the functioning DSP interpreter remains selectable.
+The machine-native CLI now selects AOT by default; `--dsp lle` retains the
+functioning interpreter floor. Rebuilding/qualifying the ordinary default
+artifact with the latest audio work is still pending.
 See [DSP-AOT.md](docs/DSP-AOT.md) for reproducible generation and checked scope.
 
 The optimized BIOS is the CLI default. Independent build-time graphics,

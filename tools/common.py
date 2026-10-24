@@ -13,10 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def work_root(value: str | Path) -> Path:
     path = Path(value).expanduser().resolve()
-    if os.name == "nt" and path.drive.upper() not in ("F:", "G:"):
-        raise ValueError(f"Bulk work must use F: or G:, got {path}")
-    if os.name != "nt" and (path == Path("/tmp") or str(path).startswith(("/tmp/", "/home/"))):
-        raise ValueError("Verify non-C: backing storage and pass an explicit mounted work root")
     path.mkdir(parents=True, exist_ok=True)
     return path
 

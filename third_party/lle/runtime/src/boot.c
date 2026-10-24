@@ -103,6 +103,7 @@
 #include "pe/pe.h"
 #include "cp/cp.h"
 #include "gp/gp.h"
+#include "cpu/fifo_submit.h"
 #include "gx/gx.h"
 #include "debug/rings.h"
 #include "debug/debug_server.h"
@@ -771,6 +772,7 @@ int main(int argc, char** argv) {
     gcn_gx_init(&cpu, &cp, &pe);
 
     gcn_mmio_install(&bus, &cpu);
+    gcn_fifo_set_writer(&cpu,gcn_gp_write_stream,&gp);
 
     gcn_trace_init();  /* emits a RUNTIME trace to $GCN_TRACE_OUT if set */
 
@@ -878,6 +880,7 @@ int main(int argc, char** argv) {
 
     const char* reason =
         gcn_host_window_quit_requested() ? "host window closed"
+        : gcn_debug_server_quit_requested() ? "debug client requested shutdown"
         : still_live ? "block budget reached (still live — likely busy-waiting on unmodeled HW)"
         : cpu.exception ? "PPC exception raised"
         : "PC has no recompiled function / host call (fell off the image)";
@@ -1018,6 +1021,7 @@ int main(int argc, char** argv) {
     gcn_dsp_free(&dsp);
     gcn_exi_free(&exi);   /* no-op unless GCN_BOOT_BS1 owned a descrambled buffer */
     gcn_di_free(&di);     /* no-op unless GCN_DISC mounted an image */
+    gcn_fifo_set_writer(NULL,NULL,NULL);
     cpu_free(&cpu);
     free(payload);
     return (gcn_dispatch_static_failure() || gcn_host_window_failed() || integrity_failed) ? 2 : 0;

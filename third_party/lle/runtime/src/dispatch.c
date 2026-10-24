@@ -15,6 +15,8 @@
 #include "cpu/timing.h"
 #include "cpu/ipl_wait.h"
 #include "cpu/ipl_math.h"
+#include "cpu/ipl_gx.h"
+#include "cpu/ipl_font.h"
 #include "cpu/device_batch.h"
 #include "cpu/title_module.h"
 #include "cpu/overlay_module.h"
@@ -522,7 +524,7 @@ static inline void gcn_dispatch_pc_trigger_check(CPUState* ctx) {
  * expected bytes in MEM1 before its dispatcher is allowed to run. */
 static inline int gcn_dispatch_native(CPUState* ctx) {
 #ifdef GCNLLR_HLE_IPL
-    if (gcn_ipl_wait(ctx) || gcn_ipl_math(ctx)) return 1;
+    if (gcn_ipl_wait(ctx) || gcn_ipl_math(ctx) || gcn_ipl_gx(ctx) || gcn_ipl_font(ctx)) return 1;
 #endif
     if (!gcn_native_code_is_invalid(ctx->pc) &&
         dolrecomp_call(ctx, ctx->pc))

@@ -128,6 +128,9 @@ void gcn_ring_memcard(u32 pc, u8 channel, u8 cs, u8 command, u8 rw, u8 dma,
 
 /* Current monotonic block index (number of blocks retired so far). */
 u64  gcn_ring_block_index(void);
+/* Optional high-volume block/MMIO/GPR history. Native misses, CPU/DSP and
+ * audio delivery counters, XFB publication and device-event rings are separate. */
+int gcn_ring_history_enabled(void);
 
 /* stderr dump of the newest `max_entries` resident block-ring entries
  * (oldest->newest), each with its full lr/ctr/srr0/srr1/msr/exception —
@@ -136,7 +139,7 @@ u64  gcn_ring_block_index(void);
  * it and what its lr/ctr/srr0 were. */
 void gcn_ring_block_dump_stderr(int max_entries);
 
-/* Exact, always-on dispatch-entry coverage. Unlike the rolling block ring,
+/* Exact dispatch-entry coverage when history is enabled. Unlike the rolling block ring,
  * these bits do not evict: MEM1/MEM2 executable aliases and the 2 MiB IPL
  * window remain queryable for the life of the process. This deliberately
  * records AOT dispatcher boundaries, not every instruction executed inside a

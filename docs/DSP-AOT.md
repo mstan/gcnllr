@@ -1,7 +1,8 @@
 # Static native DSP execution
 
-`--dsp aot` selects a portable ahead-of-time DSP backend. `--dsp lle` retains
-the functioning interpreter floor, currently the default while performance
+The `machine-native` CLI defaults to the portable ahead-of-time DSP backend;
+`--dsp aot` also selects it explicitly. `--dsp lle` retains the functioning
+interpreter floor and remains the reference-profile default. Performance
 qualification remains open. The selection is fixed in each binary and its
 receipt; AOT artifacts carry a separate `-dsp-aot` suffix.
 
@@ -35,7 +36,7 @@ claim. Missing, malformed or incomplete evidence cannot qualify.
 
 ```powershell
 # First build the real CPU/IPL path with the known DSP floor.
-py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --strict
+py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --dsp lle --strict
 
 # Discover BIOS uploads in a fresh muted session and compile the private catalog.
 py -3 tools/prepare_dsp.py --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios

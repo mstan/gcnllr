@@ -53,17 +53,61 @@ class MachineSink final : public gxruntime::aurora_recomp::AuroraRenderSink {
 public:
     GxCoreSink core;
     std::array<uint32_t,256> bp{};
+    std::array<bool,256> bp_seen{};
+    uint64_t duplicate_draw_states{};
+    gxruntime::aurora_recomp::RenderResourcePacket texture{};
+    bool texture_seen{};
+    uint64_t duplicate_textures{};
+    uint64_t cache_placement_states{};
+    // CPU/DMA writers cannot run during one FIFO service entry. A repeated
+    // binding within that entry therefore sees the same actual texture bytes.
+    // Never carry this assumption across an entry or a GPU-to-MEM1 write.
+    void memory_boundary() {texture_seen=false;}
     bool submit_packet(const gxruntime::aurora_recomp::RenderPacket& packet) override {
         using namespace gxruntime::aurora_recomp;
+        if (packet.kind==RenderPacketKind::Resource) {
+            const auto& r=packet.resource;
+            if (r.kind==RenderResourceKind::Texture) {
+                const auto& previous=texture;
+                const bool same=texture_seen && previous.index==r.index && previous.address==r.address &&
+                    previous.size==r.size && previous.format==r.format &&
+                    previous.width==r.width && previous.height==r.height &&
+                    previous.tlut_address==r.tlut_address && previous.tlut_format==r.tlut_format &&
+                    previous.tlut_entries==r.tlut_entries;
+                if (same) {++duplicate_textures;return !state.failed;}
+                texture=r;texture_seen=true;
+            } else if (r.kind==RenderResourceKind::Tlut || r.kind==RenderResourceKind::CopyDestination) {
+                memory_boundary();
+            }
+        }
         const bool is_bp=packet.kind==RenderPacketKind::State && packet.state.kind==RenderStateKind::BpReg;
+        // The retail frontend has already resolved BP masks. These registers
+        // are plain draw state: an identical write need not dirty
+        // the core's replay list or prevent draw fusion. Keep first writes,
+        // all other registers and the machine's BP notification. TEV's
+        // aliased color/konst banks are NOT eligible.
+        const auto reg=packet.state.index;
+        const bool texture_state=(reg>=0x80 && reg<=0x97) || (reg>=0xA0 && reg<=0xB7);
+        const bool draw_state=texture_state || reg==0 || (reg>=0x28 && reg<=0x44) ||
+            (reg>=0xC0 && reg<=0xDF) || reg==0xF3;
+        const bool duplicate=is_bp && draw_state && bp_seen[reg] && bp[reg]==packet.state.value;
+        // TX_SETIMAGE1/2 choose hardware TMEM cache placement. The native
+        // renderer resolves actual image bytes independently and reads none
+        // of these registers. Retain the frontend/machine writes, but do not
+        // treat cache-region rotation as a shader/geometry state change.
+        const bool cache_placement=is_bp && ((reg>=0x8C && reg<=0x93) || (reg>=0xAC && reg<=0xB3));
         if (is_bp && (packet.state.index==0x20 || packet.state.index==0x21 || packet.state.index==0x59) &&
             packet.state.index<bp.size() && bp[packet.state.index]!=packet.state.value)
             core.flush_frame();
-        if (is_bp && packet.state.index<bp.size()) bp[packet.state.index]=packet.state.value;
+        if (is_bp && packet.state.index<bp.size()) {
+            bp[packet.state.index]=packet.state.value;bp_seen[packet.state.index]=true;
+        }
         if (is_bp && (packet.state.index==0x45 || packet.state.index==0x47 || packet.state.index==0x48)) {
             core.flush_frame();flush_display_copies();
         }
-        if (!core.submit_packet(packet)) return false;
+        if (cache_placement) ++cache_placement_states;
+        else if (duplicate) ++duplicate_draw_states;
+        else if (!core.submit_packet(packet)) return false;
         if (is_bp && config.bp_write) config.bp_write(config.user,packet.state.index,packet.state.value);
         return !state.failed;
     }
@@ -72,6 +116,15 @@ std::unique_ptr<MachineSink> sink;
 struct MemoryEpoch {uint32_t address,size;uint64_t epoch;bool valid;};
 std::vector<MemoryEpoch> memory_epochs;
 bool memory_epoch(uint32_t address,uint32_t size,uint64_t* epoch) {
+    // The machine tracker already versions whole pages. Share the same query
+    // for texture subranges on those pages during this synchronous entry.
+    // A writer still ends the entry or explicitly clears this memo below.
+    const uint32_t offset=address&0x1FFFFFFFu;
+    if(size && offset<config.mem1_size && size<=config.mem1_size-offset) {
+        const uint32_t first=address&~4095u;
+        const uint64_t end=(uint64_t(address)+size+4095u)&~uint64_t(4095u);
+        if(end<=uint64_t(UINT32_MAX)+1u) {address=first;size=uint32_t(end-first);}
+    }
     for (const auto& entry:memory_epochs) if (entry.address==address && entry.size==size) {
         ++state.epoch_cached;*epoch=entry.epoch;return entry.valid;
     }
@@ -86,6 +139,7 @@ std::vector<uint8_t> xfb;
 Clock::time_point last_events{};
 SDL_Gamepad* gamepad{};
 FILE* frame_times{};
+std::array<char,4u*1024u*1024u> frame_times_buffer;
 bool profile{};
 struct Cost {uint64_t calls{},wall_ns{},cpu_cycles{};};
 Cost fifo_cost,draw_cost,copy_cost,present_cost;
@@ -213,7 +267,6 @@ void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
     }
     ++state.draws;
 }
-uint8_t clamp_byte(int v) { return uint8_t(std::clamp(v,0,255)); }
 struct PendingDisplay {uint32_t destination,width,height,stride;float yscale;};
 std::vector<PendingDisplay> pending_displays;
 void display_readback(const gxruntime::gxcore::EfbCopyCommand& copy) {
@@ -239,27 +292,17 @@ void flush_display_copies() {
     for (size_t i=0;i<images.size();i++) {
         const auto& image=images[i];const auto& copy=pending_displays[i];
         const auto w=copy.width,h=copy.height,stride=copy.stride;
+        if (image.width!=w || !image.height || image.yuy2.size()!=size_t(w)*image.height*2)
+            throw std::runtime_error("GPU display-copy byte geometry mismatch");
         xfb.resize(size_t(stride)*h);
         for (uint32_t y=0;y<h;y++) {
           const size_t sy=std::min(size_t(image.height-1),size_t(float(y)/copy.yscale+0.5f));
-          const auto* row=image.rgba.data()+sy*w*4;
-          for (uint32_t x=0;x<w;x+=2) {
-            int yy[2],uu[2],vv[2];
-            for (uint32_t n=0;n<2;n++) {
-                const auto* p=row+(x+n)*4;
-                const int r=p[0],g=p[1],b=p[2];
-                yy[n]=((66*r+129*g+25*b+128)>>8)+16;
-                uu[n]=((-38*r-74*g+112*b+128)>>8)+128;
-                vv[n]=((112*r-94*g-18*b+128)>>8)+128;
-            }
-            auto* p=xfb.data()+size_t(y)*stride+x*2;
-            p[0]=clamp_byte(yy[0]);p[1]=clamp_byte((uu[0]+uu[1])/2);
-            p[2]=clamp_byte(yy[1]);p[3]=clamp_byte((vv[0]+vv[1])/2);
-          }
+          std::memcpy(xfb.data()+size_t(y)*stride,image.yuy2.data()+sy*w*2,w*2);
         }
         if (!config.write_copy(config.user,copy.destination,xfb.data(),uint32_t(xfb.size()),1,w,h,stride))
             throw std::runtime_error("Machine rejected completed GPU XFB write");
         memory_epochs.clear();
+        sink->memory_boundary();
     }
     pending_displays.clear();
 }
@@ -282,6 +325,7 @@ void copy(const gxruntime::gxcore::EfbCopyCommand& command,void*) {
                                row_bytes,0,0,0,0))
             throw std::runtime_error("Machine rejected GPU texture-copy write");
         memory_epochs.clear();
+        sink->memory_boundary();
     }
     ++state.texture_copies;
 }
@@ -300,6 +344,9 @@ void stop() {
     const auto& cache=aurora::gfx::gxcore::texture_cache_stats();
     if (initialized) std::fprintf(stderr,"[native-gx-cache] generation_hits=%llu hashes=%llu epoch_queries=%llu epoch_cached=%llu\n",
         cache.generation_hits,cache.hashed_lookups,(unsigned long long)state.epoch_queries,(unsigned long long)state.epoch_cached);
+    if (initialized && sink) std::fprintf(stderr,"[native-gx-state] duplicate_draw_states=%llu duplicate_textures=%llu cache_placement_states=%llu\n",
+        (unsigned long long)sink->duplicate_draw_states,(unsigned long long)sink->duplicate_textures,
+        (unsigned long long)sink->cache_placement_states);
     if (initialized && frame_open) { gcnllr::gpu_bridge::finish();frame_open=false; }
     frontend.reset(); sink.reset();
     if (gamepad) { SDL_CloseGamepad(gamepad);gamepad=nullptr; }
@@ -377,7 +424,11 @@ int start(const GcnllrNativeGxConfig* input) {
         if (const auto* path=std::getenv("GCNLLR_FRAME_TIMES")) {
             frame_times=std::fopen(path,"wx");
             if (!frame_times) throw std::runtime_error("Could not create new frame-time evidence");
-            std::fprintf(frame_times,"frame,time_ns,present_call_ns\n");
+            // Keep diagnostic disk writes out of a normal qualification run.
+            // The bounded buffer holds over ten minutes and flushes on close.
+            if(std::setvbuf(frame_times,frame_times_buffer.data(),_IOFBF,frame_times_buffer.size()))
+                throw std::runtime_error("Could not buffer frame-time evidence");
+            std::fprintf(frame_times,"frame,time_ns,present_call_ns,copy_readback_ns,main_cpu_cycles\n");
         }
         pump(true);
         if (!gcnllr::gpu_bridge::settle_framebuffer())
@@ -389,6 +440,7 @@ int fifo(const uint8_t* bytes,uint32_t size) {
     Measure measurement(fifo_cost);
     if (!initialized || state.failed || (!bytes && size)) return 0;
     memory_epochs.clear();
+    sink->memory_boundary();
     try {
         if (!frontend->write_fifo({bytes,size}) || !frontend->flush(sink.get()))
             throw std::runtime_error(frontend->last_error() ? frontend->last_error() : "Native FIFO resource validation failed");
@@ -399,6 +451,7 @@ int fifo(const uint8_t* bytes,uint32_t size) {
 int drain() {
     if (!initialized || state.failed) return 0;
     memory_epochs.clear();
+    sink->memory_boundary();
     try {
         if (!frontend->flush(sink.get()))
             throw std::runtime_error(frontend->last_error() ? frontend->last_error() : "Native FIFO resource validation failed");
@@ -429,9 +482,16 @@ int present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) 
         aurora::gfx::gxcore::note_frame_presented();
         ++state.presents;
         const auto now=Clock::now();
-        if (frame_times) std::fprintf(frame_times,"%llu,%llu,%llu\n",(unsigned long long)state.presents,
-            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
-            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now-start).count());
+        if (frame_times) {
+            uint64_t cycles{};
+#ifdef _WIN32
+            QueryThreadCycleTime(GetCurrentThread(),&cycles);
+#endif
+            std::fprintf(frame_times,"%llu,%llu,%llu,%llu,%llu\n",(unsigned long long)state.presents,
+                (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+                (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now-start).count(),
+                (unsigned long long)state.readback_ns,(unsigned long long)cycles);
+        }
         pump(true);return 1;
     } catch (const std::exception& e) {fail(e.what());return 0;}
 }

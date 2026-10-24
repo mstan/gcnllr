@@ -13,7 +13,7 @@ import sys
 import time
 from common import ROOT, digest, environment, run, work_root, write_json
 from cpu_coverage import add_cpu_options, receipt_path, summarize_journal
-from service_selection import add_service_options, selection, variant_suffix
+from service_selection import add_service_options, resolve_dsp, selection, variant_suffix
 from dsp_coverage import summarize_journal as summarize_dsp_journal
 
 MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
@@ -41,6 +41,8 @@ def launch(args, work: Path, *, coordinate=None):
     if args.paced:
         env["GCN_AUDIO"]="1"
     env["GCN_PRESENT_STATS"]="1"
+    if args.profile=="machine-native":
+        env.setdefault("GCN_DEBUG_HISTORY","0")
     if not args.playtest and args.profile != "windwaker-comparison":
         env["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0"
     data = work / "sessions" / args.session
@@ -153,6 +155,8 @@ def launch(args, work: Path, *, coordinate=None):
                                       "services": machine["services"] if args.profile in MACHINE_PROFILES else None,
                                       "dsp_execution": args.dsp if args.profile in MACHINE_PROFILES else None,
                                       "timing_model": machine.get("timing_model", "unrecorded") if args.profile in MACHINE_PROFILES else "donor-managed",
+                                      "detailed_history":not env.get("GCN_DEBUG_HISTORY","1").startswith("0"),
+                                      "requested_low_power_gpu":env.get("GCNLLR_GPU_LOW_POWER","0"),
                                       "qualification": "unverified"})
     print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
     start = time.monotonic()
@@ -216,7 +220,7 @@ def main():
     build.add_argument("--jobs", type=int, default=2)
     build.add_argument("--title", choices=("windwaker",))
     add_cpu_options(build)
-    add_service_options(build)
+    add_service_options(build, default_dsp=None)
     test = commands.add_parser("test")
     test.add_argument("--work-root", required=True)
     launch_parser = commands.add_parser("run")
@@ -233,7 +237,7 @@ def main():
     launch_parser.add_argument("--playtest", action="store_true")
     launch_parser.add_argument("--paced", action="store_true",help="Automated real-clock/device-audio QA with the audio session muted")
     add_cpu_options(launch_parser)
-    add_service_options(launch_parser)
+    add_service_options(launch_parser, default_dsp=None)
     misses = commands.add_parser("misses", help="Summarize a session's missing native code and captured pages")
     misses.add_argument("--work-root", required=True)
     misses.add_argument("--session", required=True)
@@ -243,6 +247,8 @@ def main():
     probe.add_argument("--params", type=json.loads, default={})
     probe.add_argument("--field", action="append", default=[], metavar="NAME=VALUE")
     args = parser.parse_args()
+    if args.command in ("build","run"):
+        args.dsp=resolve_dsp(args.profile,args.dsp)
     if args.command == "inspect":
         files = [ROOT / "profiles" / (args.profile + ".json")] if args.profile else sorted((ROOT / "profiles").glob("*.json"))
         print(json.dumps([json.loads(path.read_text()) for path in files], indent=2))
