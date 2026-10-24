@@ -1,5 +1,7 @@
 # Deferred BIOS timing and audio issue
 
+Tracking: [gcnllr#1](https://github.com/mstan/gcnllr/issues/1).
+
 Owner decision, 2026-10-24: retain this defect for follow-up and proceed with
 Wind Waker integration. The pristine BIOS gate is still open.
 
