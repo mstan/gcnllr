@@ -32,6 +32,15 @@ Final capture-start record checks (`dev-final39` / `strict-final40`) also exit
 cleanly with complete zero-count journals. No BIOS performance pass is claimed;
 the six-second card interval in fallback37 still underruns (210 additional).
 
+Further development coverage (`bios-menu-coverage41`) traverses Options settings,
+the Sound selector, Calendar date/time settings and the Memory Card format prompt
+in one real-reset run. Actual frames and CPU/VI/XFB observations are retained,
+with a field-counted input recipe. The complete 180-second journal reports zero
+CPU interpreter instructions and native misses. No settings edits or card format
+were performed. This does not establish every BIOS route, persistence, pristine
+visuals or full speed. A normal-cache card-screen host sample is retained for
+cost attribution; its suspension overhead makes it unsuitable as pacing evidence.
+
 BIOS work now reaches the actual menu through our integrated retail-GX/Aurora
 service with zero interpreter instructions and zero unresolved native misses.
 Fixed DLL dependency loading, FIFO trace saturation, the IPL's two raster

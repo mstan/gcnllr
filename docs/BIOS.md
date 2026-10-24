@@ -20,6 +20,18 @@ Native DSP execution is deferred as `beads-dvy.1.2`; the current audio path stil
 executes DSP microcode in the LLE interpreter. A future native DSP backend must
 meet the mailbox, DMA/ARAM, interrupt, timing and PCM caller contracts.
 
+The current DSP core deliberately uses an interpreter-only `DSPEmitterBase`
+shim. Its pinned Dolphin source already has a native x64 DSP JIT, including
+register allocation and instruction emitters; see the upstream
+[DSP emitter](https://github.com/dolphin-emu/dolphin/blob/6de526c684ee6dd8b6fc3447dae858ae480ccbb5/Source/Core/Core/DSP/Jit/x64/DSPEmitter.cpp).
+That is a viable GPL donor, but needs the Common x64 emitter/ABI dependencies,
+code-cache/upload invalidation and validation. It generates code at runtime and
+includes interpreter fallback thunks. It is not an already-integrated static DSP
+backend. An own static compiler can reuse instruction semantics, but code
+generation, uploaded-code identities, loop/exception/cycle behavior and caller
+contract checks make it a separate implementation task. No native DSP speedup
+is currently claimed.
+
 The native build uses instruction-derived CPU timing. The imported reference
 dispatcher still defaults to its historical uniform per-block timing; use
 `GCN_CYCLES_DERIVED=1` for its instruction-derived comparison. Uniform timing
