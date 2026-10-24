@@ -15,6 +15,9 @@
 extern "C" {
 #endif
 
+/* Initialize capture even on routes with no misses, producing an explicit
+ * zero-count shutdown record rather than an ambiguous missing journal. */
+void gcn_interpreter_capture_begin(void);
 int  gcn_interpreter_note_native_miss(CPUState* cpu);
 int  gcn_interpreter_step(CPUState* cpu);
 void gcn_interpreter_shutdown(void);

@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 from common import ROOT, digest, environment, run, work_root, write_json
+from cpu_coverage import add_cpu_options, receipt_path
 
 
 def validate_lowmem(data: bytes) -> None:
@@ -23,7 +24,7 @@ def validate_handoff(data: bytes, descrambled: bytes) -> None:
 
 class ReferenceBuild:
     def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
-                 coverage: bool = False, native_gx: Path | None = None):
+                 coverage: bool = True, native_gx: Path | None = None):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -33,6 +34,7 @@ class ReferenceBuild:
         self.vulkan = vulkan
         self.aurora = aurora
         self.coverage = coverage
+        self.native_required = not coverage
         self.native_gx = native_gx
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
@@ -76,13 +78,18 @@ class ReferenceBuild:
         self.command("configure", args)
 
     def compile(self, target: str | None = None):
+        if target == "gcn_boot":
+            cache = (self.build / "CMakeCache.txt").read_text()
+            expected = f"GCNLLR_STATIC_CPU:BOOL={'ON' if self.native_required else 'OFF'}"
+            if expected not in cache.splitlines():
+                raise ValueError("Configure the requested CPU policy before compiling its runner/receipt")
         args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
         if target:
             args += ["--target", target]
         self.command("compile-" + (target or "all"), args)
         if target == "gcn_boot":
             profile = "machine-native" if self.native_gx else "bios-aurora" if self.aurora else "reference"
-            write_json(self.base / f"machine-{profile}.json", {
+            write_json(receipt_path(self.work, profile, not self.native_required), {
                 "profile": profile, "native_required": self.native_required,
                 "executable": str(self.runner), "sha256": digest(self.runner),
                 "generated_profile": "RELEASE", "dsp_lto": True,
@@ -92,6 +99,8 @@ class ReferenceBuild:
     @property
     def runner(self) -> Path:
         name = "gcnllr-native" if self.native_gx else "gcnllr-bios-aurora" if self.aurora else "gcnllr-reference"
+        if self.native_required:
+            name += "-strict"
         return self.build / "reference/runtime" / (name + self.suffix)
 
     def generate(self, image: Path, output: Path, base: str, entry: str,
@@ -181,7 +190,7 @@ def main():
     parser.add_argument("--software", action="store_true")
     parser.add_argument("--aurora-library", type=Path)
     parser.add_argument("--native-gx-library", type=Path)
-    parser.add_argument("--coverage", action="store_true", help="Explicit development interpreter coverage build")
+    add_cpu_options(parser)
     parser.add_argument("--defer-runner", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:

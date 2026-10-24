@@ -9,6 +9,7 @@
 #include "generated.h"        /* DolRecomp dispatch inlines + func_ decls */
 #include "dispatch/dispatch.h"
 #include "cpu/interpreter.h"
+#include "cpu/dispatch_step.h"
 #include "cpu/native_code.h"
 #include "cpu/timing.h"
 #include "cpu/ipl_wait.h"
@@ -540,20 +541,6 @@ static inline int gcn_dispatch_native(CPUState* ctx) {
 static int s_static_failure;
 int gcn_dispatch_static_failure(void) { return s_static_failure; }
 
-static int gcn_dispatch_coverage_step(CPUState* cpu, bool cosim) {
-#ifdef GCNLLR_STATIC_CPU
-    (void)cosim;
-    s_static_failure = 1;
-    fprintf(stderr, "gcnllr: STATIC CPU coverage miss at PC=0x%08X; no interpreter execution\n", cpu->pc);
-    return 0;
-#else
-    /* Explicit development/bootstrap build only. Never silent in the final
-     * native product: a normal build rejects an uncompiled instruction. */
-    gcn_interpreter_set_cache_loop_batch_enabled(!cosim);
-    return gcn_interpreter_step(cpu);
-#endif
-}
-
 /* SNAPSHOT_RESUME (docs/SNAPSHOT_RESUME.md) SAVE-side timing-model state.
  * Promoted from gcn_dispatch_run's function-static locals to file scope —
  * identical lifetime/semantics (still exactly one persistent instance,
@@ -596,6 +583,16 @@ void gcn_dispatch_timing_set(u64 device_cycles, u64 prev_cycles,
  * TB and firmware delay loops spin forever. */
 int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
     u32 blocks = 0;
+    static int reported_policy;
+    if (!reported_policy) {
+        reported_policy = 1;
+        gcn_interpreter_capture_begin();
+#ifdef GCNLLR_STATIC_CPU
+        fprintf(stderr, "[cpu] policy=static-required; missing native code stops execution\n");
+#else
+        fprintf(stderr, "[cpu] policy=native-first-fallback; missing native code is logged and interpreted\n");
+#endif
+    }
 #ifdef GCNLLR_NATIVE_IPL_WAIT
     if (s_native_devices.user!=ctx) {
         gcn_device_batch_init(&s_native_devices,ctx,native_device_progress);
@@ -805,19 +802,8 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         if (s_dstats) {
             u32 entry_pc = ctx->pc;
             u64 t0 = __rdtsc();
-            int ok = 0;
             bool cosim = gcn_debug_server_cosim_enabled();
-            if (!cosim) {
-                ok = gcn_dispatch_native(ctx);
-                if (!ok)
-                    gcn_interpreter_note_native_miss(ctx);
-            }
-            if (!ok) {
-                /* Cosim grants exactly one retired instruction per budget --
-                 * the counted-cache-loop batch fast path (interpreter.c)
-                 * must never retire more than that under cosim. */
-                ok = gcn_dispatch_coverage_step(ctx, cosim);
-            }
+            int ok = gcn_cpu_dispatch_step(ctx, cosim, gcn_dispatch_native, &s_static_failure);
             u64 t1 = __rdtsc(); s_tsc[0] += t1 - t0;
             if (s_toppc) gcn_dispatch_toppc_note(entry_pc, t1 - t0);
             if (!ok) { ctx->exception = pending; gcn_dispatch_flush_devices(ctx); return 0; }
@@ -856,18 +842,9 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         } else {
         u32 entry_pc = ctx->pc;
         u64 tpc0 = s_toppc ? __rdtsc() : 0;
-        int dispatch_ok = 0;
         bool cosim = gcn_debug_server_cosim_enabled();
-        if (!cosim) {
-            dispatch_ok = gcn_dispatch_native(ctx);
-            if (!dispatch_ok)
-                gcn_interpreter_note_native_miss(ctx);
-        }
-        if (!dispatch_ok) {
-            /* See the s_dstats branch above: cosim must never let the batch
-             * fast path retire more than the one granted instruction. */
-            dispatch_ok = gcn_dispatch_coverage_step(ctx, cosim);
-        }
+        /* Cosim must retire exactly one instruction, without cache-loop batching. */
+        int dispatch_ok = gcn_cpu_dispatch_step(ctx, cosim, gcn_dispatch_native, &s_static_failure);
         if (s_toppc) gcn_dispatch_toppc_note(entry_pc, __rdtsc() - tpc0);
         if (!dispatch_ok) {   /* off-image PC and interpreter cannot continue */
             ctx->exception = pending;

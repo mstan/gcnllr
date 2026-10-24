@@ -22,11 +22,14 @@ The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.
 
-Normal machine builds enforce `GCNLLR_STATIC_CPU=ON`: a missing native block
-is recorded and stops execution before any interpreter instruction retires.
-Only cold source discovery and explicitly requested `--coverage` development
-builds enable the interpreter. Completed binary receipts and session records
-identify that distinction. The current emitter is salvaged DolRecomp code,
+Owner-authorized development builds now default to native-first execution with
+interpreter fallback and miss capture (`GCNLLR_STATIC_CPU=OFF`). Missing code is
+recorded by PC and page content identity; execution returns to native dispatch
+after each fallback step. `build/run --strict` selects a separately retained
+native-only executable (`GCNLLR_STATIC_CPU=ON`): a miss is recorded and stops
+before any interpreter instruction retires. Completed binary receipts and
+session records identify the policy and counts; acceptance still requires zero
+interpreter execution and unresolved native misses. The current emitter is salvaged DolRecomp code,
 including its disclosed ancestry; it is a replaceable CPU compiler component,
 not adoption of a ModernGekko runtime architecture. Aurora supplies native
 graphics/host services and does not supply a PowerPC CPU compiler.

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from common import ROOT, digest, environment, run, work_root, write_json
+from cpu_coverage import add_cpu_options, receipt_path, summarize_journal
 
 MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
 PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
@@ -47,9 +48,11 @@ def launch(args, work: Path):
         if not args.bios:
             raise ValueError("reference run requires --bios")
         bios = args.bios.resolve()
-        name = "gcnllr-native.exe" if args.profile == "machine-native" else "gcnllr-bios-aurora.exe" if args.profile == "bios-aurora" else "gcnllr-reference.exe"
-        executable = work / "reference/build/reference/runtime" / name
-        machine = json.loads((work / f"reference/machine-{args.profile}.json").read_text())
+        receipt = receipt_path(work, args.profile, args.coverage)
+        machine = json.loads(receipt.read_text())
+        if machine["native_required"] != (not args.coverage):
+            raise ValueError("CPU policy differs from the requested build; rebuild with the same --strict/--coverage option")
+        executable = Path(machine["executable"])
         if digest(executable) != machine["sha256"]:
             raise ValueError("Machine executable differs from the completed build receipt; rebuild first")
         if args.profile == "machine-native":
@@ -57,7 +60,7 @@ def launch(args, work: Path):
             if not service or digest(Path(service["path"])) != service["sha256"]:
                 raise ValueError("Native graphics service differs from the machine build receipt")
         write_json(data / "machine-build.json", machine)
-        cpu_mode = "static-required" if machine["native_required"] else "development-coverage"
+        cpu_mode = "static-required" if machine["native_required"] else "native-first-fallback"
         stamp = json.loads((work / "reference/ipl.json").read_text())
         for firmware, expected in stamp["identity"]["firmware"].items():
             if digest(bios / firmware) != expected:
@@ -69,6 +72,7 @@ def launch(args, work: Path):
                    GCN_WINDOW="1" if args.playtest else "0", GCN_THROTTLE="1" if paced else "0",
                    GCN_DEBUG_PORT=str(args.port), GCN_RTC_FIXED="803433600",
                    GCN_INTERP_JOURNAL=str(data / "native-misses.jsonl"),
+                   GCN_INTERP_LOG_NATIVE_MISSES="1",
                    GCN_GX_BACKEND="vulkan" if args.gpu else "software")
         if args.playtest:
             env.pop("GCN_RTC_FIXED", None)
@@ -159,8 +163,16 @@ def launch(args, work: Path):
             process.terminate()
             process.wait()
             raise
-    write_json(data / "result.json", {"returncode": process.returncode, "wall_seconds": time.monotonic()-start,
-                                     "qualification": "unverified; review frames, liveness, audio and route evidence"})
+    result = {"returncode": process.returncode, "wall_seconds": time.monotonic()-start,
+              "qualification": "unverified; review frames, liveness, audio and route evidence"}
+    if args.profile in MACHINE_PROFILES:
+        summary = summarize_journal(data / "native-misses.jsonl")
+        write_json(data / "native-misses-summary.json", summary)
+        result["cpu_execution"] = {"mode": cpu_mode, **{k: summary[k] for k in
+            ("journal_complete", "interpreter_instructions", "unique_native_misses", "zero_fallback")}}
+        print(f"CPU {cpu_mode}: interpreter instructions={summary['interpreter_instructions']}; "
+              f"unique native misses={summary['unique_native_misses']}; journal complete={summary['journal_complete']}", flush=True)
+    write_json(data / "result.json", result)
     print(f"Exited {process.returncode}; evidence: {data}", flush=True)
     if process.returncode:
         raise SystemExit(process.returncode)
@@ -178,7 +190,7 @@ def main():
     build.add_argument("--disc", type=Path)
     build.add_argument("--jobs", type=int, default=2)
     build.add_argument("--title", choices=("windwaker",))
-    build.add_argument("--coverage", action="store_true", help="Build-only development interpreter coverage")
+    add_cpu_options(build)
     test = commands.add_parser("test")
     test.add_argument("--work-root", required=True)
     launch_parser = commands.add_parser("run")
@@ -194,6 +206,10 @@ def main():
     launch_parser.add_argument("--gpu", action="store_true")
     launch_parser.add_argument("--playtest", action="store_true")
     launch_parser.add_argument("--paced", action="store_true",help="Automated real-clock/device-audio QA with the audio session muted")
+    add_cpu_options(launch_parser)
+    misses = commands.add_parser("misses", help="Summarize a session's missing native code and captured pages")
+    misses.add_argument("--work-root", required=True)
+    misses.add_argument("--session", required=True)
     probe = commands.add_parser("probe")
     probe.add_argument("debug_command")
     probe.add_argument("--port", type=int, default=4381)
@@ -218,20 +234,27 @@ def main():
         return
     work = work_root(args.work_root)
     env = environment(work)
+    if args.command in ("run", "misses") and (Path(args.session).name != args.session or args.session in (".", "..")):
+        parser.error("--session must be a simple directory name")
+    if args.command == "misses":
+        data = work / "sessions" / args.session
+        summary = summarize_journal(data / "native-misses.jsonl")
+        write_json(data / "native-misses-summary.json", summary)
+        print(json.dumps(summary, indent=2))
+        return
     if args.command == "build":
         if args.profile in ("bios-aurora", "machine-native") and not args.bios:
             parser.error("A native machine build requires --bios for the real firmware route")
         if args.title and (not args.bios or not args.disc or args.profile == "windwaker-comparison"):
             parser.error("--title requires a BIOS profile, --bios and --disc")
-        if args.coverage and args.profile == "windwaker-comparison":
-            parser.error("--coverage applies only to the machine CPU build")
+        if not args.coverage and args.profile == "windwaker-comparison":
+            parser.error("--strict applies only to the machine CPU build")
         script = "native_build.py" if args.profile == "windwaker-comparison" else "reference_build.py"
         command = [sys.executable, ROOT / "tools" / script, "--work-root", work, "--jobs", args.jobs]
         if args.profile != "windwaker-comparison":
             if args.title:
                 command += ["--defer-runner"]
-            if args.coverage:
-                command += ["--coverage"]
+            command += ["--coverage" if args.coverage else "--strict"]
             if args.bios:
                 command += ["--bios", args.bios]
             if args.profile == "bios-aurora":
@@ -256,8 +279,7 @@ def main():
                 command += ["--aurora-library", library]
             elif args.profile == "machine-native":
                 command += ["--native-gx-library", library]
-            if args.coverage:
-                command += ["--coverage"]
+            command += ["--coverage" if args.coverage else "--strict"]
             subprocess.run(list(map(str, command)), env=env, check=True)
     elif args.command == "test":
         ctest = shutil.which("ctest", path=env["PATH"])
@@ -265,10 +287,10 @@ def main():
             log=work / "reference/logs/ctest.log")
         print((work / "reference/logs/ctest.log").read_text())
     elif args.command == "run":
+        if not args.coverage and args.profile == "windwaker-comparison":
+            parser.error("--strict applies only to the machine CPU build")
         if args.paced and args.profile=="windwaker-comparison":
             parser.error("--paced is for integrated machine profiles")
-        if Path(args.session).name != args.session or args.session in (".", ".."):
-            parser.error("--session must be a simple directory name")
         launch(args, work)
 
 

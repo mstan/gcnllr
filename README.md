@@ -60,16 +60,36 @@ upstream Aurora library uses an isolated C ABI with the MinGW native CPU build.
 the pinned donor frontend/GXCore and Aurora renderer. It retains machine-owned
 reset, CPU, RAM, interrupts, VI, disc, persistence and DSP/audio. This build is
 under development; integrated boot and gameplay are not yet qualified.
-Normal machine builds stop on missing native CPU code. For development source
-discovery only, `build ... --coverage` enables and explicitly records interpreter
-coverage. It does not qualify static CPU execution. Automated runs capture up
-to 30 emulated seconds of silent PCM in a fresh session's `audio.wav`.
+Machine builds default to native-first development execution: try every native
+candidate, then log and interpret missing code so the run can continue. Each
+session retains unique misses, content identities and actual code pages.
+`--coverage` explicitly selects this default. Build and run with `--strict` for
+the separate native-only executable, which records the first miss and stops
+before interpreting it. Both artifacts remain available; there is no live CPU
+policy switch. Interpreter-assisted runs do not qualify static CPU acceptance.
+Automated runs capture up to 30 emulated seconds of silent PCM in a fresh
+session's `audio.wav`.
+
+```powershell
+# Fast BIOS development loop; no disc or title required
+py -3 tools/gcnllr.py build machine-native --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware
+py -3 tools/gcnllr.py run machine-native --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session bios-dev --gpu --paced --duration 120
+py -3 tools/gcnllr.py misses --work-root G:/Temp/Codex/gcnllr --session bios-dev
+
+# After fixing/generating missing code, prove the route without fallback
+py -3 tools/gcnllr.py build machine-native --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --strict
+py -3 tools/gcnllr.py run machine-native --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session bios-strict --gpu --paced --duration 120 --strict
+```
+
+`native-misses-summary.json` lists the PC, LR, instruction, content identity and
+page file to investigate. `result.json` records retired interpreter instructions
+and unique misses; an absent or incomplete journal cannot establish zero fallback.
 
 To turn actual discovery misses into bounded native candidates, use
 `tools/prepare_apploader.py --work-root ... --captures .../sessions/NAME/pages`.
 For the title's guest-installed physical exception handlers, use
 `tools/prepare_vectors.py --work-root ... --title-page .../pages/00000000_HASH.bin`.
-Then rebuild without `--coverage` and rerun the route. These tools never install
+Then rebuild with `--strict` and rerun the route with `--strict`. These tools never install
 captured machine state. Missing native code still fails the strict build's run;
 captured-page discovery is not a substitute for complete title REL support.
 
@@ -85,7 +105,7 @@ py -3 tools/gcnllr.py probe screenshot --params '{"path":"G:/Temp/Codex/gcnllr/m
 py -3 tools/gcnllr.py run windwaker-comparison --work-root G:/Temp/Codex/gcnllr --disc F:/path/to/GZLE01.iso --bios F:/path/to/firmware --session opening --opening
 
 # Owner handoff: normal window and audio
-py -3 tools/gcnllr.py run reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session playtest --playtest --gpu
+py -3 tools/gcnllr.py run reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session playtest --playtest --gpu --strict
 ```
 
 `--gpu` uses the real renderer. A headless semantic run cannot establish

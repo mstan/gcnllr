@@ -4,6 +4,7 @@
   "boot_route": "reset-bs1-bs2-ipl-di-apploader-dol-rel",
   "selection": "build-time",
   "cpu": "static/native firmware, DOL and content-validated relocatable REL bodies",
+  "development_coverage": "native-first interpreter fallback and miss capture by default; --strict selects a separate native-only artifact",
   "graphics": "native retail FIFO frontend and Aurora GPU renderer through the machine C ABI",
   "hle_scope": "GX command/resource/rendering and host display/input; original machine owns CPU, MEM1, FIFO DMA, PE, VI, disc, cards and audio",
   "qualification": "in development; actual GPU and machine routes remain unverified; see STATUS.md"

@@ -12,6 +12,26 @@ acceptance passes. Both LLE correctness and HLE performance implementations
 are required behind interchangeable caller contracts; current runtime and donor
 APIs are replaceable, with no inherited compatibility requirement.
 
+Owner-authorized development workflow: machine builds/runs now default to
+native-first execution with interpreter fallback, durable content-based miss
+capture and session summaries. `--strict` selects a separate retained executable
+and build receipt that stops before interpreting a miss. Final acceptance still
+requires zero fallback; development fallback is not a speed or correctness pass.
+Native DSP execution is deferred under `beads-dvy.1.2`, after the BIOS gate.
+
+The ROM-free suite passes 47/47 checks. The shared production dispatch policy
+is exercised with a synthetic native -> missing instruction -> native route:
+development retires the missing instruction and resumes native execution;
+strict records the same miss with zero interpreted instructions. Repeated
+misses deduplicate, changed code at the same PC produces a new verified page
+capture, and incomplete journals cannot establish zero fallback. Integrated
+`bios-native-fallback37` reaches actual cube/card frames with advancing CPU,
+VI and XFB counters; `bios-native-strict38` reaches the actual cube menu.
+Both report zero CPU interpreter instructions/native misses on those routes.
+Final capture-start record checks (`dev-final39` / `strict-final40`) also exit
+cleanly with complete zero-count journals. No BIOS performance pass is claimed;
+the six-second card interval in fallback37 still underruns (210 additional).
+
 BIOS work now reaches the actual menu through our integrated retail-GX/Aurora
 service with zero interpreter instructions and zero unresolved native misses.
 Fixed DLL dependency loading, FIFO trace saturation, the IPL's two raster

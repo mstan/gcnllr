@@ -103,8 +103,14 @@ static void capture_init(void) {
         if (!s_journal)
             fprintf(stderr, "[native-miss] cannot append journal '%s': %s\n",
                     journal, strerror(errno));
+        else {
+            fprintf(s_journal, "{\"version\":1,\"event\":\"capture_begin\"}\n");
+            fflush(s_journal);
+        }
     }
 }
+
+void gcn_interpreter_capture_begin(void) { capture_init(); }
 
 static const u8* executable_page(CPUState* cpu, u32 pc, u32* page_out) {
     u32 phys = pc & 0x1FFFFFFFu;
@@ -251,7 +257,7 @@ int gcn_interpreter_note_native_miss(CPUState* cpu) {
     if (s_log_native_misses) {
         fprintf(stderr,
                 "[native-miss] #%llu pc=%08X lr=%08X cycles=%llu page=%08X "
-                "crc32=%08X raw=%08X op=%s -> interpreter\n",
+                "crc32=%08X raw=%08X op=%s\n",
                 (unsigned long long)s_unique_miss_count, cpu->pc, cpu->lr,
                 (unsigned long long)cpu->cycles, page, crc, raw,
                 ppc_op_name(inst.op));

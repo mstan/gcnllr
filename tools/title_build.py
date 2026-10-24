@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from common import ROOT, digest, work_root, write_json
 from reference_build import ReferenceBuild
+from cpu_coverage import add_cpu_options
 
 DISC_SHA256 = "ec2d4ee790f48bee3d4c10feed166370df895f474e8db3f9af3b16ee001436df"
 DOL_SHA256 = "680e347ef8c77739165908cc6a375e5af714f354494daca17a1c34e53c275bec"
@@ -17,7 +18,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--aurora-library", type=Path)
     parser.add_argument("--native-gx-library", type=Path)
-    parser.add_argument("--coverage", action="store_true")
+    add_cpu_options(parser)
     args = parser.parse_args()
     work = work_root(args.work_root)
     build = ReferenceBuild(work, args.jobs, aurora=args.aurora_library, coverage=args.coverage,

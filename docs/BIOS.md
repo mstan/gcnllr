@@ -12,6 +12,14 @@ adapted retail GX frontend/GXCore/Aurora service and the native IPL event wait.
 Both execute the real reset, BS1 DMA and BS2 firmware. The CPU compiler and
 these APIs are replaceable. There is no live backend handoff requirement.
 
+Development CPU builds use native-first interpreter fallback with content-based
+miss journals and captured pages. After fixing misses, qualify the route with
+the separate `build/run --strict` artifact. Enabling fallback does not fix the
+currently measured card-screen slowdown: that route already has zero CPU misses.
+Native DSP execution is deferred as `beads-dvy.1.2`; the current audio path still
+executes DSP microcode in the LLE interpreter. A future native DSP backend must
+meet the mailbox, DMA/ARAM, interrupt, timing and PCM caller contracts.
+
 The native build uses instruction-derived CPU timing. The imported reference
 dispatcher still defaults to its historical uniform per-block timing; use
 `GCN_CYCLES_DERIVED=1` for its instruction-derived comparison. Uniform timing
