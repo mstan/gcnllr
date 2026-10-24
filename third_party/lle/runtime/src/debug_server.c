@@ -725,6 +725,32 @@ static void handle_line(Client* c, const char* line) {
             (unsigned)dsp_lle_pc(), (unsigned)dsp_lle_read_control(),
             (unsigned)dsp_lle_peek_mbox_dsp(), (unsigned)dsp_lle_peek_mbox_cpu());
     }
+    else if (!strcmp(cmd, "dsp_debug")) {
+        /* Non-consuming architecture/DRAM observation. Unlike DSP register
+         * reads this cannot pop a stack or acknowledge a mailbox. */
+        u32 address=0,count=32;
+        json_uint(line,"addr",&address);json_uint(line,"count",&count);
+        static GcnDspLleSnapshot state;
+        if(count>256u || address>4096u || count>4096u-address) {
+            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"DSP DRAM range outside 4096 words or count over 256\"}\n");
+        } else {
+            gcn_dsp_flush();
+            if(!dsp_lle_save_state(&state)) {
+                n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"DSP core unavailable\"}\n");
+            } else {
+                n=snprintf(s_resp,GCN_DBG_RESP_CAP,
+                    "{\"ok\":true,\"pc\":%u,\"sr\":%u,\"control\":%u,\"exceptions\":%u,"
+                    "\"external_interrupt_waiting\":%u,\"cpu_mailbox\":%u,\"dsp_mailbox\":%u,"
+                    "\"ar\":[%u,%u,%u,%u],\"stack\":[%u,%u,%u,%u],\"dram_word_addr\":%u,\"dram_hex\":\"",
+                    (unsigned)state.pc,(unsigned)state.r_sr,(unsigned)state.control_reg,(unsigned)state.exceptions,
+                    (unsigned)state.external_interrupt_waiting,state.mailbox[0],state.mailbox[1],
+                    (unsigned)state.r_ar[0],(unsigned)state.r_ar[1],(unsigned)state.r_ar[2],(unsigned)state.r_ar[3],
+                    (unsigned)state.r_st[0],(unsigned)state.r_st[1],(unsigned)state.r_st[2],(unsigned)state.r_st[3],address);
+                for(u32 i=0;i<count;i++)n+=snprintf(s_resp+n,GCN_DBG_RESP_CAP-n,"%04x",(unsigned)state.dram[address+i]);
+                n+=snprintf(s_resp+n,GCN_DBG_RESP_CAP-n,"\"}\n");
+            }
+        }
+    }
     else if (!strcmp(cmd, "execution_state")) {
         GcnDspExecutionStats dsp_execution;
         gcn_dsp_flush();dsp_lle_execution_stats(&dsp_execution);

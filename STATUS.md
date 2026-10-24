@@ -3,6 +3,13 @@
 Tracked centrally as `beads-dvy.1.1`, under `beads-dvy.1` / GameCube `beads-dvy`.
 This file distinguishes actual local evidence from intended capability.
 
+Wind Waker integration now reaches the rendered title / PRESS START screen
+through real reset/IPL/apploader/native DOL/REL, with zero CPU interpreter
+instructions and native misses through field 2400. DSP remains LLE in this
+bring-up route. Shared DSP/GPU fixes pass 56/56 ROM-free checks, actual GPU
+contracts and an exact five-menu BIOS framebuffer/PCM regression. Gameplay,
+game speed and saves remain unqualified. See [boot evidence](docs/WIND-WAKER-BOOT.md).
+
 Owner checkpoint, 2026-10-24: defer the remaining BIOS audio/frame-time problem,
 file it on GitHub, and proceed with a fresh private `windwakerrecomp` title
 repository. Use the matching Wind Waker decompilation as annotations, following

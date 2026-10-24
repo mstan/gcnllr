@@ -34,8 +34,14 @@ Integration (net-new, ours):
 The DSP AR/AI DMA engine (0xCC005020+) stays in `dsp.c` — that is the Flipper
 ARAM DMA (CPU-side hardware), not the DSP core.
 
-Validation: our harvested core IS Dolphin's reference DSP LLE running the real
-firmware, so it is ground truth by construction. Dolphin-with-DSP-LLE is
-impractical as a headless oracle (cycle-accurate ARAM clear crawls), so we
-validate the boot handshake against the HLE oracle (values that agree confirm
-both) and cross-check DSP-region values against IROM/ucode disassembly.
+Local modification, 2026-10-24: `SDSP::CheckExceptions` reevaluates a pending
+`CR_EXTERNAL_INT` when the DSP unmasks external interrupts. The CPU request
+must not require a second CSR write. The native/LLE regression covers masked
+retention, delivery/return PC and exactly-once behavior. The real integrated
+Wind Waker route advances past its former JAudio command-mailbox stall.
+
+Validation is bounded evidence, not correctness by ancestry. The boot handshake
+is checked against observed mailbox/interrupt behavior and firmware execution;
+native DSP is compared with the functioning LLE implementation. Matching these
+two implementations alone is not independent hardware validation. See
+`docs/WIND-WAKER-BOOT.md` for the exercised route and remaining gates.

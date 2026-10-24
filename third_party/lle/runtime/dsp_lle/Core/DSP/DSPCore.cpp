@@ -227,6 +227,14 @@ void SDSP::CheckExternalInterrupt()
 
 bool SDSP::CheckExceptions()
 {
+  // A CPU CSR write can arrive while the microcode masks external IRQs.
+  // CheckExternalInterrupt then leaves CR_EXTERNAL_INT asserted. Reevaluate
+  // that latched request at instruction boundaries, including after RTI or
+  // another SR update unmasks it. Both the LLE interpreter and static AOT
+  // engine use this entry; neither may require a second host/CPU write.
+  if ((control_reg & CR_EXTERNAL_INT) != 0 && IsSRFlagSet(SR_EXT_INT_ENABLE))
+    CheckExternalInterrupt();
+
   // Early out to skip the loop in the common case.
   if (exceptions == 0)
     return false;

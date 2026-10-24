@@ -79,6 +79,21 @@ int main() {
     seed(a,0x8f00,42);seed(b,0x8f00,42);
     a.control_reg=b.control_reg=CR_HALT;
     native.StepOnce();right.GetInterpreter().Step();equal(a,b,0x8f00);
+    // A CPU request asserted while the microcode masks external interrupts
+    // remains pending until it unmasks them. It must then vector exactly
+    // once, without requiring another CPU CSR write (JAudio command queue).
+    seed(a,0,42);seed(b,0,42);
+    a.r.sr&=~SR_EXT_INT_ENABLE;b.r.sr&=~SR_EXT_INT_ENABLE;
+    a.control_reg=b.control_reg=CR_EXTERNAL_INT;
+    native.RunCycles(1);right.GetInterpreter().Step();equal(a,b,0);
+    require(a.pc==1 && (a.control_reg&CR_EXTERNAL_INT),"masked external request was lost");
+    a.r.sr|=SR_EXT_INT_ENABLE;b.r.sr|=SR_EXT_INT_ENABLE;
+    native.RunCycles(1);right.GetInterpreter().Step();equal(a,b,1);
+    require(a.pc==0x000f && !(a.control_reg&CR_EXTERNAL_INT) &&
+            !(a.r.sr&SR_EXT_INT_ENABLE) && a.r.st[0]==1,"unmasked external request not delivered");
+    const auto call_stack=a.reg_stack_ptrs[0];
+    native.RunCycles(1);right.GetInterpreter().Step();equal(a,b,0x000f);
+    require(a.pc==0x0010 && a.reg_stack_ptrs[0]==call_stack,"external request delivered twice");
     require(left.GetInterpreter().InterpretedInstructions()==0,"unexpected interpreted instruction");
     require(native.GetStats().native>756 && native.GetStats().misses==0,"native execution counters");
     for(unsigned offset=0;offset<1512;offset+=2) {

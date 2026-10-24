@@ -161,6 +161,35 @@ def main():
             raise RuntimeError("GPU RGBA8 copy did not encode actual red AR/GB planes")
         if bytes(mem[texture_address+64:texture_address+96])!=bytes([0xA5])*32:
             raise RuntimeError("Native texture copy overwrote BP stride padding")
+        # GXSetTexCopyDst(Z16) encodes real format 0xB, not 0x3. A
+        # half-scaled 8x8 depth copy occupies one 32-byte 4x4 tile. Decoding
+        # this as Z24X8 doubles the write and corrupts the next guest object.
+        depth_address=0x250000
+        c.memset(c.addressof(mem)+depth_address,0xA5,128)
+        send([(0x43,3),(0x49,0),(0x4A,(7<<10)|7),
+              (0x4B,depth_address>>5),(0x4D,1),
+              (0x52,(7<<3)|(1<<9)),(0x45,2)])
+        if bytes(mem[depth_address:depth_address+32])==bytes([0xA5])*32:
+            raise RuntimeError("GPU Z16 copy did not materialize in MEM1")
+        if bytes(mem[depth_address+32:depth_address+128])!=bytes([0xA5])*96:
+            raise RuntimeError("GPU Z16 copy exceeded its 32-byte guest tile")
+        result["z16_halfscale_footprint"]=True
+        send([(0x43,0)])
+        # Hardware accepts an incomplete quad and produces no fragments.
+        # A no-op must not poison the stream or suppress later valid draws.
+        api.status(c.byref(status));draws_before=status.draws
+        for primitive,count in [(0x80,3)]:
+            vertices=bytes([primitive])+struct.pack(">H",count)
+            vertices+=(floats([0,0,.5])+bytes([0,0,255,255]))*count
+            send_raw(vertices)
+            send([(0x45,2)])
+            api.status(c.byref(status))
+            if status.failed or status.draws!=draws_before:
+                raise RuntimeError(f"Incomplete primitive {primitive:#x}/{count}: draws {draws_before}->{status.draws}, failed={status.failed}")
+        api.status(c.byref(status))
+        if status.failed or status.draws!=draws_before:
+            raise RuntimeError("Incomplete retail primitives were rejected or rendered")
+        result["incomplete_quad_no_fragments"]=True
         token_count=20000
         tokens_before=sum(reg==0x47 for reg,value in events)
         send([(0x47,n) for n in range(token_count)])

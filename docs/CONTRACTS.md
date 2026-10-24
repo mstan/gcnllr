@@ -76,6 +76,10 @@ resume a prior checkpoint. Paired runs must use matching field/input records
 and advancing CPU/XFB evidence. These diagnostic parks perturb host timing.
 
 `rel_state` reports catalog size, bindings, calls and rejected identities.
+`dsp_debug` reports non-consuming DSP architectural state and a bounded DRAM
+word range (`addr`, `count` up to 256). It drains outstanding DSP execution
+before copying state and never acknowledges mail, pops stacks or restores a
+snapshot. It is diagnostic observation, not an audio-progress shortcut.
 Native REL eligibility comes from the live OSModuleInfo list and masked
 disc-derived instruction checks. It does not install module bytes or recreate
 loader state. A relocated immediate is an operand of a fixed native body;

@@ -49,6 +49,7 @@ static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t 
         if (!height || width>640 || width*2u>stride || (u64)height*stride!=size) return 0;
         gcn_gx_xfb_write_begin();
         for (u32 row=0;row<height;row++) {
+            gcn_ring_watch_check_span(offset+row*stride,width*2u,0x47585846u);
             memcpy(cpu->ram+offset+(size_t)row*stride,bytes+(size_t)row*stride,width*2u);
             gcn_native_code_invalidate(offset+row*stride,width*2u);
         }
@@ -57,6 +58,7 @@ static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t 
         gcn_gx_xfb_dump_feed(cpu->ram+offset,stride,width*2u,height);
         gcn_gx_xfb_write_end();
     } else {
+        gcn_ring_watch_check_span(offset,size,0x47585458u);
         memcpy(cpu->ram+offset,bytes,size);
         gcn_native_code_invalidate(offset,size);
     }

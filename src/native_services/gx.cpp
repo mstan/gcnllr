@@ -244,6 +244,16 @@ void pump(bool force=false) {
 }
 void plan(const gxruntime::gxcore::DrawPlan& draw,void*) {
     Measure measurement(draw_cost);
+    // The core distinguishes valid zero-fragment primitives from unsupported
+    // draws in its reason/counters, but represents both with ok=false. Accept
+    // only these explicit topology no-ops, never an arbitrary failed plan.
+    if (!draw.ok && draw.indices.empty() && draw.skip_reason) {
+        constexpr const char* noops[]={"incomplete quad no-op","incomplete triangle no-op",
+            "incomplete triangle strip no-op","incomplete triangle fan no-op",
+            "incomplete line no-op","incomplete line strip no-op","incomplete point no-op"};
+        for (const char* reason:noops)
+            if (std::strcmp(draw.skip_reason,reason)==0) return;
+    }
     if (state.draws<2 && draw.vertices.size()>=8) {
         const auto& k=draw.pipeline.shader;const float* v=draw.vertices.data();
         std::fprintf(stderr,"[native-gx-plan] position=%.2f,%.2f,%.2f color=%.2f,%.2f,%.2f,%.2f chans=%u captured=%u mat=%u light=%u ras=%u cc_d=%u ac_d=%u\n",

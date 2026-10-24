@@ -120,6 +120,16 @@ endif()
 string(REPLACE "${_gcnllr_drop}"
   "return fail_parse(\"Display list did not parse completely\", cmd, pos, address, size, static_cast<uint32_t>(dl_consumed));"
   _gcnllr_frontend "${_gcnllr_frontend}")
+# Retail GXSetTexCopyDst encodes Z16 as real copy format 0xB. Treating it
+# as the default Z24X8 doubles the MEM1 write footprint and corrupts callers.
+set(_gcnllr_z16 "case 0x3:\n      return 0x13; // GX_TF_Z16")
+string(FIND "${_gcnllr_frontend}" "${_gcnllr_z16}" _gcnllr_z16_offset)
+if(_gcnllr_z16_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned GX Z16 copy decoder adaptation differs")
+endif()
+string(REPLACE "${_gcnllr_z16}"
+  "case 0x3:\n    case 0xB: // GXSetTexCopyDst(GX_TF_Z16)\n      return 0x13; // GX_TF_Z16"
+  _gcnllr_frontend "${_gcnllr_frontend}")
 set(_gcnllr_frontend_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/retail_gx_frontend.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_frontend_path}" CONTENT "${_gcnllr_frontend}" @ONLY)
 get_target_property(_gcnllr_frontend_sources gxruntime_retail_gx_frontend SOURCES)
