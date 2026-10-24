@@ -3,6 +3,17 @@
 Tracked centrally as `beads-dvy.1.1`, under `beads-dvy.1` / GameCube `beads-dvy`.
 This file distinguishes actual local evidence from intended capability.
 
+Latest BIOS performance follow-up: shared MMIO last-device caching and fitting
+word-sized gather writes preserve all five captures and 30-second PCM exactly
+(`bios-bus-cache55-h-h-h` vs isolated53), with zero CPU/DSP fallback or misses.
+The current suite passes 53/53 checks (4.76s), including all staging offsets,
+mixed-width writes, burst/wraparound results and both MMIO clock policies.
+Paced `bios-bus-delivery56` improves the measured card interval from 46.82 to
+52.47 VI Hz and main CPU cost from 19.41 to 17.15 ms/field, but still FAILS with
+654 underruns in 20 seconds. The cube interval has zero underruns at 59.92 Hz
+but one 61.55 ms presentation gap; it also fails the no-gap check. Graphics
+differences remain open. Neither the BIOS gate nor the broader goal is complete.
+
 ## Active integrated-runtime work, 2026-10-23
 
 Immediate owner priority: finish a pristine BIOS implementation first. Validate

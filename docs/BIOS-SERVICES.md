@@ -88,3 +88,15 @@ Paced AOT run `bios-aot-delivery49` passes its 20-second cube interval:
 59.96 VI fields/sec, zero underruns/drops, maximum present interval 23.20 ms.
 Its card interval fails: 46.82 fields/sec and 947 underruns. No pristine BIOS
 speed/visual/audio acceptance is claimed. Games remain parked.
+
+The follow-up bus/FIFO optimization caches the most recently accessed MMIO
+device and appends a fitting four-byte gather write together. It preserves
+canonical addresses, byte order, partial gathers, 32-byte burst/interrupt
+effects and FIFO wraparound. Both LLE and HLE compositions retain these host
+optimizations. `bios-bus-cache55-h-h-h` matches the prior five frames and PCM
+exactly, with zero CPU/DSP fallback or misses; 53/53 regressions pass.
+Paced `bios-bus-delivery56` improves the measured card interval to 52.47 VI Hz,
+17.15 ms main-thread CPU per field and 654 underruns in 20 seconds. It still
+fails. Its cube interval is 59.92 VI Hz with zero underruns but one 61.55 ms
+presentation gap, so that interval also fails the no-gap check. Sustained BIOS
+acceptance remains open.

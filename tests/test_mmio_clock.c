@@ -32,5 +32,14 @@ int main(void) {
 #else
     if(observed || flushes)return 5;
 #endif
+    /* The cached device must not redirect another device, an adjacent range
+     * or a physical alias; registration rejects overlapping ranges. */
+    if(gcn_mmio_register(&bus,"overlap",0xCC006810,0x10,read_register,write_register,NULL))return 6;
+    for(unsigned i=0;i<100;i++) {
+        if(cpu.external_read(&cpu,i&1 ? 0x0C0068FC : 0xCC0080FC,4)!=0x12345678)return 7;
+        if(cpu.external_read(&cpu,0xCC006900,4)!=0)return 8;
+    }
+    gcn_mmio_bus_init(&bus);
+    if(bus.last_device || bus.count)return 9;
     return failed || writes!=2;
 }

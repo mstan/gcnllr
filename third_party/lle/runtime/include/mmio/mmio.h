@@ -48,6 +48,7 @@ typedef struct {
 typedef struct {
     GcnMmioDevice devices[GCN_MMIO_MAX_DEVICES];
     u32           count;
+    GcnMmioDevice* last_device;
 } GcnMmioBus;
 
 void gcn_mmio_bus_init(GcnMmioBus* bus);

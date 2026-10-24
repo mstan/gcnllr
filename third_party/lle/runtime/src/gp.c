@@ -98,6 +98,16 @@ void gcn_gp_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
      * gather-pipe stores (offsets +0/+4), for which this is exact; a future
      * 64-bit store would land as its low word and diverge loudly in the diff. */
     if (size > 4) size = 4;
+    /* A complete word fits in the current gather most of the time. Publish
+     * the same four big-endian bytes together, retaining the exact 32-byte
+     * burst boundary and every flush effect below. Byte/halfword and crossing
+     * writes retain the general path. No host-endian or alignment assumption. */
+    if(size==4 && gp->count<=GCN_GP_GATHER_SIZE-4) {
+        const u8 bytes[4]={(u8)(value>>24),(u8)(value>>16),(u8)(value>>8),(u8)value};
+        memcpy(gp->stage+gp->count,bytes,4);gp->count+=4;
+        if(gp->count==GCN_GP_GATHER_SIZE){gp_flush_burst(gp,cpu);gp->count=0;}
+        return;
+    }
     for (u8 i = 0; i < size; i++) {
         u8 b = (u8)(value >> (8u * (size - 1u - i)));
         gp->stage[gp->count++] = b;

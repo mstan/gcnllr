@@ -30,13 +30,16 @@ static u32 mmio_canonical(u32 ea) {
 
 void gcn_mmio_bus_init(GcnMmioBus* bus) {
     bus->count = 0;
+    bus->last_device = NULL;
 }
 
 static GcnMmioDevice* find_device(GcnMmioBus* bus, u32 addr) {
+    GcnMmioDevice* last=bus->last_device;
+    if(last && addr>=last->base && addr-last->base<last->size)return last;
     for (u32 i = 0; i < bus->count; i++) {
         GcnMmioDevice* d = &bus->devices[i];
         if (addr >= d->base && addr < d->base + d->size)
-            return d;
+            return bus->last_device=d;
     }
     return NULL;
 }
