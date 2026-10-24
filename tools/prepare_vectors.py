@@ -13,17 +13,19 @@ def fnv(data):
     return value
 
 
-def prepare(work: Path, compiler: Path, lowmem: Path, jobs=2, title_page: Path | None = None):
-    base = work / "reference/vectors"
+def prepare(work: Path, compiler: Path, lowmem: Path, jobs=2, title_page: Path | None = None, *, bios_only: bool | None = None):
+    if bios_only is None:bios_only=title_page is None
+    if bios_only and title_page:raise ValueError("BIOS-only vectors cannot include a title page")
+    base = work / ("reference/vectors-bios" if bios_only else "reference/vectors")
     if title_page:
         page = title_page.read_bytes()
         if len(page) != 4096 or bytes.fromhex("4c000064") not in page[0xC00:0xD00]:
             raise ValueError("Expected an executed title exception-vector page")
         base.mkdir(parents=True, exist_ok=True)
         (base / "title-page.bin").write_bytes(page)
-    title_input = base / "title-page.bin"
-    identity = {"lowmem": digest(lowmem), "compiler": digest(compiler), "version": 3,
-                "title_vectors": digest(title_input) if title_input.is_file() else None}
+    title_input = None if bios_only else base / "title-page.bin"
+    identity = {"lowmem": digest(lowmem), "compiler": digest(compiler), "version": 4,
+                "title_vectors": digest(title_input) if title_input and title_input.is_file() else None}
     stamp = base / "identity.json"
     if (stamp.is_file() and json.loads(stamp.read_text()) == identity and
             (base / "vectors.c").is_file() and (base / "code/generated/generated.h").is_file()):
@@ -52,7 +54,7 @@ def prepare(work: Path, compiler: Path, lowmem: Path, jobs=2, title_page: Path |
     title_declarations = ""
     title_fallback = "return 0;"
     title_invalidation = ""
-    if title_input.is_file():
+    if title_input and title_input.is_file():
         title_data = title_input.read_bytes()
         (base / "title-body.bin").write_bytes(title_data[0x100:])
         run([compiler, "--gamecube-ipl", base / "title-body.bin", base / "title-code",

@@ -31,6 +31,7 @@ namespace JIT
 {
 class DSPEmitter;
 }
+namespace Aot {class Engine;}
 
 enum : u32
 {
@@ -297,6 +298,7 @@ struct DSPInitOptions
   enum class CoreType
   {
     Interpreter,
+    AOT,
     JIT64,
   };
   CoreType core_type = CoreType::JIT64;
@@ -608,12 +610,15 @@ public:
 
   Interpreter::Interpreter& GetInterpreter() { return *m_dsp_interpreter; }
   const Interpreter::Interpreter& GetInterpreter() const { return *m_dsp_interpreter; }
+  Aot::Engine* GetAot() {return m_dsp_aot.get();}
+  const Aot::Engine* GetAot() const {return m_dsp_aot.get();}
 
 private:
   SDSP m_dsp;
   DSPBreakpoints m_dsp_breakpoints;
   State m_core_state = State::Stopped;
   std::unique_ptr<Interpreter::Interpreter> m_dsp_interpreter;
+  std::unique_ptr<Aot::Engine> m_dsp_aot;
   std::unique_ptr<JIT::DSPEmitter> m_dsp_jit;
   std::unique_ptr<DSPCaptureLogger> m_dsp_cap;
   Common::Event m_step_event;

@@ -16,9 +16,10 @@ Development CPU builds use native-first interpreter fallback with content-based
 miss journals and captured pages. After fixing misses, qualify the route with
 the separate `build/run --strict` artifact. Enabling fallback does not fix the
 currently measured card-screen slowdown: that route already has zero CPU misses.
-Native DSP execution is deferred as `beads-dvy.1.2`; the current audio path still
-executes DSP microcode in the LLE interpreter. A future native DSP backend must
-meet the mailbox, DMA/ARAM, interrupt, timing and PCM caller contracts.
+Native DSP execution is available as the explicit build selection `--dsp aot`;
+the interpreter remains the functioning selectable floor. See
+[DSP-AOT.md](DSP-AOT.md) for offline generation, strict execution counters,
+real BIOS frame/PCM comparisons and remaining qualification.
 
 The current DSP core deliberately uses an interpreter-only `DSPEmitterBase`
 shim. Its pinned Dolphin source already has a native x64 DSP JIT, including
@@ -32,9 +33,8 @@ generation, uploaded-code identities, loop/exception/cycle behavior and caller
 contract checks make it a separate implementation task. No native DSP speedup
 is currently claimed.
 
-The native build uses instruction-derived CPU timing. The imported reference
-dispatcher still defaults to its historical uniform per-block timing; use
-`GCN_CYCLES_DERIVED=1` for its instruction-derived comparison. Uniform timing
+Every composed machine build uses instruction-derived CPU timing, including
+the LLE providers. Uniform timing
 is not accepted as evidence of hardware-speed firmware simulation: its fixed
 block charge can advance video time before equivalent CPU work finishes.
 

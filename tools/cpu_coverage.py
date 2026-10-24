@@ -14,8 +14,8 @@ def add_cpu_options(parser):
     parser.set_defaults(coverage=True)
 
 
-def receipt_path(work: Path, profile: str, coverage: bool) -> Path:
-    return work / "reference" / f"machine-{profile}{'' if coverage else '-strict'}.json"
+def receipt_path(work: Path, profile: str, coverage: bool, variant: str = "") -> Path:
+    return work / "reference" / f"machine-{profile}{variant}{'' if coverage else '-strict'}.json"
 
 
 def summarize_journal(path: Path) -> dict:

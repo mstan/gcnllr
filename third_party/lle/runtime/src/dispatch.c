@@ -11,6 +11,7 @@
 #include "cpu/interpreter.h"
 #include "cpu/dispatch_step.h"
 #include "cpu/native_code.h"
+#include "cpu/service_identity.h"
 #include "cpu/timing.h"
 #include "cpu/ipl_wait.h"
 #include "cpu/ipl_math.h"
@@ -40,7 +41,7 @@
 
 static int s_dstats = -1;
 static u64 s_tsc[6];
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_BATCH_DEVICES
 static GcnDeviceBatch s_native_devices;
 static void native_device_progress(void* user,u32 dsp,u32 core,u64 absolute) {
     CPUState* cpu=user;u64 t=s_dstats==1 ? __rdtsc() : 0;
@@ -62,7 +63,7 @@ static void native_device_report(void) {
 }
 #endif
 void gcn_dispatch_flush_devices(CPUState* cpu) {
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_BATCH_DEVICES
     if (s_native_devices.user==cpu) gcn_device_batch_flush(&s_native_devices);
 #else
     (void)cpu;
@@ -520,7 +521,7 @@ static inline void gcn_dispatch_pc_trigger_check(CPUState* ctx) {
  * content-validated module: the real IPL/apploader must have placed the exact
  * expected bytes in MEM1 before its dispatcher is allowed to run. */
 static inline int gcn_dispatch_native(CPUState* ctx) {
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_HLE_IPL
     if (gcn_ipl_wait(ctx) || gcn_ipl_math(ctx)) return 1;
 #endif
     if (!gcn_native_code_is_invalid(ctx->pc) &&
@@ -586,6 +587,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
     static int reported_policy;
     if (!reported_policy) {
         reported_policy = 1;
+        fprintf(stderr,"[services] %s\n",gcn_service_identity());
         gcn_interpreter_capture_begin();
 #ifdef GCNLLR_STATIC_CPU
         fprintf(stderr, "[cpu] policy=static-required; missing native code stops execution\n");
@@ -593,7 +595,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         fprintf(stderr, "[cpu] policy=native-first-fallback; missing native code is logged and interpreted\n");
 #endif
     }
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_BATCH_DEVICES
     if (s_native_devices.user!=ctx) {
         gcn_device_batch_init(&s_native_devices,ctx,native_device_progress);
         static int reported;
@@ -634,7 +636,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
         const char* d = getenv("GCN_CYCLES_DERIVED");
         int derived_req = gcn_debug_server_cosim_enabled() ||
                           ((d && *d && *d != '0') && !getenv("GCN_CYCLES_UNIFORM"));
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_DERIVED_TIMING
         /* The native event-wait service charges actual idle core time. A
          * fixed per-dispatch timing model cannot honor that contract. */
         derived_req = 1;
@@ -813,7 +815,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
                                                dsp_cycles_per_block, s_cycles_uniform,
                                                &dsp_cycles, &ai_cycles, &tb_ticks);
             ppc_decrementer_tick(ctx, tb_ticks);
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_BATCH_DEVICES
             s_tsc[1]+=__rdtsc()-t1;
             gcn_device_batch_add(&s_native_devices,dsp_cycles,ai_cycles,device_cycles,cosim);
 #else
@@ -861,7 +863,7 @@ int gcn_dispatch_run(CPUState* ctx, u32 max_blocks) {
                                            dsp_cycles_per_block, s_cycles_uniform,
                                            &dsp_cycles, &ai_cycles, &tb_ticks);
         ppc_decrementer_tick(ctx, tb_ticks);
-#ifdef GCNLLR_NATIVE_IPL_WAIT
+#ifdef GCNLLR_BATCH_DEVICES
         gcn_device_batch_add(&s_native_devices,dsp_cycles,ai_cycles,device_cycles,cosim);
 #else
         /* Accrues DSP-cycle debt and flushes it at CPU observation points or

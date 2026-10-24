@@ -13,6 +13,8 @@ import sys
 import time
 from common import ROOT, digest, environment, run, work_root, write_json
 from cpu_coverage import add_cpu_options, receipt_path, summarize_journal
+from service_selection import add_service_options, selection, variant_suffix
+from dsp_coverage import summarize_journal as summarize_dsp_journal
 
 MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
 PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
@@ -32,7 +34,7 @@ def request(port: int, command: str, **params):
         return decoded
 
 
-def launch(args, work: Path):
+def launch(args, work: Path, *, coordinate=None):
     env = environment(work, playback=args.playtest)
     paced=args.playtest or args.paced
     env["GCN_AUDIO_MUTE"]="0" if args.playtest else "1"
@@ -45,11 +47,21 @@ def launch(args, work: Path):
     data.mkdir(parents=True, exist_ok=True)
     cpu_mode = "donor-managed"
     if args.profile in MACHINE_PROFILES:
+        # Fail before boot when Windows reserves a requested diagnostics port.
+        with socket.socket() as check:
+            check.bind(("127.0.0.1",args.port))
         if not args.bios:
             raise ValueError("reference run requires --bios")
         bios = args.bios.resolve()
-        receipt = receipt_path(work, args.profile, args.coverage)
+        services = selection(args.profile == "machine-native", args.lle)
+        variant = variant_suffix(args.lle) if args.profile == "machine-native" else ""
+        if args.dsp=="aot":variant+="-dsp-aot"
+        receipt = receipt_path(work, args.profile, args.coverage, variant)
         machine = json.loads(receipt.read_text())
+        if machine.get("dsp_execution") != args.dsp:
+            raise ValueError("DSP provider differs from the requested build; rebuild first")
+        if machine.get("services") != services:
+            raise ValueError("Machine build receipt does not match the requested service composition; rebuild first")
         if machine["native_required"] != (not args.coverage):
             raise ValueError("CPU policy differs from the requested build; rebuild with the same --strict/--coverage option")
         executable = Path(machine["executable"])
@@ -73,6 +85,8 @@ def launch(args, work: Path):
                    GCN_DEBUG_PORT=str(args.port), GCN_RTC_FIXED="803433600",
                    GCN_INTERP_JOURNAL=str(data / "native-misses.jsonl"),
                    GCN_INTERP_LOG_NATIVE_MISSES="1",
+                   GCN_DSP_AOT_CAPTURE=str(data/"dsp-code"),
+                   GCN_DSP_AOT_JOURNAL=str(data/"dsp-aot.jsonl"),
                    GCN_GX_BACKEND="vulkan" if args.gpu else "software")
         if args.playtest:
             env.pop("GCN_RTC_FIXED", None)
@@ -136,6 +150,8 @@ def launch(args, work: Path):
                                       "host_priority": "normal" if paced else "below-normal",
                                       "headless": args.profile not in ("bios-aurora", "machine-native") and not args.gpu and not args.playtest,
                                       "cpu_mode": cpu_mode,
+                                      "services": machine["services"] if args.profile in MACHINE_PROFILES else None,
+                                      "dsp_execution": args.dsp if args.profile in MACHINE_PROFILES else None,
                                       "timing_model": machine.get("timing_model", "unrecorded") if args.profile in MACHINE_PROFILES else "donor-managed",
                                       "qualification": "unverified"})
     print(f"Session: {data}; log: {data / 'run.log'}", flush=True)
@@ -146,6 +162,8 @@ def launch(args, work: Path):
                                    creationflags=getattr(subprocess, "NORMAL_PRIORITY_CLASS" if paced else
                                                          "BELOW_NORMAL_PRIORITY_CLASS", 0))
         try:
+            if coordinate is not None:
+                coordinate(process, data)
             while process.poll() is None:
                 try:
                     process.wait(timeout=15)
@@ -160,8 +178,9 @@ def launch(args, work: Path):
                         process.wait(timeout=30)
                     break
         except BaseException:
-            process.terminate()
-            process.wait()
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
             raise
     result = {"returncode": process.returncode, "wall_seconds": time.monotonic()-start,
               "qualification": "unverified; review frames, liveness, audio and route evidence"}
@@ -172,6 +191,12 @@ def launch(args, work: Path):
             ("journal_complete", "interpreter_instructions", "unique_native_misses", "zero_fallback")}}
         print(f"CPU {cpu_mode}: interpreter instructions={summary['interpreter_instructions']}; "
               f"unique native misses={summary['unique_native_misses']}; journal complete={summary['journal_complete']}", flush=True)
+        if args.dsp=="aot":
+            dsp=summarize_dsp_journal(data/"dsp-aot.jsonl")
+            write_json(data/"dsp-aot-summary.json",dsp)
+            result["dsp_execution"]={"mode":"aot",**dsp}
+            print(f"DSP AOT: native={dsp['native_instructions']}; interpreter={dsp['interpreter_instructions']}; "
+                  f"unique misses={dsp['unique_misses']}; journal complete={dsp['journal_complete']}",flush=True)
     write_json(data / "result.json", result)
     print(f"Exited {process.returncode}; evidence: {data}", flush=True)
     if process.returncode:
@@ -184,17 +209,18 @@ def main():
     inspect = commands.add_parser("inspect")
     inspect.add_argument("--profile", choices=PROFILES)
     build = commands.add_parser("build")
-    build.add_argument("profile", choices=PROFILES)
+    build.add_argument("profile", nargs="?", choices=PROFILES, default="machine-native")
     build.add_argument("--work-root", required=True)
     build.add_argument("--bios", type=Path)
     build.add_argument("--disc", type=Path)
     build.add_argument("--jobs", type=int, default=2)
     build.add_argument("--title", choices=("windwaker",))
     add_cpu_options(build)
+    add_service_options(build)
     test = commands.add_parser("test")
     test.add_argument("--work-root", required=True)
     launch_parser = commands.add_parser("run")
-    launch_parser.add_argument("profile", choices=PROFILES)
+    launch_parser.add_argument("profile", nargs="?", choices=PROFILES, default="machine-native")
     launch_parser.add_argument("--work-root", required=True)
     launch_parser.add_argument("--bios", type=Path)
     launch_parser.add_argument("--disc", type=Path)
@@ -207,6 +233,7 @@ def main():
     launch_parser.add_argument("--playtest", action="store_true")
     launch_parser.add_argument("--paced", action="store_true",help="Automated real-clock/device-audio QA with the audio session muted")
     add_cpu_options(launch_parser)
+    add_service_options(launch_parser)
     misses = commands.add_parser("misses", help="Summarize a session's missing native code and captured pages")
     misses.add_argument("--work-root", required=True)
     misses.add_argument("--session", required=True)
@@ -243,6 +270,7 @@ def main():
         print(json.dumps(summary, indent=2))
         return
     if args.command == "build":
+        selection(args.profile == "machine-native", args.lle)
         if args.profile in ("bios-aurora", "machine-native") and not args.bios:
             parser.error("A native machine build requires --bios for the real firmware route")
         if args.title and (not args.bios or not args.disc or args.profile == "windwaker-comparison"):
@@ -255,6 +283,10 @@ def main():
             if args.title:
                 command += ["--defer-runner"]
             command += ["--coverage" if args.coverage else "--strict"]
+            for group in args.lle:
+                command += ["--lle", group]
+            command += ["--dsp",args.dsp]
+            if args.dsp_aot_dir:command += ["--dsp-aot-dir",args.dsp_aot_dir]
             if args.bios:
                 command += ["--bios", args.bios]
             if args.profile == "bios-aurora":
@@ -280,6 +312,10 @@ def main():
             elif args.profile == "machine-native":
                 command += ["--native-gx-library", library]
             command += ["--coverage" if args.coverage else "--strict"]
+            for group in args.lle:
+                command += ["--lle", group]
+            command += ["--dsp",args.dsp]
+            if args.dsp_aot_dir:command += ["--dsp-aot-dir",args.dsp_aot_dir]
             subprocess.run(list(map(str, command)), env=env, check=True)
     elif args.command == "test":
         ctest = shutil.which("ctest", path=env["PATH"])
@@ -287,6 +323,7 @@ def main():
             log=work / "reference/logs/ctest.log")
         print((work / "reference/logs/ctest.log").read_text())
     elif args.command == "run":
+        selection(args.profile == "machine-native", args.lle)
         if not args.coverage and args.profile == "windwaker-comparison":
             parser.error("--strict applies only to the machine CPU build")
         if args.paced and args.profile=="windwaker-comparison":

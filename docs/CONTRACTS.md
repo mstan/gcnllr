@@ -62,6 +62,19 @@ route. `audio_state` separates optional silent capture counters from actual
 speaker-device counters. A valid nonzero PCM capture is delivery evidence,
 not a fidelity or audible-quality claim.
 
+Compiled `services` identities expose graphics, firmware and clock providers
+independently. The DSP backend has separate native/interpreter/miss counters.
+Native DSP acceptance requires a positive native count as well as zero
+interpreter/miss counts and a complete successful shutdown journal. Build
+receipts and session hashes identify the actual binary; a configuration request
+alone is not execution evidence. See [BIOS-SERVICES.md](BIOS-SERVICES.md).
+
+`input_schedule` queues complete controller states at future VI field edges;
+`input_schedule_state` reports field/pending/applied counts. `checkpoint_field`
+parks at a native dispatch boundary after the requested field and can atomically
+resume a prior checkpoint. Paired runs must use matching field/input records
+and advancing CPU/XFB evidence. These diagnostic parks perturb host timing.
+
 `rel_state` reports catalog size, bindings, calls and rejected identities.
 Native REL eligibility comes from the live OSModuleInfo list and masked
 disc-derived instruction checks. It does not install module bytes or recreate

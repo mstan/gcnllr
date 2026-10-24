@@ -6,6 +6,7 @@ from pathlib import Path
 from common import ROOT, digest, work_root, write_json
 from reference_build import ReferenceBuild
 from cpu_coverage import add_cpu_options
+from service_selection import add_service_options
 
 DISC_SHA256 = "ec2d4ee790f48bee3d4c10feed166370df895f474e8db3f9af3b16ee001436df"
 DOL_SHA256 = "680e347ef8c77739165908cc6a375e5af714f354494daca17a1c34e53c275bec"
@@ -19,10 +20,11 @@ def main():
     parser.add_argument("--aurora-library", type=Path)
     parser.add_argument("--native-gx-library", type=Path)
     add_cpu_options(parser)
+    add_service_options(parser)
     args = parser.parse_args()
     work = work_root(args.work_root)
     build = ReferenceBuild(work, args.jobs, aurora=args.aurora_library, coverage=args.coverage,
-                           native_gx=args.native_gx_library)
+                           native_gx=args.native_gx_library, lle=args.lle,dsp=args.dsp,dsp_aot_dir=args.dsp_aot_dir)
     stamp = json.loads((work / "reference/ipl.json").read_text())
     if digest(args.disc) != DISC_SHA256:
         raise ValueError("This pilot requires the exact GZLE01 revision 0 disc identity")

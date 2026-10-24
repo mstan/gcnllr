@@ -46,6 +46,11 @@ int      dsp_lle_halted(void);
  * peek is dsp_lle_peek_mbox_cpu above (Mailbox::CPU). */
 uint16_t dsp_lle_pc(void);
 uint32_t dsp_lle_peek_mbox_dsp(void);
+typedef struct {
+  uint64_t native_instructions,interpreter_instructions,unique_misses,bindings;
+  uint32_t aot,failed;
+} GcnDspExecutionStats;
+void dsp_lle_execution_stats(GcnDspExecutionStats* out);
 
 /* Consume a pending DSP->CPU interrupt request (1 if one fired since last call). */
 int      dsp_lle_take_interrupt(void);

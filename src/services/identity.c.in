@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: MIT */
+#include "cpu/service_identity.h"
+const char* gcn_service_identity(void) {
+    return "{\"graphics\":\"@GCNLLR_GRAPHICS@\","
+           "\"firmware\":\"@GCNLLR_FIRMWARE@\","
+           "\"clock\":\"@GCNLLR_CLOCK@\"}";
+}

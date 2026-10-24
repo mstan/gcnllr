@@ -6,6 +6,9 @@
   "cpu": "static/native firmware, DOL and content-validated relocatable REL bodies",
   "development_coverage": "native-first interpreter fallback and miss capture by default; --strict selects a separate native-only artifact",
   "graphics": "native retail FIFO frontend and Aurora GPU renderer through the machine C ABI",
-  "hle_scope": "GX command/resource/rendering and host display/input; original machine owns CPU, MEM1, FIFO DMA, PE, VI, disc, cards and audio",
-  "qualification": "in development; actual GPU and machine routes remain unverified; see STATUS.md"
+  "hle_scope": "Build-selected graphics, verified firmware services and device-clock scheduling; machine retains real reset/CPU/MEM1/VI/interrupts/devices/persistence",
+  "services": {"graphics": "HLE", "firmware": "HLE", "clock": "HLE"},
+  "lle_selection": "Repeat --lle graphics|firmware|clock to replace complete groups at build time; optimized internals remain intact",
+  "dsp": "Build-selected --dsp lle (interpreter floor) or aot (offline-generated verified native catalog)",
+  "qualification": "Real BIOS five-screen route tested in all eight provider compositions; firmware/clock captures and PCM exact, graphics differs; strict DSP AOT route has zero CPU/DSP fallback. BIOS delivery remains incomplete and games are parked; see STATUS.md"
 }

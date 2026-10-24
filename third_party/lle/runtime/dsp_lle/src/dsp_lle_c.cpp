@@ -11,6 +11,7 @@
 #include "Core/DSP/DSPTables.h"
 #include "Core/DSP/Interpreter/DSPInterpreter.h"
 #include "Core/DSP/Interpreter/DSPIntTables.h"
+#include "Core/DSP/Aot/Aot.h"
 
 #include <cstdlib>
 #include <cstdio>
@@ -30,6 +31,13 @@ uint8_t* g_dsp_aram = nullptr;
 using namespace DSP;
 
 static DSPCore* g_core = nullptr;
+static void check_aot_failure() {
+  if(g_core && g_core->GetAot() && g_core->GetAot()->GetStats().failed) {
+    g_core->GetAot()->Report();
+    std::fprintf(stderr,"gcnllr: strict DSP AOT miss; stopping without interpreter execution\n");
+    std::exit(2);
+  }
+}
 
 extern "C" {
 
@@ -42,8 +50,16 @@ void dsp_lle_init(const uint8_t* irom_be, const uint8_t* coef_be,
     g_dsp_aram = (uint8_t*)calloc(1, GCN_DSP_LLE_ARAM_SIZE);
 
   g_core = new DSPCore();
+  static bool report_registered=false;
+  if(!report_registered) {
+    report_registered=true;
+    std::atexit([]{if(g_core && g_core->GetAot())g_core->GetAot()->Report();});
+  }
   DSPInitOptions opts;
   opts.core_type = DSPInitOptions::CoreType::Interpreter;
+#ifdef GCNLLR_DSP_AOT
+  opts.core_type = DSPInitOptions::CoreType::AOT;
+#endif
   // ROM files are big-endian 16-bit words; the core wants host-endian u16.
   for (uint32_t i = 0; i < DSP_IROM_SIZE; i++)
     opts.irom_contents[i] = (uint16_t(irom_be[2 * i]) << 8) | irom_be[2 * i + 1];
@@ -51,6 +67,7 @@ void dsp_lle_init(const uint8_t* irom_be, const uint8_t* coef_be,
     opts.coef_contents[i] = (uint16_t(coef_be[2 * i]) << 8) | coef_be[2 * i + 1];
 
   g_core->Initialize(opts);
+  Aot::CaptureCode(g_core->DSPState(),0x8000);
   g_core->Reset();
   // Build the DSPOPCTemplate opcode dispatch table (s_op_table in DSPTables.cpp).
   // Dolphin's HW/DSPLLE/DSPLLE.cpp does this right after Reset(); our C-API port
@@ -112,6 +129,14 @@ uint16_t dsp_lle_pc(void) {
 uint32_t dsp_lle_peek_mbox_dsp(void) {
   return g_core ? g_core->PeekMailbox(Mailbox::DSP) : 0;
 }
+void dsp_lle_execution_stats(GcnDspExecutionStats* out) {
+  std::memset(out,0,sizeof(*out));if(!g_core)return;
+  out->interpreter_instructions=g_core->GetInterpreter().InterpretedInstructions();
+  if(const auto* aot=g_core->GetAot()) {
+    const auto& s=aot->GetStats();out->aot=1;out->failed=s.failed;
+    out->native_instructions=s.native;out->unique_misses=s.misses;out->bindings=s.bindings;
+  }
+}
 
 uint8_t* dsp_lle_aram(void) { return g_dsp_aram; }
 uint32_t dsp_lle_aram_size(void) { return GCN_DSP_LLE_ARAM_SIZE; }
@@ -163,6 +188,7 @@ void dsp_lle_update(int ppc_cycles) {
       budget += (uint64_t)dsp_cycles;
       auto t0 = std::chrono::steady_clock::now();
       g_core->RunCycles(dsp_cycles);
+      check_aot_failure();
       auto t1 = std::chrono::steady_clock::now();
       wall_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
       if (st.GetAnalyzer().IsIdleSkip(st.pc))
@@ -195,6 +221,7 @@ void dsp_lle_update(int ppc_cycles) {
       return;
     }
     g_core->RunCycles(dsp_cycles);
+    check_aot_failure();
   }
 }
 

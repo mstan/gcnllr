@@ -24,8 +24,9 @@ class CpuDevelopmentLoop(unittest.TestCase):
         for build, required in ((dev, False), (strict, True)):
             build.native_required, build.native_gx, build.aurora = required, True, None
             build.build, build.suffix = work, ".exe"
-        self.assertEqual(dev.runner.name, "gcnllr-native.exe")
-        self.assertEqual(strict.runner.name, "gcnllr-native-strict.exe")
+            build.variant = "-optimized"
+        self.assertEqual(dev.runner.name, "gcnllr-native-optimized.exe")
+        self.assertEqual(strict.runner.name, "gcnllr-native-optimized-strict.exe")
 
     def test_missing_truncated_or_inconsistent_evidence_cannot_pass(self):
         with tempfile.TemporaryDirectory() as folder:

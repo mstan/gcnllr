@@ -24,6 +24,9 @@ public:
   Interpreter& operator=(Interpreter&&) = delete;
 
   void Step();
+  void StepAfterExceptions();
+  void CompleteInstruction();
+  u64 InterpretedInstructions() const {return m_interpreted_instructions;}
 
   // If these simply return the same number of cycles as was passed into them,
   // chances are that the DSP is halted.
@@ -239,6 +242,7 @@ private:
   void ZeroWriteBackLogPreserveAcc(u8 acc);
 
   DSPCore& m_dsp_core;
+  u64 m_interpreted_instructions=0;
 
   static constexpr size_t WRITEBACK_LOG_SIZE = 5;
   std::array<u16, WRITEBACK_LOG_SIZE> m_write_back_log{};

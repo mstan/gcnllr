@@ -8,7 +8,7 @@
 #include "memory/memory.h"
 #include "trace/trace.h"
 #include "debug/rings.h"
-#ifdef GCNLLR_NATIVE_GX
+#ifdef GCNLLR_BATCH_DEVICES
 #include "dispatch/dispatch.h"
 #include "gp/gp.h"
 #endif
@@ -76,7 +76,7 @@ static void warn_unmapped(u32 addr, int is_write, u32 pc) {
 }
 
 static u64 mmio_ext_read(CPUState* cpu, u32 ea, u8 size) {
-#ifdef GCNLLR_NATIVE_GX
+#ifdef GCNLLR_BATCH_DEVICES
     gcn_dispatch_flush_devices(cpu);
 #endif
     GcnMmioBus* bus = (GcnMmioBus*)cpu->external_user_data;
@@ -96,7 +96,7 @@ static u64 mmio_ext_read(CPUState* cpu, u32 ea, u8 size) {
 static void mmio_ext_write(CPUState* cpu, u32 ea, u64 value, u8 size) {
     GcnMmioBus* bus = (GcnMmioBus*)cpu->external_user_data;
     ea = mmio_canonical(ea);
-#ifdef GCNLLR_NATIVE_GX
+#ifdef GCNLLR_BATCH_DEVICES
     /* FIFO writes enqueue ordered bytes. Their bounded native consumer owns
      * execution; register changes and every read observe preceding clocks. */
     if (ea<GCN_GP_BASE || ea>=GCN_GP_BASE+GCN_GP_SIZE)

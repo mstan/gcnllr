@@ -16,6 +16,20 @@ void gcn_si_set_irq(GcnSi* si, GcnSiIrqFn fn, void* user) {
 /* Debug-server singleton (mirrors vi.c's s_vi / gcn_vi_xfb_info): the debug
  * server has no other handle to the live SI instance boot.c owns. */
 static GcnSi* s_si = NULL;
+typedef struct {u64 field;GcnSiPadInput input;} ScheduledInput;
+static ScheduledInput s_inputs[64];
+static u32 s_input_head,s_input_count;
+static u64 s_input_field,s_inputs_applied;
+
+int gcn_si_debug_schedule_input(u64 field,const GcnSiPadInput* input) {
+    if (!s_si || !input || field<=s_input_field || s_input_count==64) return 0;
+    if (s_input_count && field<=s_inputs[(s_input_head+s_input_count-1)%64].field) return 0;
+    s_inputs[(s_input_head+s_input_count)%64]=(ScheduledInput){field,*input};
+    s_input_count++;return 1;
+}
+void gcn_si_debug_schedule_state(u64* field,u32* pending,u64* applied) {
+    *field=s_input_field;*pending=s_input_count;*applied=s_inputs_applied;
+}
 
 /* Standard-controller pad report (SI_DeviceGCController.cpp:168-236, reporting
  * mode 3 = the power-on default, SI_DeviceGCController.h). MapPadStatus packs
@@ -86,6 +100,7 @@ void gcn_si_init(GcnSi* si) {
     si->poll = GCN_SI_POLL_DEFAULT;
     si->next_poll_halfline = GCN_SI_NUM_HALF_LINES_FOR_POLL;
     s_si = si;   /* register for the debug-surface set_input/get_input accessors */
+    s_input_head=s_input_count=0;s_input_field=s_inputs_applied=0;
 }
 
 void gcn_si_set_input(GcnSi* si, const GcnSiPadInput* input) {
@@ -105,6 +120,8 @@ int gcn_si_debug_set_input(int have_buttons, u32 buttons,
                             int have_trigger_r, u32 trigger_r,
                             int reset) {
     if (!s_si) return 0;
+    /* A live/manual input change takes ownership back from diagnostic playback. */
+    s_input_head=s_input_count=0;
     if (reset) {
         gcn_si_reset_input(s_si);
         return 1;
@@ -166,6 +183,13 @@ static void si_update_interrupts(GcnSi* si) {
  * si_update_interrupts, hence sits after it. */
 void gcn_si_beam_poll(void* user, u32 half_line_count, int is_at_field_boundary) {
     GcnSi* si = (GcnSi*)user;
+    if (is_at_field_boundary) {
+        s_input_field++;
+        while (s_input_count && s_inputs[s_input_head].field<=s_input_field) {
+            si->input=s_inputs[s_input_head].input;s_inputs_applied++;
+            s_input_head=(s_input_head+1)%64;s_input_count--;
+        }
+    }
 
     if (half_line_count == si->next_poll_halfline) {
         si_poll(si);

@@ -27,7 +27,16 @@ void gcn_native_gx_machine_init(CPUState* cpu,GcnCp* cp,GcnPe* pe) {
     (void)pe;machine_cpu=cpu;
     gcn_native_fifo_init(&fifo,cpu,cp,gcn_native_gx_machine_fifo);
 }
-static void bp(void* user,uint32_t reg,uint32_t value) { (void)user;gcn_gx_native_bp(reg,value); }
+static void bp(void* user,uint32_t reg,uint32_t value) {
+    (void)user;
+#ifdef GCNLLR_NATIVE_GX
+    gcn_gx_native_bp(reg,value);
+#else
+    /* Display/input still use Aurora when the cooperating LLE graphics
+     * modules own FIFO/CP/XF/BP/raster/PE. No retail command reaches this DLL. */
+    (void)reg;(void)value;failed=1;
+#endif
+}
 static int memory_epoch(void* user,uint32_t address,uint32_t size,uint64_t* epoch) {
     return gcn_mem_write_epoch((CPUState*)user,address,size,epoch);
 }

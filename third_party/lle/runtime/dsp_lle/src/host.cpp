@@ -8,6 +8,7 @@
 
 #include "Core/DSP/DSPAnalyzer.h"
 #include "Core/DSP/DSPCore.h"
+#include "Core/DSP/Aot/Aot.h"
 #include "Common/Hash.h"
 
 #include <cstdint>
@@ -92,6 +93,7 @@ void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size)
   if (ptr)
     state.SetIRAMCRC(Common::HashAdler32(ptr, size));
   dsp.ClearIRAM();               // no-op under the interpreter
+  Aot::CaptureCode(state,0);
   state.GetAnalyzer().Analyze(state);  // re-scan the freshly loaded ucode
 }
 }  // namespace DSP::Host

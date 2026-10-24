@@ -7,6 +7,7 @@
 #include "Common/Logging/Log.h"
 
 #include "Core/DSP/DSPTables.h"
+#include "Core/DSP/Aot/Aot.h"
 
 namespace DSP
 {
@@ -78,6 +79,7 @@ u16 SDSP::PeekInstruction() const
 
 void SDSP::SkipInstruction()
 {
+  if(auto* aot=m_dsp_core.GetAot();aot && aot->SkipKnownInstruction())return;
   pc += GetOpTemplate(PeekInstruction())->size;
 }
 }  // namespace DSP

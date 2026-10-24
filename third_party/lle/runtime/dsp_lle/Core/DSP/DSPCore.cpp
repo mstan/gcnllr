@@ -20,6 +20,7 @@
 #include "Core/DSP/DSPAnalyzer.h"
 #include "Core/DSP/DSPHost.h"
 #include "Core/DSP/Interpreter/DSPInterpreter.h"
+#include "Core/DSP/Aot/Aot.h"
 #include "Core/DSP/Jit/DSPEmitterBase.h"
 
 namespace DSP
@@ -432,6 +433,14 @@ bool DSPCore::Initialize(const DSPInitOptions& opts)
   // Initialize JIT, if necessary
   if (opts.core_type == DSPInitOptions::CoreType::JIT64)
     m_dsp_jit = JIT::CreateDSPEmitter(*this);
+  if (opts.core_type == DSPInitOptions::CoreType::AOT) {
+#ifdef GCNLLR_DSP_AOT_STRICT
+    constexpr bool strict=true;
+#else
+    constexpr bool strict=false;
+#endif
+    m_dsp_aot=std::make_unique<Aot::Engine>(*this,Aot::GetCatalog(),strict);
+  }
 
   m_dsp_cap.reset(opts.capture_logger);
 
@@ -447,6 +456,7 @@ void DSPCore::Shutdown()
   m_core_state = State::Stopped;
 
   m_dsp_jit.reset();
+  m_dsp_aot.reset();
   m_dsp.Shutdown();
   m_dsp_cap.reset();
 }
@@ -455,6 +465,7 @@ void DSPCore::Shutdown()
 // Handle state changes and stepping.
 int DSPCore::RunCycles(int cycles)
 {
+  if(m_dsp_aot && m_core_state==State::Running)return m_dsp_aot->RunCycles(cycles);
   if (m_dsp_jit)
   {
     return m_dsp_jit->RunCycles(static_cast<u16>(cycles));
@@ -478,7 +489,8 @@ int DSPCore::RunCycles(int cycles)
       if (m_core_state != State::Stepping)
         continue;
 
-      m_dsp_interpreter->Step();
+      if(m_dsp_aot)m_dsp_aot->StepOnce();
+      else m_dsp_interpreter->Step();
       cycles--;
       break;
     case State::Stopped:
@@ -502,6 +514,7 @@ void DSPCore::Reset()
 
 void DSPCore::ClearIRAM()
 {
+  if(m_dsp_aot)m_dsp_aot->BindIRAM();
   if (!m_dsp_jit)
     return;
 

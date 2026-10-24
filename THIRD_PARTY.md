@@ -24,6 +24,13 @@ directory, build/host portability integration and gcnllr-facing diagnostics.
 The old shell generation scripts are historical imported source, not the
 supported bootstrap workflow. Use tools/reference_build.py.
 
+The new portable DSP AOT engine and offline compiler specialize the vendored
+Dolphin DSP semantic operators; they do not import a JIT emitter. New engine,
+generator and synthetic fixtures are MIT, while modified DSP semantic/core
+files retain their original GPL notices. Generated private catalogs and all
+firmware-derived words remain outside source control. The combined binary
+retains the DSP's applicable GPL terms. See docs/DSP-AOT.md.
+
 ## Aurora
 
 `third_party/aurora` is the upstream MIT renderer/service foundation at the

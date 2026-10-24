@@ -67,14 +67,24 @@ void Interpreter::ExecuteInstruction(const UDSPInstruction inst)
 
 void Interpreter::Step()
 {
-  auto& state = m_dsp_core.DSPState();
-
   m_dsp_core.CheckExceptions();
+  StepAfterExceptions();
+}
+
+void Interpreter::StepAfterExceptions()
+{
+  auto& state = m_dsp_core.DSPState();
+  m_interpreted_instructions++;
   state.AdvanceStepCounter();
 
   const u16 opc = state.FetchInstruction();
   ExecuteInstruction(UDSPInstruction{opc});
+  CompleteInstruction();
+}
 
+void Interpreter::CompleteInstruction()
+{
+  auto& state = m_dsp_core.DSPState();
   const auto pc = state.pc;
   if (state.GetAnalyzer().IsLoopEnd(static_cast<u16>(pc - 1)))
     HandleLoop();

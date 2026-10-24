@@ -17,7 +17,45 @@ native-first execution with interpreter fallback, durable content-based miss
 capture and session summaries. `--strict` selects a separate retained executable
 and build receipt that stops before interpreting a miss. Final acceptance still
 requires zero fallback; development fallback is not a speed or correctness pass.
-Native DSP execution is deferred under `beads-dvy.1.2`, after the BIOS gate.
+Native DSP AOT is now implemented under `beads-dvy.1.2` as current BIOS work.
+It is explicit `--dsp aot`; the functioning DSP interpreter remains selectable.
+See [DSP-AOT.md](docs/DSP-AOT.md) for reproducible generation and checked scope.
+
+The optimized BIOS is the CLI default. Independent build-time graphics,
+firmware and clock provider groups preserve HLE internals and permit mixed
+compositions. All eight strict CPU configurations complete a fixed-field
+five-screen BIOS route with zero interpreter/native misses. Firmware and clock
+substitution gives exact captures and PCM; graphics differs visibly and its
+visual equivalence remains open. Actual compiled identities and separate build
+receipts prevent a request from silently selecting another composition.
+See [BIOS-SERVICES.md](docs/BIOS-SERVICES.md).
+
+The real DSP AOT BIOS route executes 565,765,101 native DSP instructions with
+zero CPU/DSP fallback or misses. Its five captures and captured 30-second PCM
+are byte-identical to the interpreter run. Public synthetic native execution
+and exhaustive decoder checks pass. This is bounded correctness evidence.
+Paced `bios-aot-delivery49` passes its 20-second cube interval at 59.96 VI Hz
+with zero underruns/drops or presentation intervals over 25 ms. The card
+interval still FAILS at 46.82 Hz with 947 underruns. Pristine BIOS acceptance
+remains incomplete. No game work was performed for this service-composition
+and DSP implementation.
+
+Final service/AOT regression: `bios-contract-aot51-*` completes all eight mixed
+compositions with zero CPU/DSP fallback or misses (565–579 million native DSP
+instructions each), exact firmware/clock frame/PCM comparisons and the same
+open graphics differences. Fixed an actual mixed-build defect where clock
+observation barriers were tied to the graphics provider. The current ROM-free
+suite passes 52/52 checks (latest 4.70 seconds); this supersedes the historical test
+counts below.
+
+The ordinary no-profile CLI build is rebuilt and `bios-default52` completes all
+five screens with zero CPU interpreter execution/misses. Its frames and PCM
+match the strict AOT matrix baseline exactly. BIOS exception-vector generation
+now uses a separate BIOS-only directory, excluding an older cached title-vector
+module from preparation and linkage. The native GPU library remains byte-identical.
+`bios-aot-isolated53-h-h-h` verifies the isolated BIOS-only strict CPU/DSP AOT
+build: 565,765,101 native DSP instructions, zero CPU/DSP fallback or misses,
+and exact five-screen/PCM agreement with the ordinary default.
 
 The ROM-free suite passes 47/47 checks. The shared production dispatch policy
 is exercised with a synthetic native -> missing instruction -> native route:

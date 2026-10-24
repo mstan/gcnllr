@@ -9,6 +9,7 @@ import shutil
 import sys
 from common import ROOT, digest, environment, run, work_root, write_json
 from cpu_coverage import add_cpu_options, receipt_path
+from service_selection import add_service_options, selection, variant_suffix
 
 
 def validate_lowmem(data: bytes) -> None:
@@ -24,7 +25,8 @@ def validate_handoff(data: bytes, descrambled: bytes) -> None:
 
 class ReferenceBuild:
     def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
-                 coverage: bool = True, native_gx: Path | None = None):
+                 coverage: bool = True, native_gx: Path | None = None, lle=(),
+                 dsp: str = "lle", dsp_aot_dir: Path | None = None):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -36,6 +38,12 @@ class ReferenceBuild:
         self.coverage = coverage
         self.native_required = not coverage
         self.native_gx = native_gx
+        self.services = selection(bool(native_gx), lle)
+        self.variant = variant_suffix(lle) if native_gx else ""
+        if dsp not in ("lle","aot"):raise ValueError("DSP must be lle or aot")
+        self.dsp=dsp
+        self.dsp_aot_dir=dsp_aot_dir.resolve() if dsp_aot_dir else None
+        if dsp=="aot":self.variant+="-dsp-aot"
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
         if not self.cmake:
@@ -56,6 +64,8 @@ class ReferenceBuild:
         args += [f"-DGCNLLR_STATIC_CPU={'OFF' if bootstrap or self.coverage else 'ON'}"]
         self.native_required = not (bootstrap or self.coverage)
         args += [f"-DGCNLLR_HOST={'NATIVE' if self.native_gx else 'AURORA' if self.aurora else 'REFERENCE'}"]
+        args += [f"-DGCNLLR_DSP={self.dsp.upper()}",f"-DGCNLLR_DSP_AOT_DIR={self.dsp_aot_dir or ''}"]
+        args += [f"-DGCNLLR_{group.upper()}={provider}" for group, provider in self.services.items()]
         if self.native_gx:
             args += [f"-DGCNLLR_NATIVE_GX_LIBRARY={self.native_gx}"]
         if self.aurora:
@@ -67,9 +77,8 @@ class ReferenceBuild:
                      f"-DCMAKE_MAKE_PROGRAM={toolchain / 'ninja.exe'}"]
         if generated:
             args += [f"-DGCN_GENERATED_DIR={generated}"]
-            vector_receipt = self.base / "vectors/identity.json"
-            if vector_receipt.is_file():
-                args += [f"-DGCNLLR_VECTORS_DIR={vector_receipt.parent}"]
+            vector_receipt = self.base / ("vectors" if title else "vectors-bios") / "identity.json"
+            args += [f"-DGCNLLR_VECTORS_DIR={vector_receipt.parent if vector_receipt.is_file() else ''}"]
         args += [f"-DGCN_TITLE_GENERATED_DIR={title or ''}", f"-DGCN_TITLE_DOL={dol or ''}"]
         boot_module = self.base / "bootmodules/module"
         args += [f"-DGCN_OVERLAY_GENERATED_DIR={boot_module if generated and title and (boot_module / 'overlay_module_tables.inc').is_file() else ''}"]
@@ -83,22 +92,31 @@ class ReferenceBuild:
             expected = f"GCNLLR_STATIC_CPU:BOOL={'ON' if self.native_required else 'OFF'}"
             if expected not in cache.splitlines():
                 raise ValueError("Configure the requested CPU policy before compiling its runner/receipt")
+            for group, provider in self.services.items():
+                if f"GCNLLR_{group.upper()}:STRING={provider}" not in cache.splitlines():
+                    raise ValueError("Configure the requested service composition before compiling its receipt")
+            if f"GCNLLR_DSP:STRING={self.dsp.upper()}" not in cache.splitlines():
+                raise ValueError("Configure the requested DSP provider before compiling its receipt")
         args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
         if target:
             args += ["--target", target]
         self.command("compile-" + (target or "all"), args)
         if target == "gcn_boot":
             profile = "machine-native" if self.native_gx else "bios-aurora" if self.aurora else "reference"
-            write_json(receipt_path(self.work, profile, not self.native_required), {
+            write_json(receipt_path(self.work, profile, not self.native_required, self.variant), {
                 "profile": profile, "native_required": self.native_required,
                 "executable": str(self.runner), "sha256": digest(self.runner),
                 "generated_profile": "RELEASE", "dsp_lto": True,
-                "timing_model": "derived-native-ipl-services-device-batch1024" if self.native_gx else "reference-dispatch",
+                "services": self.services,
+                "dsp_execution": self.dsp,
+                "dsp_catalog": json.loads((self.dsp_aot_dir/"identity.json").read_text()) if self.dsp=="aot" else None,
+                "timing_model": "instruction-derived; clock="+self.services["clock"],
                 "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None})
 
     @property
     def runner(self) -> Path:
         name = "gcnllr-native" if self.native_gx else "gcnllr-bios-aurora" if self.aurora else "gcnllr-reference"
+        name += self.variant
         if self.native_required:
             name += "-strict"
         return self.build / "reference/runtime" / (name + self.suffix)
@@ -131,7 +149,7 @@ class ReferenceBuild:
             if previous.get("identity") == identity and (generated / "generated.h").is_file():
                 from prepare_vectors import prepare
                 compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
-                prepare(self.work, compiler, generated.parents[1] / "lowmem.bin", self.jobs)
+                prepare(self.work, compiler, generated.parents[1] / "lowmem.bin", self.jobs,bios_only=True)
                 if link:
                     self.configure(generated)
                     self.compile("gcn_boot")
@@ -176,7 +194,7 @@ class ReferenceBuild:
                            "real_bs1_dma": "passed", "installed_syscall_vector": "passed"})
         from prepare_vectors import prepare
         compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
-        prepare(self.work, compiler, lowmem, self.jobs)
+        prepare(self.work, compiler, lowmem, self.jobs,bios_only=True)
         if link:
             self.configure(generated)
             self.compile("gcn_boot")
@@ -191,12 +209,23 @@ def main():
     parser.add_argument("--aurora-library", type=Path)
     parser.add_argument("--native-gx-library", type=Path)
     add_cpu_options(parser)
+    add_service_options(parser)
     parser.add_argument("--defer-runner", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     build = ReferenceBuild(work_root(args.work_root), args.jobs, not args.software,
-                           args.aurora_library, args.coverage, args.native_gx_library)
+                           args.aurora_library, args.coverage, args.native_gx_library, args.lle,
+                           args.dsp,args.dsp_aot_dir)
+    if args.dsp=="aot" and not args.dsp_aot_dir:
+        if not args.bios or not args.native_gx_library:
+            parser.error("Automatic DSP discovery requires --bios and --native-gx-library; otherwise supply --dsp-aot-dir")
+        # Bootstrap the actual CPU/firmware first, with the functioning DSP
+        # floor. This discovery run is not native DSP acceptance evidence.
+        floor=ReferenceBuild(build.work,args.jobs,not args.software,native_gx=args.native_gx_library,coverage=args.coverage)
+        floor.configure();floor.compile();floor.firmware(args.bios.resolve())
+        from prepare_dsp import prepare
+        build.dsp_aot_dir=prepare(build.work,args.bios.resolve(),jobs=args.jobs,library=args.native_gx_library)
     build.configure()
     build.compile()
     if args.bios:

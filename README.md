@@ -15,6 +15,15 @@ or inherited architecture requirement. Substantial donor forks are permitted.
 The current products and experiments are described in STATUS.md; their present
 shape does not constrain the final architecture.
 
+The normal Windows CLI now defaults to the optimized BIOS infrastructure.
+Independent `--lle graphics`, `--lle firmware` and `--lle clock` build choices
+replace whole service groups while preserving the optimized implementations.
+All eight compositions boot the checked BIOS route. See
+[BIOS service composition](docs/BIOS-SERVICES.md) for evidence and open visual
+differences, and [DSP AOT](docs/DSP-AOT.md) for static native audio execution.
+BIOS speed qualification remains incomplete; Wind Waker and other games are
+parked.
+
 This is an engineering project. Build success, firmware boot, a game scene and
 full-game compatibility are separate claims. Read [STATUS.md](STATUS.md) for
 what has actually been checked.

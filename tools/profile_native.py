@@ -13,6 +13,7 @@ from ctypes import wintypes as w
 import json
 import mmap
 import os
+import re
 import platform
 from pathlib import Path
 import struct
@@ -106,7 +107,7 @@ def main():
             if not psapi.GetModuleFileNameExW(process,handle,name,len(name)) or not psapi.GetModuleInformation(process,handle,c.byref(info),c.sizeof(info)):continue
             modules.append({'base':info.base,'size':info.size,'path':name.value})
         executable=Path(modules[0]['path'])
-        if executable.stem.removesuffix('-strict') not in ('gcnllr-native','gcnllr-bios-aurora','gcnllr-reference') or executable.suffix!='.exe':
+        if not re.fullmatch(r'gcnllr-(?:native(?:-optimized(?:-lle-graphics)?(?:-lle-firmware)?(?:-lle-clock)?)?|bios-aurora|reference)(?:-dsp-aot)?(?:-strict)?',executable.stem) or executable.suffix!='.exe':
             raise ValueError('Refusing to suspend a process outside our BIOS products')
         snap=kernel.CreateToolhelp32Snapshot(4,0);candidates=[]
         if snap==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())

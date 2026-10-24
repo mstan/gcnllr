@@ -22,6 +22,14 @@ The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.
 
+The optimized Windows CLI is now the default, with independent build-time
+`graphics`, `firmware` and `clock` provider groups. HLE implementations retain
+their optimizations; selecting LLE replaces the cooperating provider group.
+All eight compositions boot the checked real BIOS route. Exact firmware/clock
+comparisons and unresolved graphics differences are recorded in
+[BIOS-SERVICES.md](BIOS-SERVICES.md). [DSP-AOT.md](DSP-AOT.md) documents the
+additional static native DSP execution choice and its interpreter floor.
+
 Owner-authorized development builds now default to native-first execution with
 interpreter fallback and miss capture (`GCNLLR_STATIC_CPU=OFF`). Missing code is
 recorded by PC and page content identity; execution returns to native dispatch

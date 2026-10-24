@@ -230,5 +230,8 @@ int gcn_si_debug_set_input(int have_buttons, u32 buttons,
 /* Current injected pad state of the registered SI instance. Returns 0 (out
  * left neutral) if none is registered yet. */
 int gcn_si_debug_get_input(GcnSiPadInput* out);
+/* Diagnostic playback through real SI reports; ordered future VI fields. */
+int gcn_si_debug_schedule_input(u64 field, const GcnSiPadInput* input);
+void gcn_si_debug_schedule_state(u64* field, u32* pending, u64* applied);
 
 #endif /* GCN_SI_SI_H */

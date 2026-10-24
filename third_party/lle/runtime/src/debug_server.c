@@ -27,6 +27,7 @@
 #include "debug/snapshot.h"  /* SNAPSHOT_RESUME: GCN_SNAPSHOT_SAVE hooks the checkpoint park below */
 #include "cpu/interpreter.h"
 #include "cpu/native_code.h"
+#include "cpu/service_identity.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -60,6 +61,8 @@ static u32      s_cosim_stop_pc;
 static int      s_checkpoint_armed;
 static int      s_checkpoint_parked;
 static u32      s_checkpoint_pc;
+static int      s_checkpoint_have_field;
+static u32      s_checkpoint_field;
 static int      s_checkpoint_have_gpr;
 static u32      s_checkpoint_gpr;
 static u32      s_checkpoint_gpr_value;
@@ -307,7 +310,7 @@ static void handle_line(Client* c, const char* line) {
             "{\"ok\":true,\"armed\":%s,\"parked\":%s,\"pc\":%u,"
             "\"have_gpr\":%s,\"gpr\":%u,\"gpr_value\":%u,"
             "\"have_lr\":%s,\"lr\":%u,"
-            "\"live_pc\":%u,\"block\":%llu}\n",
+            "\"live_pc\":%u,\"block\":%llu,\"have_field\":%s,\"field\":%u}\n",
             s_checkpoint_armed ? "true" : "false",
             s_checkpoint_parked ? "true" : "false",
             s_checkpoint_pc,
@@ -315,7 +318,19 @@ static void handle_line(Client* c, const char* line) {
             s_checkpoint_gpr, s_checkpoint_gpr_value,
             s_checkpoint_have_lr ? "true" : "false", s_checkpoint_lr,
             cpu ? cpu->pc : 0u,
-            (unsigned long long)gcn_ring_block_index());
+            (unsigned long long)gcn_ring_block_index(),
+            s_checkpoint_have_field ? "true" : "false",s_checkpoint_field);
+    }
+    else if (!strcmp(cmd, "checkpoint_field")) {
+        u32 field=0;
+        if (!json_uint(line,"field",&field) || field<=gcn_vi_get_field_count()) {
+            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"field must be in the future\"}\n");
+        } else {
+            s_checkpoint_have_field=1;s_checkpoint_field=field;
+            s_checkpoint_have_gpr=s_checkpoint_have_lr=0;
+            s_checkpoint_armed=1;s_checkpoint_parked=0;
+            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"field\":%u,\"armed\":true}\n",field);
+        }
     }
     else if (!strcmp(cmd, "checkpoint_arm")) {
         u32 pc = 0, gpr = 0, gpr_value = 0, lr = 0;
@@ -334,6 +349,7 @@ static void handle_line(Client* c, const char* line) {
                 "{\"ok\":false,\"error\":\"resume the current checkpoint before arming another\"}\n");
         } else {
             s_checkpoint_pc = pc;
+            s_checkpoint_have_field = 0;
             s_checkpoint_have_gpr = have_gpr;
             s_checkpoint_gpr = gpr;
             s_checkpoint_gpr_value = gpr_value;
@@ -378,6 +394,7 @@ static void handle_line(Client* c, const char* line) {
              * interval without an arm-after-resume race.
              */
             s_checkpoint_pc = pc;
+            s_checkpoint_have_field = 0;
             s_checkpoint_have_gpr = have_gpr;
             s_checkpoint_gpr = gpr;
             s_checkpoint_gpr_value = gpr_value;
@@ -705,6 +722,8 @@ static void handle_line(Client* c, const char* line) {
             (unsigned)dsp_lle_peek_mbox_dsp(), (unsigned)dsp_lle_peek_mbox_cpu());
     }
     else if (!strcmp(cmd, "execution_state")) {
+        GcnDspExecutionStats dsp_execution;
+        gcn_dsp_flush();dsp_lle_execution_stats(&dsp_execution);
         /* This query is pumped on the emulation thread. Two endpoint reads
          * distinguish its CPU consumption from elapsed waiting/preemption,
          * without a timer or sampling call in the execution hot path. */
@@ -717,12 +736,16 @@ static void handle_line(Client* c, const char* line) {
             "{\"ok\":true,\"interpreter_instructions\":%llu,"
             "\"unique_native_misses\":%llu,\"invalid_native_pages\":%u,"
             "\"cpu_cycles\":%llu,\"pc\":%u,\"host_thread_cpu_available\":%s,"
-            "\"host_thread_cpu_ns\":%llu}\n",
+            "\"host_thread_cpu_ns\":%llu,\"services\":%s,"
+            "\"dsp_backend\":\"%s\",\"dsp_native_instructions\":%llu,"
+            "\"dsp_interpreter_instructions\":%llu,\"dsp_native_misses\":%llu}\n",
             (unsigned long long)gcn_interpreter_instruction_count(),
             (unsigned long long)gcn_interpreter_unique_miss_count(),
             gcn_native_code_invalid_page_count(),
             (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0,
-            host_time_available ? "true" : "false",(unsigned long long)host_cpu_ns);
+            host_time_available ? "true" : "false",(unsigned long long)host_cpu_ns,gcn_service_identity(),
+            dsp_execution.aot ? "aot":"lle",(unsigned long long)dsp_execution.native_instructions,
+            (unsigned long long)dsp_execution.interpreter_instructions,(unsigned long long)dsp_execution.unique_misses);
     }
     else if (!strcmp(cmd, "rel_state")) {
         GcnRelStats state;
@@ -886,6 +909,26 @@ static void handle_line(Client* c, const char* line) {
             }
         }
     }
+    else if (!strcmp(cmd, "input_schedule_state")) {
+        u64 field,applied;u32 pending;
+        gcn_si_debug_schedule_state(&field,&pending,&applied);
+        n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"field\":%llu,\"pending\":%u,\"applied\":%llu}\n",
+            (unsigned long long)field,pending,(unsigned long long)applied);
+    }
+    else if (!strcmp(cmd, "input_schedule")) {
+        u32 field=0,buttons=0,x=128,y=128;
+        GcnSiPadInput input=GCN_SI_PAD_INPUT_NEUTRAL;
+        if (!json_uint(line,"field",&field) || !json_uint(line,"buttons",&buttons) ||
+            !json_uint(line,"stick_x",&x) || !json_uint(line,"stick_y",&y) ||
+            buttons>65535 || x>255 || y>255) {
+            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"need future field, buttons and both stick axes\"}\n");
+        } else {
+            input.buttons=(u16)buttons;input.stick_x=(u8)x;input.stick_y=(u8)y;
+            if (!gcn_si_debug_schedule_input(field,&input))
+                n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"input queue full, field past or out of order\"}\n");
+            else n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"field\":%u}\n",field);
+        }
+    }
     else if (!strcmp(cmd, "set_input")) {
         /* Debug-surface pad injection (ROADMAP M3/M4): drives the menu through
          * the SI model instead of the hardcoded-neutral report. Every field is
@@ -987,6 +1030,7 @@ int gcn_debug_server_start(const GcnDebugCtx* ctx) {
     s_checkpoint_armed = 0;
     s_checkpoint_parked = 0;
     s_checkpoint_pc = 0;
+    s_checkpoint_have_field=0;s_checkpoint_field=0;
     s_checkpoint_have_gpr = 0;
     s_checkpoint_gpr = 0;
     s_checkpoint_gpr_value = 0;
@@ -1117,9 +1161,11 @@ int gcn_debug_server_cosim_enabled(void) { return s_cosim_enabled; }
 
 int gcn_debug_server_checkpoint_before_block(void) {
     CPUState* cpu = s_ctx.cpu;
-    if (!s_enabled || !s_checkpoint_armed || !cpu ||
-        cpu->pc != s_checkpoint_pc)
+    if (!s_enabled || !s_checkpoint_armed || !cpu)
         return !s_quit;
+    if (s_checkpoint_have_field) {
+        if (gcn_vi_get_field_count()<s_checkpoint_field) return !s_quit;
+    } else if (cpu->pc!=s_checkpoint_pc) return !s_quit;
     if (s_checkpoint_have_gpr &&
         cpu->gpr[s_checkpoint_gpr] != s_checkpoint_gpr_value)
         return !s_quit;

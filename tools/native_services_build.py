@@ -52,7 +52,9 @@ def build(work: Path, jobs=2, backend="auto"):
         source=directory / "_deps/dawn_prebuilt-src/bin" / name
         if not source.is_file():
             raise FileNotFoundError(f"Pinned GPU shader runtime missing: {source}")
-        shutil.copyfile(source,library.parent / name)
+        destination=library.parent/name
+        if not destination.is_file() or digest(destination)!=digest(source):
+            shutil.copyfile(source,destination)
     write_json(work / "native-services/build.json",{
         "library":str(library),"sha256":digest(library),"dependency_commit":source_pin,
         "gpu_backend":backend,
