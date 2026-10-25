@@ -5,6 +5,7 @@
 #include "Core/DSP/DSPCore.h"
 
 #include <atomic>
+#include <stdexcept>
 
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
@@ -290,9 +291,10 @@ const u8* SDSP::IDMAIn(u16 dsp_addr, u32 addr, u32 size)
 
 const u8* SDSP::IDMAOut(u16 dsp_addr, u32 addr, u32 size)
 {
-  ERROR_LOG_FMT(DSPLLE, "*** idma_out IRAM_DSP ({:#06x}) -> RAM ({:#010x}) : size ({:#010x})",
+  Host::DMAFromDSP(iram + dsp_addr / 2, addr, size);
+  DEBUG_LOG_FMT(DSPLLE, "*** idma_out IRAM_DSP ({:#06x}) -> RAM ({:#010x}) : size ({:#010x})",
                 dsp_addr / 2, addr, size);
-  return nullptr;
+  return reinterpret_cast<const u8*>(iram) + dsp_addr;
 }
 
 // TODO: These should eat clock cycles.
@@ -318,17 +320,22 @@ void SDSP::DoDMA()
 {
   const u32 addr = (m_ifx_regs[DSP_DSMAH] << 16) | m_ifx_regs[DSP_DSMAL];
   const u16 ctl = m_ifx_regs[DSP_DSCR];
-  const u16 dsp_addr = m_ifx_regs[DSP_DSPA] * 2;
+  // Validate before narrowing or forming a local pointer. A word address with
+  // bit 15 set previously wrapped to a small byte address; a crossing transfer
+  // could overrun the actual IRAM/DRAM allocation. Unsupported spans must stop
+  // the embedding machine through its error boundary, never exit the process.
+  const u32 local_address = u32(m_ifx_regs[DSP_DSPA]) * 2u;
   const u16 len = m_ifx_regs[DSP_DSBL];
-
-  if (len > 0x4000)
+  const u32 capacity = (ctl & DSP_CR_IMEM) ? DSP_IRAM_BYTE_SIZE : DSP_DRAM_BYTE_SIZE;
+  if (local_address > capacity || len > capacity - local_address || (len & 1u))
   {
     ERROR_LOG_FMT(DSPLLE,
                   "DMA ERROR: PC: {:04x}, Control: {:04x}, Address: {:08x}, DSP Address: {:04x}, "
                   "Size: {:04x}",
-                  pc, ctl, addr, dsp_addr, len);
-    std::exit(0);
+                  pc, ctl, addr, local_address, len);
+    throw std::runtime_error("DSP DMA local span outside IRAM/DRAM contract");
   }
+  const u16 dsp_addr = static_cast<u16>(local_address);
 #if defined(_DEBUG) || defined(DEBUGFAST)
   DEBUG_LOG_FMT(
       DSPLLE, "DMA pc: {:04x}, Control: {:04x}, Address: {:08x}, DSP Address: {:04x}, Size: {:04x}",

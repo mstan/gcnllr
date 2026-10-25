@@ -31,6 +31,23 @@ files retain their original GPL notices. Generated private catalogs and all
 firmware-derived words remain outside source control. The combined binary
 retains the DSP's applicable GPL terms. See docs/DSP-AOT.md.
 
+`src/native_dsp` adapts the maintained Dolphin DSP host/device and the pinned
+BlueWake HLE adapter behind one build-selected C ABI; these bridge files retain
+GPL-3.0-or-later notices. Its build derives a bounded ROM-service correction in
+the build directory, preserving the pinned source's GPL notice and checkout.
+The corrected official-ROM echo is covered by actual IROM AOT and development
+interpreter comparisons. The maintained DSP hardware interface now implements
+IRAM-out through its existing host DMA contract and rejects invalid local
+transfers without process termination; original copyright/license headers stay.
+
+`src/native_audio` ports the maintained AI model and pinned RecompCore
+`Source/Core/Core/HW/DSP.cpp` ARAM/register/completion behavior into a common
+device service. It reuses BlueWake's stereo conversion and GXRuntime AID/PCM
+primitive. It retains GPL-3.0-or-later notices, distinct from the MIT standalone
+AOT generator/engine above. Hardware timings, register masks and HSP None
+behavior come from that pinned source; they are not title accelerators.
+No ROM or uploaded microcode words are included in these source files/tests.
+
 ## Aurora
 
 `third_party/aurora` is the upstream MIT renderer/service foundation at the
