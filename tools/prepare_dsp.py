@@ -21,7 +21,13 @@ def prepare(work: Path,bios: Path,*,jobs=2,port=45474,captures: Path|None=None,l
         old_captures=Path(previous["captures"])
         valid_captures=all((old_captures/name).is_file() and digest(old_captures/name)==sha
                            for name,sha in previous["code_images"].items())
-        if previous["identity"]==identity and valid_captures and all((catalog/name).is_file() and digest(catalog/name)==sha
+        requested=captures if captures is not None else old_captures
+        requested_images={p.name:digest(p) for p in sorted(requested.glob("iram-*.bin"))}
+        # Capture selection is an input, including newly uploaded images. A
+        # valid subset of old files cannot establish the requested coverage.
+        same_captures=(requested.resolve()==old_captures.resolve() and
+                       requested_images==previous["code_images"])
+        if previous["identity"]==identity and valid_captures and same_captures and all((catalog/name).is_file() and digest(catalog/name)==sha
                 for name,sha in previous["outputs"].items()):
             print("Reusing verified private DSP AOT catalog",flush=True);return catalog
         if previous["identity"]["firmware"]==identity["firmware"] and captures is None:

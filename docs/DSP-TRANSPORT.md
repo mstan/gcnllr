@@ -82,3 +82,10 @@ DSP LLE replacement alongside the current graphics/SDK HLE providers. These
 bounded routes do not establish ten-minute gameplay, full speed or audio
 fidelity: route192 still records starvation and queue drops while unpaced.
 The normal HLE build remains the performance path.
+
+Catalog reuse checks the complete requested IRAM set and its capture directory,
+including additional uploads in a previously recorded discovery. An explicit
+new selection cannot silently reuse an older subset. The regression reproduces
+that old failure, then checks replacement, added images, narrowing, unchanged
+reuse and empty-selection rejection with the real synthetic-code generator.
+The complete route189 catalog also reuses without modifying its receipt or code.
