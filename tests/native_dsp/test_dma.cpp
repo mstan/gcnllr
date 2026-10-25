@@ -17,7 +17,7 @@
 struct Fixture {
     std::vector<uint8_t> ram=std::vector<uint8_t>(24*1024*1024,0x66);
     std::vector<uint8_t> aram=std::vector<uint8_t>(16*1024*1024);
-    unsigned reads{},writes{};
+    unsigned reads{},writes{},written_bytes{};
 };
 static bool prepare(void* user,uint32_t at,uint32_t n,bool writing) {
     auto& f=*static_cast<Fixture*>(user);
@@ -29,7 +29,7 @@ static bool written(void* user,uint32_t at,uint32_t n) {
     auto& f=*static_cast<Fixture*>(user);
     assert(at<=f.ram.size() && n<=f.ram.size()-at);
     assert(std::all_of(f.ram.begin()+at,f.ram.begin()+at+n,[](uint8_t v){return v==0x66;}));
-    ++f.writes;return true;
+    ++f.writes;f.written_bytes=n;return true;
 }
 static uint64_t ticks(void*) {return 0;}
 static void irq(void*) {}
@@ -64,11 +64,30 @@ int main(int argc,char** argv) {
     f.ram[0x4000]=0xde;f.ram[0x4001]=0xad;
     transfer(s,DSP::DSP_CR_DMEM|DSP::DSP_CR_FROM_CPU,0xfff,0x4000,2);
     assert(f.reads==1 && s.dram[0xfff]==0xdead);
-    // Reject before any host access. Includes narrowing-wrap, crossing span,
-    // old exit(0) length, and non-word length in every DMA direction.
+    // Zelda requests227 bytes at DRAM0xb00. The donor swaps complete words;
+    // the unused source byte must not overwrite the following local word.
+    // Exercise both banks/directions, including an unchanged output tail.
+    for(uint16_t control=0;control<4;control++) {
+        auto* local=(control&DSP::DSP_CR_IMEM) ? s.iram:s.dram;
+        std::fill_n(local+0xb00,114,0x5eed);
+        std::fill_n(f.ram.data()+0x6000,228,0x66);
+        if(control&DSP::DSP_CR_TO_CPU)std::fill_n(local+0xb00,113,0x1234);
+        else {
+            for(unsigned i=0;i<226;i+=2) {f.ram[0x6000+i]=0xaa;f.ram[0x6001+i]=0x55;}
+            f.ram[0x60e2]=0x99;f.ram[0x60e3]=0x88;
+        }
+        transfer(s,control,0xb00,0x6000,227);
+        if(control&DSP::DSP_CR_TO_CPU) {
+            assert(f.written_bytes==226 && f.ram[0x6000]==0x12 && f.ram[0x60e1]==0x34);
+            assert(f.ram[0x60e2]==0x66 && f.ram[0x60e3]==0x66);
+        } else assert(local[0xb00]==0xaa55 && local[0xb70]==0xaa55);
+        assert(local[0xb71]==0x5eed);
+    }
+    // Reject unsupported spans before host access, including narrowing-wrap,
+    // crossing allocation and the old process-exit length in every direction.
     unsigned rejected=0;
     for(uint16_t control=0;control<4;control++) {
-        for(auto bad:std::vector<std::pair<uint16_t,uint16_t>>{{0xfff,4},{0x8000,2},{0,0x4002},{0,3}}) {
+        for(auto bad:std::vector<std::pair<uint16_t,uint16_t>>{{0xfff,4},{0x8000,2},{0,0x4002}}) {
             const auto reads=f.reads,writes=f.writes;
             bool threw=false;
             try {transfer(s,control,bad.first,0x5000,bad.second);}

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <stdexcept>
+#include "dma_reject_trace.h"
 
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
@@ -327,8 +328,17 @@ void SDSP::DoDMA()
   const u32 local_address = u32(m_ifx_regs[DSP_DSPA]) * 2u;
   const u16 len = m_ifx_regs[DSP_DSBL];
   const u32 capacity = (ctl & DSP_CR_IMEM) ? DSP_IRAM_BYTE_SIZE : DSP_DRAM_BYTE_SIZE;
-  if (local_address > capacity || len > capacity - local_address || (len & 1u))
+  if (local_address > capacity || len > capacity - local_address)
   {
+    // Private diagnostic only. The logging shim drops ERROR_LOG_FMT below.
+    // Capture the raw registers before narrowing/local pointer construction.
+    static bool rejection_reported = false;
+    if (!rejection_reported)
+    {
+      rejection_reported = true;
+      gcnllr::diagnostic::write_dma_reject(stderr,
+          {pc, ctl, m_ifx_regs[DSP_DSPA], len, m_ifx_regs[DSP_DSMAH], m_ifx_regs[DSP_DSMAL], capacity});
+    }
     ERROR_LOG_FMT(DSPLLE,
                   "DMA ERROR: PC: {:04x}, Control: {:04x}, Address: {:08x}, DSP Address: {:04x}, "
                   "Size: {:04x}",
