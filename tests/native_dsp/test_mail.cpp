@@ -87,5 +87,19 @@ int main(int argc,char** argv) {
     assert(!gcn_dsp_engine_run(e,1));
     gcn_dsp_engine_destroy(e);f.reject=false;
     e=gcn_dsp_engine_create(&c);assert(e);gcn_dsp_engine_destroy(e);
+    // Each invalid ROM command starts from the reset protocol state.
+    // Publication is identical for raw high1234 and9234: busy supplies bit15.
+    for(uint16_t high : {uint16_t(0x1234),uint16_t(0)}) {
+        e=gcn_dsp_engine_create(&c);assert(e);
+        assert(gcn_dsp_engine_write_control(e,0x800) && gcn_dsp_engine_run(e,10000));
+        assert(consume(e)==0x8071feed);
+        assert(gcn_dsp_engine_write_mail(e,false,high));
+        assert(gcn_dsp_engine_write_mail(e,true,0x5678));
+        assert(gcn_dsp_engine_run(e,10000));
+        const auto status_echo=consume(e);
+        assert(status_echo==(0xfeee8000u|high));
+        printf("status-echo high=%04x result=%08x\n",high,status_echo);
+        gcn_dsp_engine_destroy(e);
+    }
     puts("actual DSP ROM/HLE boot-mail, high/low publication, ROM echo, consume and lifecycle passed");
 }

@@ -82,21 +82,23 @@ extern "C" bool gcn_dsp_engine_read_mail(GcnDspEngine* e,bool cpu,bool low,uint1
     return out && checked(e,[&]{
         const auto value=cpu ? bluewake_dsp_adapter_peek_cpu_mailbox(e->dsp):bluewake_dsp_adapter_peek_dsp_mailbox(e->dsp);
         if(low)*out=cpu ? uint16_t(value):bluewake_dsp_adapter_read_dsp_mailbox_low(e->dsp);
-        else *out=cpu && e->mail_high_written ? uint16_t(e->mail_high|(value>>16&0x8000u)):uint16_t(value>>16);
+        else *out=cpu && e->mail_high_written ? uint16_t((e->mail_high&0x7fffu)|(value>>16&0x8000u)):uint16_t(value>>16);
     });
 }
 extern "C" bool gcn_dsp_engine_write_mail(GcnDspEngine* e,bool low,uint16_t value) {
     return checked(e,[&]{
-        // Hardware high writes clear busy; a low write sets busy. The donor
-        // accepts the whole message, including that newly set bit.
-        if(low)bluewake_dsp_adapter_write_cpu_mailbox(e->dsp,0x80000000u|uint32_t(e->mail_high)<<16|value);
-        else {e->mail_high=value&0x7fffu;e->mail_high_written=true;}
+        // The donor consumes protocol payloads, not a hardware mailbox image.
+        // Preserve the CPU's raw high half: setting a synthetic busy bit turns
+        // Zelda's zero sync into a different command. ROM's status-bearing
+        // echo is adapted separately at that service boundary.
+        if(low)bluewake_dsp_adapter_write_cpu_mailbox(e->dsp,uint32_t(e->mail_high)<<16|value);
+        else {e->mail_high=value;e->mail_high_written=true;}
     });
 }
 extern "C" uint16_t gcn_dsp_engine_peek_mail_high(const GcnDspEngine* e,bool cpu) {
     if(!e || e!=owner || !e->dsp)return 0;
     const auto value=cpu ? bluewake_dsp_adapter_peek_cpu_mailbox(e->dsp):bluewake_dsp_adapter_peek_dsp_mailbox(e->dsp);
-    return cpu && e->mail_high_written ? uint16_t(e->mail_high|(value>>16&0x8000u)):uint16_t(value>>16);
+    return cpu && e->mail_high_written ? uint16_t((e->mail_high&0x7fffu)|(value>>16&0x8000u)):uint16_t(value>>16);
 }
 extern "C" GcnDspEngineStats gcn_dsp_engine_stats(const GcnDspEngine* e) {
     GcnDspEngineStats s{};s.provider=1;s.failed=!ready(e);

@@ -23,7 +23,9 @@ function(gcnllr_adapt_dsp_rom target)
       # Official IROM 66f334fe (Adler32 of host u16 image) echoes the CPU
       # mailbox HIGH half, including its published busy bit. Actual AOT and
       # development-interpreter regressions agree; donor HLE echoed LOW.
-      string(REPLACE "${_anchor}" "u32 Message = 0xFEEE0000 | (mail >> 16);" _rom "${_rom}")
+      # Whole HLE commands retain raw payloads (Zelda's sync is zero). Only
+      # ROM's echo observes the high-half busy bit added by low publication.
+      string(REPLACE "${_anchor}" "u32 Message = 0xFEEE8000 | (mail >> 16);" _rom "${_rom}")
       set(_output "${CMAKE_BINARY_DIR}/gcnllr-dsp/adapted/ROM.cpp")
       file(CONFIGURE OUTPUT "${_output}" CONTENT "${_rom}" @ONLY)
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
@@ -36,5 +38,5 @@ function(gcnllr_adapt_dsp_rom target)
     message(FATAL_ERROR "Expected exactly one pinned DSP ROM service source")
   endif()
   set_property(TARGET "${target}" PROPERTY SOURCES "${_adapted_sources}")
-  set_property(TARGET "${target}" PROPERTY GCNLLR_DSP_ROM_CONTRACT "official-rom-high-echo-v1")
+  set_property(TARGET "${target}" PROPERTY GCNLLR_DSP_ROM_CONTRACT "official-rom-high-status-echo-v2")
 endfunction()
