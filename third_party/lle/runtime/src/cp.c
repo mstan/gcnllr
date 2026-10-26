@@ -6,7 +6,9 @@
  * halves like vi.c.
  */
 #include "cp/cp.h"
+#ifndef GCNLLR_GPU_DEVICE_ONLY
 #include "debug/rings.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -55,8 +57,10 @@ static void cp_update_interrupts(GcnCp* cp) {
     if (cp->irq)
         cp->irq(cp->irq_user, level);
     if (level != cp->irq_level) {
+#ifndef GCNLLR_GPU_DEVICE_ONLY
         gcn_ring_event(level ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
                        /*source*/ 11u /* PI cause bit of INT_CAUSE_CP=0x800 */, 0u, 0u);
+#endif
         cp->irq_level = level;
     }
 }

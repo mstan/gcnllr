@@ -510,6 +510,7 @@ void gcn_host_audio_submit_be_s16(void* user, const u8* samples, u32 bytes) {
     if (!samples || bytes < 4u)
         return;
     bytes -= bytes % 4u;
+    s_stats.emulated_frames += bytes / 4u;
     capture_samples(samples, bytes);
     if (!s_stats.enabled) return;
 

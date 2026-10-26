@@ -22,13 +22,15 @@ The native CPU in the reference is already compiled host code; "reference"
 does not mean an interpreter-only product. Interpreter misses remain visible
 development coverage, not a completed static-CPU claim.
 
-The optimized Windows CLI is now the default, with independent build-time
+The earlier reference composition's optimized Windows CLI has independent build-time
 `graphics`, `firmware` and `clock` provider groups. HLE implementations retain
 their optimizations; selecting LLE replaces the cooperating provider group.
 All eight compositions boot the checked real BIOS route. Exact firmware/clock
 comparisons and unresolved graphics differences are recorded in
 [BIOS-SERVICES.md](BIOS-SERVICES.md). [DSP-AOT.md](DSP-AOT.md) documents the
 additional static native DSP execution choice and its interpreter floor.
+Those composition results do not qualify substitution in the newer RecompCore
+machine. Its software-GX and static-DSP replacement wiring remains open.
 
 Owner-authorized development builds now default to native-first execution with
 interpreter fallback and miss capture (`GCNLLR_STATIC_CPU=OFF`). Missing code is
@@ -46,14 +48,14 @@ graphics/host services and does not supply a PowerPC CPU compiler.
 
 | Boundary | Reference implementation | Native Wind Waker implementation |
 |---|---|---|
-| Reset and boot | Real reset at `0xFFF00100`, BS1, DMA-loaded BS2/IPL | Donor direct-title startup; does not establish IPL continuity |
-| Gekko | Corrected DolRecomp C, actual guest state, reported interpreter fallback | Donor AOT module and its CPU/service adapters |
+| Reset and boot | Real reset at `0xFFF00100`, BS1, DMA-loaded BS2/IPL | Actual reset/IPL, DI disc detection, retail apploader, DOL and guest-loaded RELs in one CPU/MEM1 |
+| Gekko | Corrected DolRecomp C, actual guest state, reported interpreter fallback | Adapted donor AOT module, verified live REL bindings and actual native continuations |
 | Memory, exceptions and execution | MEM1 aliases, locked cache, MMIO, PI/decrementer and device progression in imported LLE runtime | GXRuntime memory, exception, event and host service ownership |
-| Graphics | GX FIFO → CP/XF/BP/PE → software EFB/XFB; optional Vulkan | GXRuntime/Aurora native command, resource and rendering stack |
-| Audio | DSP LLE, real microcode/ROM, ARAM and AI/DMA | Donor DSP services and host audio |
-| Firmware peripherals | EXI mask ROM, SRAM, RTC, memory cards; SI; DI | Native card/disc/input service ownership and title startup state |
-| Persistence | Raw card and SRAM images inside an explicit session directory | Donor card format inside its isolated session directory |
-| Host and diagnostics | Win32 presenter/audio and localhost debug server | BlueWake host and its capture/input/measurement surface |
+| Graphics | GX FIFO → CP/XF/BP/PE → software EFB/XFB; optional Vulkan | Machine-owned LLE CP/PE and VI with adapted GXRuntime/Aurora renderer; software renderer port in progress |
+| Audio | DSP LLE/static AOT, real microcode/ROM, ARAM and AI/DMA | Donor DSP HLE/ARAM/AI and adapted PCM delivery; low-level replacement port remains open |
+| Firmware peripherals | EXI mask ROM, SRAM, RTC, memory cards; SI; DI | Shared real EXI/RTC/card devices plus native DI/SI; no manufactured title startup state |
+| Persistence | Raw card and SRAM images inside an explicit session directory | Real EXI raw-card programming/atomic persistence; native save/reload checked on copies |
+| Host and diagnostics | Win32 presenter/audio and localhost debug server | Our machine executable, debug/input/capture interface and adapted host services |
 
 The reference is a bounded functioning floor, not a claim of exhaustive
 hardware emulation. Its existing code was salvaged for needed behavior and

@@ -6,6 +6,7 @@
  * revision constant instead of stored state.
  */
 #include "pi/pi.h"
+#include "cpu/native_boundary.h"
 #include "debug/rings.h"
 #include "dsp/dsp.h"   /* gcn_dsp_flush: catch the DSP core up before INTSR/INTMR observe it */
 
@@ -14,6 +15,15 @@
 /* The dispatch loop delivers interrupts against one PI (like the one DSP core
  * and the one VI); registered at init. */
 static GcnPi* s_pi = NULL;
+bool gcn_pi_native_boundary(GcnNativeBoundary* b) {
+    if (!s_pi || !b) return false;
+    b->pi_cause=&s_pi->intsr;b->pi_mask=&s_pi->reg[GCN_PI_INTMR>>2];
+    return true;
+}
+bool gcn_pi_external_pending(void) {
+    return s_pi && (__atomic_load_n(&s_pi->intsr,__ATOMIC_ACQUIRE) &
+                    s_pi->reg[GCN_PI_INTMR >> 2]) != 0;
+}
 
 void gcn_pi_init(GcnPi* pi) {
     memset(pi, 0, sizeof *pi);

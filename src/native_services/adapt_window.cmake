@@ -130,6 +130,16 @@ endif()
 string(REPLACE "${_gcnllr_z16}"
   "case 0x3:\n    case 0xB: // GXSetTexCopyDst(GX_TF_Z16)\n      return 0x13; // GX_TF_Z16"
   _gcnllr_frontend "${_gcnllr_frontend}")
+# Color conversion is requested only when both trigger bits are set. Without
+# auto-conversion the same tiled destination carries raw selected channels.
+set(_gcnllr_intensity_decode "const bool intensity = bp_get(value, 1u, 15u) != 0u;")
+string(FIND "${_gcnllr_frontend}" "${_gcnllr_intensity_decode}" _gcnllr_intensity_offset)
+if(_gcnllr_intensity_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned copy intensity decoder differs")
+endif()
+string(REPLACE "${_gcnllr_intensity_decode}"
+  "const bool intensity = bp_get(value, 1u, 15u) != 0u && bp_get(value, 1u, 16u) != 0u;"
+  _gcnllr_frontend "${_gcnllr_frontend}")
 set(_gcnllr_frontend_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/retail_gx_frontend.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_frontend_path}" CONTENT "${_gcnllr_frontend}" @ONLY)
 get_target_property(_gcnllr_frontend_sources gxruntime_retail_gx_frontend SOURCES)
@@ -159,6 +169,104 @@ if(_gcnllr_shadow_offset EQUAL -1)
 endif()
 string(REPLACE "${_gcnllr_shadow_guard}" "efbIt->second.memory_epoch_valid &&"
   _gcnllr_draw "${_gcnllr_draw}")
+# Retain the donor's GPU copy after actual CPU materialization. Hash the bytes
+# produced by the copy, not a later RAM snapshot: native CPU stores may resume
+# as soon as the machine acknowledges publication. Verify actual RAM and the
+# sampled layout before reuse; unknown/strided views still decode real MEM1.
+set(_gcnllr_binding "bool memory_epoch_valid = false;\n};\nabsl::flat_hash_map<uint32_t, EfbCopyBinding> g_efbCopyTextures;")
+string(FIND "${_gcnllr_draw}" "${_gcnllr_binding}" _gcnllr_binding_offset)
+if(_gcnllr_binding_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned EFB copy binding differs")
+endif()
+string(REPLACE "${_gcnllr_binding}" [=[bool memory_epoch_valid = false;
+  uint64_t materialized_hash = 0;
+  uint32_t materialized_size = 0;
+  uint32_t width = 0, height = 0, format = 0;
+};
+absl::flat_hash_map<uint32_t, EfbCopyBinding> g_efbCopyTextures;
+uint64_t g_verifiedCopyHits = 0, g_verifiedCopyMisses = 0;]=]
+  _gcnllr_draw "${_gcnllr_draw}")
+set(_gcnllr_epoch_test [=[const bool memoryUnchanged =
+          efbIt->second.memory_epoch_valid &&
+          (efb_copy_epoch(address, efbIt->second.byte_size, &memoryEpoch) &&
+           memoryEpoch == efbIt->second.memory_epoch);]=])
+string(FIND "${_gcnllr_draw}" "${_gcnllr_epoch_test}" _gcnllr_epoch_test_offset)
+if(_gcnllr_epoch_test_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned EFB copy sampling guard differs")
+endif()
+string(REPLACE "${_gcnllr_epoch_test}" [=[const auto& copy = efbIt->second;
+      bool memoryUnchanged;
+      if (copy.materialized_size != 0u) {
+        // A bound pointer can outlive another GPU producer at this address.
+        // Observe ownership before reading the expected copy's actual bytes.
+        if (g_textureDirtyEpochObserver != nullptr && data != nullptr) {
+          uint64_t observedEpoch;
+          g_textureDirtyEpochObserver(address, std::min(available,copy.materialized_size), &observedEpoch);
+        }
+        memoryUnchanged = data != nullptr && available >= copy.materialized_size &&
+            width == copy.width && height == copy.height && format == copy.format &&
+            XXH3_64bits(data, copy.materialized_size) == copy.materialized_hash;
+        if (memoryUnchanged) ++g_verifiedCopyHits;
+        else ++g_verifiedCopyMisses;
+      } else {
+        memoryUnchanged = copy.memory_epoch_valid &&
+            (efb_copy_epoch(address, copy.byte_size, &memoryEpoch) && memoryEpoch == copy.memory_epoch);
+      }]=] _gcnllr_draw "${_gcnllr_draw}")
+set(_gcnllr_copy_publish [=[
+void publish_efb_copy_memory(uint32_t address, const void* bytes, uint32_t size,
+                             uint32_t width, uint32_t height, uint32_t format) {
+  auto it = g_efbCopyTextures.find(address);
+  if (it == g_efbCopyTextures.end() || bytes == nullptr || size == 0u) return;
+  auto& copy = it->second;
+  copy.materialized_hash = XXH3_64bits(bytes, size);
+  copy.materialized_size = size;
+  copy.width = width; copy.height = height; copy.format = format;
+}
+void efb_copy_memory_stats(uint64_t* hits, uint64_t* misses) {
+  *hits = g_verifiedCopyHits; *misses = g_verifiedCopyMisses;
+}
+]=])
+string(REPLACE "void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {"
+  "${_gcnllr_copy_publish}\nvoid copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(REPLACE "void reset_texture_cache() {"
+  "void reset_texture_cache() {\n  g_verifiedCopyHits = g_verifiedCopyMisses = 0;"
+  _gcnllr_draw "${_gcnllr_draw}")
+# A deferred producer owns a fresh render target. The donor's address/shape
+# cache normally reuses mutable targets, which cannot represent older tokens.
+set(_gcnllr_owned_allocation "auto it = g_efbCopyCache.find(key);\n  if (it == g_efbCopyCache.end() || !it->second) {")
+set(_gcnllr_owned_epoch "cmd.byte_size != 0u && efb_copy_epoch(cmd.dest_address, cmd.byte_size, &memoryEpoch);")
+set(_gcnllr_owned_lookup "    auto efbIt = g_efbCopyTextures.find(address);")
+set(_gcnllr_owned_tail "// Uniform de-duplication across consecutive draws.")
+foreach(_gcnllr_owned_anchor IN ITEMS _gcnllr_owned_allocation _gcnllr_owned_epoch _gcnllr_owned_lookup _gcnllr_owned_tail)
+  string(FIND "${_gcnllr_draw}" "${${_gcnllr_owned_anchor}}" _gcnllr_owned_offset)
+  if(_gcnllr_owned_offset EQUAL -1)
+    message(FATAL_ERROR "Pinned owned texture adaptation differs: ${_gcnllr_owned_anchor}")
+  endif()
+endforeach()
+string(REPLACE "${_gcnllr_owned_allocation}"
+  "auto it = g_efbCopyCache.find(key);\n  if (g_capturingOwnedTexture || it == g_efbCopyCache.end() || !it->second) {"
+  _gcnllr_draw "${_gcnllr_draw}")
+# Complete replacement need not download the previous destination. The
+# machine's row ownership manager handles partial overlap/eviction at publish.
+string(REPLACE "${_gcnllr_owned_epoch}"
+  "!g_capturingOwnedTexture && cmd.byte_size != 0u && efb_copy_epoch(cmd.dest_address, cmd.byte_size, &memoryEpoch);"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(REPLACE "void copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {"
+  "bool g_capturingOwnedTexture = false;\nOwnedTextureLookup g_ownedTextureLookup = nullptr;\nvoid copy_efb_to_texture(const gxc::EfbCopyCommand& cmd) {"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(REPLACE "${_gcnllr_owned_lookup}" [=[    // A live exact producer is the proof for a GPU view. On a miss every
+    // existing observer/hash/decode below still sees actual current MEM1.
+    if (g_ownedTextureLookup != nullptr) {
+      if (auto owned = g_ownedTextureLookup(address, tsize, format, width, height))
+        return owned;
+    }
+    auto efbIt = g_efbCopyTextures.find(address);]=]
+  _gcnllr_draw "${_gcnllr_draw}")
+string(REPLACE "${_gcnllr_owned_tail}"
+  "#include \"${CMAKE_CURRENT_LIST_DIR}/owned_texture.inc\"\n\n${_gcnllr_owned_tail}"
+  _gcnllr_draw "${_gcnllr_draw}")
+string(PREPEND _gcnllr_draw "#include \"${CMAKE_CURRENT_LIST_DIR}/owned_texture.hpp\"\n#include <stdexcept>\n")
 string(PREPEND _gcnllr_draw "#include \"${CMAKE_CURRENT_LIST_DIR}/texture_encode.hpp\"\n")
 set(_gcnllr_draw_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/gxcore_draw.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_draw_path}" CONTENT "${_gcnllr_draw}" @ONLY)
@@ -169,25 +277,77 @@ set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
 set_source_files_properties("${_gcnllr_draw_path}" TARGET_DIRECTORY aurora_gx
   PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
 
-# Retail BIOS copies are synchronous CPU-visible operations, several per
-# field. Service Dawn completion events promptly while awaiting their real
-# result; the donor's diagnostic 10 ms polling interval dominated this path.
+# Replace the diagnostic allocation/poll loop with the ordered native-copy
+# provider. It preserves actual RGBA bytes and uses worker-owned pooled staging
+# and Dawn completion events; the donor checkout stays immutable.
 file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/texture.cpp" _gcnllr_texture)
-set(_gcnllr_readback_wait "result->cv.wait_for(lock, std::chrono::milliseconds(10));")
-string(FIND "${_gcnllr_texture}" "${_gcnllr_readback_wait}" _gcnllr_readback_offset)
-if(_gcnllr_readback_offset EQUAL -1)
-  message(FATAL_ERROR "Pinned native readback completion adaptation differs")
+string(FIND "${_gcnllr_texture}" "std::vector<uint8_t> read_texture_rgba8(const TextureHandle& texture) {" _gcnllr_readback_first)
+string(FIND "${_gcnllr_texture}" "void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept {" _gcnllr_readback_last)
+if(_gcnllr_readback_first LESS 0 OR _gcnllr_readback_last LESS_EQUAL _gcnllr_readback_first)
+  message(FATAL_ERROR "Pinned texture readback provider boundary differs")
 endif()
-string(REPLACE "${_gcnllr_readback_wait}"
-  "result->cv.wait_for(lock, std::chrono::microseconds(100));"
-  _gcnllr_texture "${_gcnllr_texture}")
+string(SUBSTRING "${_gcnllr_texture}" 0 ${_gcnllr_readback_first} _gcnllr_texture_before)
+string(SUBSTRING "${_gcnllr_texture}" ${_gcnllr_readback_last} -1 _gcnllr_texture_after)
+set(_gcnllr_texture "${_gcnllr_texture_before}${_gcnllr_texture_after}")
 set(_gcnllr_texture_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/texture.cpp")
 file(CONFIGURE OUTPUT "${_gcnllr_texture_path}" CONTENT "${_gcnllr_texture}" @ONLY)
 get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
 list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/texture.cpp)
 list(APPEND _gcnllr_gx_sources "${_gcnllr_texture_path}")
+list(APPEND _gcnllr_gx_sources "${CMAKE_CURRENT_LIST_DIR}/texture_readback.cpp")
 set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
 set_source_files_properties("${_gcnllr_texture_path}" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/texture_readback.cpp" TARGET_DIRECTORY aurora_gx
+  PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib")
+
+# A GPU-resident RGB565 copy must sample the same quantized channels as its
+# tiled MEM1 representation. An unquantized RGBA blit only agrees on primary
+# colors and changes after a CPU observation forces tile decode.
+file(READ "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx/tex_copy_conv.cpp" _gcnllr_conversion)
+set(_gcnllr_rgb565 [=[static constexpr std::string_view FragRGB565 = R"(
+@fragment fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    let c = textureSample(src, src_samp, in.uv);
+    return vec4f(c.rgb, 1.0);
+}
+)"sv;]=])
+string(FIND "${_gcnllr_conversion}" "${_gcnllr_rgb565}" _gcnllr_rgb565_offset)
+if(_gcnllr_rgb565_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned RGB565 copy conversion differs")
+endif()
+string(REPLACE "${_gcnllr_rgb565}" [=[static constexpr std::string_view FragRGB565 = R"(
+@fragment fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    let c = textureSample(src, src_samp, in.uv);
+    let raw = vec3u(clamp(floor(c.rgb * 255.0 + vec3f(0.5)), vec3f(0.0), vec3f(255.0)));
+    let packed = raw >> vec3u(3u, 2u, 3u);
+    let expanded = (packed << vec3u(3u, 2u, 3u)) | (packed >> vec3u(2u, 4u, 2u));
+    return vec4f(vec3f(expanded) / 255.0, 1.0);
+}
+)"sv;]=] _gcnllr_conversion "${_gcnllr_conversion}")
+# Use the hardware-tested integer luma matrix before format quantization.
+# Approximate floating coefficients produce 81 instead of 82 for full red.
+# Dolphin TextureConverterShaderGen.cpp supplies the same conversion in the
+# maintained scalar floor (GPL-2.0-or-later; surrounding Aurora is GPL).
+set(_gcnllr_luma [=[fn intensity(rgb: vec3f) -> f32 {
+    // ITU-R BT.601 luma coefficients
+    return dot(rgb, vec3f(0.257, 0.504, 0.098)) + 16.0 / 255.0;
+}]=])
+string(FIND "${_gcnllr_conversion}" "${_gcnllr_luma}" _gcnllr_luma_offset)
+if(_gcnllr_luma_offset EQUAL -1)
+  message(FATAL_ERROR "Pinned copy luma conversion differs")
+endif()
+string(REPLACE "${_gcnllr_luma}" [=[fn intensity(rgb: vec3f) -> f32 {
+    let raw = vec3u(clamp(floor(rgb * 255.0 + vec3f(0.5)), vec3f(0.0), vec3f(255.0)));
+    let y = (66u * raw.r + 129u * raw.g + 25u * raw.b + 4096u + 128u) >> 8u;
+    return f32(y) / 255.0;
+}]=] _gcnllr_conversion "${_gcnllr_conversion}")
+set(_gcnllr_conversion_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/tex_copy_conv.cpp")
+file(CONFIGURE OUTPUT "${_gcnllr_conversion_path}" CONTENT "${_gcnllr_conversion}" @ONLY)
+get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
+list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/tex_copy_conv.cpp)
+list(APPEND _gcnllr_gx_sources "${_gcnllr_conversion_path}")
+set_property(TARGET aurora_gx PROPERTY SOURCES "${_gcnllr_gx_sources}")
+set_source_files_properties("${_gcnllr_conversion_path}" TARGET_DIRECTORY aurora_gx
   PROPERTIES INCLUDE_DIRECTORIES "${GXRUNTIME_DIR}/graphics/aurora/lib/gfx")
 
 # GX_MTX2x4 initializes only two rows. Requiring an unused third row discarded

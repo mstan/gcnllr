@@ -30,6 +30,8 @@ events survive disable/reset. DSP reset disables AID consumption.
 a recording platform sink. The component contracts pass with HLE and strict
 AOT, including terminal PCM rejection. `tests/test_native_ai.py` compares
 20,000 operations with the maintained independent AI device. These checks do
-not qualify actual BIOS/title audio or sustained delivery. Normal-machine
-attachment, ROM/catalog identities, real uploads and gameplay tests remain
-required before claiming provider substitution is complete.
+not qualify sustained delivery or full audio fidelity. Normal-machine
+attachment and bounded real BIOS/title routes now pass with both HLE and
+strict AOT DSP; see STATUS.md and docs/DSP-TRANSPORT.md for exact evidence.
+Final-candidate substitution and sustained gameplay/audio acceptance remain
+open.

@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: MIT
+"""Real-GPU copy-filter boundaries, pre-clear halos and immutable generations.
+
+Windows DLL fixture. Hidden and muted; uses no guest assets. Run after building
+the native provider. Uniform horizontal bands do not qualify chroma filtering.
+"""
+import argparse,ctypes as c,_ctypes,hashlib,json,os,pathlib,struct,sys
+sys.dont_write_bytecode=True
+P=pathlib.Path;ROOT=P(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools'))
+from check_native_services import Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS,OwnedCopy
+from common import environment,digest
+BASE=(0,0,21,22,21,0,0);TAPS=(4,8,10,12,10,12,8)
+W,STRIDE=8,32
+def save(path,value):path.write_text(json.dumps(value,indent=2)+'\n',encoding='utf-8')
+def words(t):return sum(v<<(i*6) for i,v in enumerate(t[:4])),sum(v<<(i*6) for i,v in enumerate(t[4:]))
+def fifo(items):
+    raw=b''.join(b'\x61'+struct.pack('>I',r<<24|v) for r,v in items)
+    return raw+bytes((-len(raw))%32)
+def expected(rows,top,height,clamps,taps):
+    weights=(sum(taps[:2]),sum(taps[2:5]),sum(taps[5:]));output=b''
+    for y in range(top,top+height):
+        before=max(top if clamps&1 else 0,y-1);after=min(top+height-1 if clamps&2 else 479,y+1)
+        colors=[rows.get(before,(0,0,0)),rows.get(y,(0,0,0)),rows.get(after,(0,0,0))]
+        r,g,b=[min(255,sum(colors[i][channel]*weights[i] for i in range(3))//64) for channel in range(3)]
+        yuv=[(66*r+129*g+25*b+128)//256+16,(-38*r-74*g+112*b+128)//256+128,
+            (112*r-94*g-18*b+128)//256+128]
+        output+=bytes([yuv[0],yuv[1],yuv[0],yuv[2]])*(W//2)
+    return output
+def run(library,out):
+    out.mkdir(parents=True,exist_ok=False);os.environ.update(environment(out/'environment'))
+    os.environ.update(SDL_AUDIO_DRIVER='dummy',SDL_VIDEO_WINDOW_ACTIVATE_WHEN_SHOWN='0',GCNLLR_GPU_VALIDATE='1')
+    directory=os.add_dll_directory(str(library.parent));dll=c.CDLL(str(library))
+    dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32];dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
+    api=dll.gcnllr_native_gx_get_api(8).contents;mem=(c.c_uint8*(24*1024*1024))()
+    events=[];owned={};errors=[];copies=[];rows={};stream=[]
+    @BP
+    def notify(user,reg,value):
+        if reg==0x45:events.append('finish')
+    @WRITE
+    def write(user,address,pointer,size,flags,width,height,stride):
+        if flags not in (1,3) or size<height*stride or width*2>stride or address+height*stride>len(mem):
+            errors.append('Callback layout');return 0
+        for y in range(height):c.memmove(c.addressof(mem)+address+y*stride,c.cast(pointer,c.c_void_p).value+y*stride,width*2)
+        copies.append({'address':address,'flags':flags,'width':width,'height':height,'stride':stride})
+        events.append('materialize' if flags&2 else 'copy');return 1
+    @OWN
+    def own(user,pointer):
+        item=OwnedCopy.from_buffer_copy(pointer.contents);owned[item.token]=item;events.append('owned');return 1
+    @ACCESS
+    def pending(user,address,size):return 0
+    @ACCESS
+    def prepare(user,address,size):return 1
+    for name in ('data','cache'):(out/name).mkdir(exist_ok=True)
+    def config(resident):
+        return Config(8,b'GameCube filter boundary contract',str(out/'data').encode(),str(out/'cache').encode(),
+            1,mem,len(mem),None,notify,write,EPOCH(),EPOCH(),own if resident else OWN(),pending if resident else ACCESS(),prepare if resident else ACCESS())
+    def send(items,drain=True):
+        raw=fifo(items);stream.append(raw)
+        for offset in range(0,len(raw),32):
+            data=(c.c_uint8*32).from_buffer_copy(raw[offset:offset+32]);assert api.fifo(data,32)
+        if drain:assert api.drain()
+    def status():
+        value=Status();api.status(c.byref(value));return value
+    def peeks(points):
+        result=[]
+        for y in points:
+            value=c.c_uint32();assert api.peek(0,1,y,c.byref(value))
+            rgb=rows.get(y,(0,0,0));target=0xff000000|rgb[0]<<16|rgb[1]<<8|rgb[2]
+            assert value.value==target,(y,hex(value.value),hex(target));result.append([y,f'{value.value:08x}'])
+        return result
+    def set_filter(t):
+        lo,hi=words(t);return [(0x53,lo),(0x54,hi)]
+    def clear(top,height,rgb):
+        red,green,blue=rgb
+        send([(0x49,top<<10),(0x4a,((height-1)<<10)|(W-1)),(0x4b,0x40000>>5),
+            (0x4f,0xff00|red),(0x50,green<<8|blue),(0x52,(1<<14)|(1<<11)|3),(0x45,2)])
+        for y in range(top,top+height):rows[y]=rgb
+    def setup():
+        send([(0xfe,0xffffff),(0x40,0x10),(0x41,0x18),(0x43,0),(0x4e,256),(0x4d,STRIDE>>5),(0x51,0xffffff)])
+        clear(0,2,(255,0,0));clear(2,2,(0,255,0));clear(4,2,(0,0,255))
+    def check_memory(name,address,height,target):
+        active=b''.join(bytes(mem[address+y*STRIDE:address+y*STRIDE+W*2]) for y in range(height))
+        padding=b''.join(bytes(mem[address+y*STRIDE+W*2:address+(y+1)*STRIDE]) for y in range(height))
+        (out/(name+'-actual.bin')).write_bytes(active);(out/(name+'-expected.bin')).write_bytes(target)
+        assert active==target,(name,active.hex(),target.hex())
+        assert padding==bytes([0xa5])*len(padding)
+        return {'name':name,'sha256':hashlib.sha256(active).hexdigest(),'pairs':[list(active[y*W*2:y*W*2+4]) for y in range(height)],'padding':True}
+    report={'library':str(library),'sha256':digest(library),'eager_cases':[],'resident':None};active=False
+    try:
+        cfg=config(False);assert api.start(c.byref(cfg));active=True;setup()
+        # Untouched reset filter and an explicit all-zero filter both produce
+        # black, despite independently verified colorful EFB source rows.
+        cases=[('reset-zero',2,2,0,None),('written-zero',2,2,0,(0,)*7)]
+        cases += [('crop-clamp-'+str(bits),2,2,bits,TAPS) for bits in range(4)]
+        cases += [('physical-top',0,2,0,TAPS)]
+        for index,(name,top,height,clamps,taps) in enumerate(cases):
+            address=0x50000+index*0x1000;source=peeks(range(max(0,top-1),top+height+1))
+            c.memset(c.addressof(mem)+address,0xa5,height*STRIDE);begin=len(events)
+            send((set_filter(taps) if taps is not None else [])+[(0x49,top<<10),(0x4a,((height-1)<<10)|(W-1)),
+                (0x4b,address>>5),(0x52,(1<<14)|clamps),(0x45,2)])
+            assert events[begin:]==['copy','finish'],events[begin:]
+            item=check_memory(name,address,height,expected(rows,top,height,clamps,taps or (0,)*7))
+            item.update(source_peeks=source,clamps=clamps,taps=list(taps or (0,)*7));report['eager_cases'].append(item)
+        send(set_filter(BASE));clear(477,1,(255,0,0));clear(478,1,(0,255,0));clear(479,1,(0,0,255))
+        source=peeks((477,478,479));address=0x58000;c.memset(c.addressof(mem)+address,0xa5,2*STRIDE)
+        send(set_filter(TAPS)+[(0x49,478<<10),(0x4a,(1<<10)|(W-1)),(0x4b,address>>5),(0x52,1<<14),(0x45,2)])
+        item=check_memory('physical-bottom',address,2,expected(rows,478,2,0,TAPS));item['source_peeks']=source;report['eager_cases'].append(item)
+        assert not status().failed and not errors
+        api.stop();active=False;events.clear();rows.clear()
+        cfg=config(True);assert api.start(c.byref(cfg));active=True
+        send(set_filter(BASE));setup()
+        for token in list(owned):assert api.materialize(token);api.release(token);del owned[token]
+        initial_materializations=status().resident_materializations
+        source=peeks(range(6));target_a=expected(rows,2,2,0,TAPS);target_b=bytes([16,128,16,128])*(W//2)*2
+        address_a,address_b=0x61000,0x62000
+        for address in (address_a,address_b):c.memset(c.addressof(mem)+address,0xa5,2*STRIDE)
+        begin=len(events)
+        # Two pending copies encode together with distinct immutable parameter
+        # buffers. A captures colorful neighbors before white clear; B uses
+        # zero taps before blue clear. Neither may sample the later blue EFB.
+        send(set_filter(TAPS)+[(0x49,2<<10),(0x4a,(1<<10)|(W-1)),(0x4b,address_a>>5),
+            (0x4f,0xffff),(0x50,0xffff),(0x52,(1<<14)|(1<<11))]+
+            set_filter((0,)*7)+[(0x4b,address_b>>5),(0x4f,0xff00),(0x50,0xff),
+            (0x52,(1<<14)|(1<<11)),(0x45,2)])
+        assert events[begin:]==['owned','owned','finish'],events[begin:]
+        assert len(owned)==2 and status().resident_materializations==initial_materializations
+        for y in (2,3):rows[y]=(0,0,255)
+        clear_peeks=peeks(range(6))
+        for address in (address_a,address_b):assert bytes(mem[address:address+2*STRIDE])==bytes([0xa5])*(2*STRIDE)
+        tokens=list(owned)
+        assert api.present_copy(tokens[0],W,2,STRIDE)
+        assert status().resident_materializations==initial_materializations
+        assert bytes(mem[address_a:address_a+2*STRIDE])==bytes([0xa5])*(2*STRIDE)
+        assert api.materialize(tokens[1]);item_b=check_memory('resident-zero-generation',address_b,2,target_b)
+        assert api.materialize(tokens[0]);item_a=check_memory('resident-filter-generation',address_a,2,target_a)
+        report['resident']={'generation_a':item_a,'generation_b':item_b,'source_before':source,'source_after_clears':clear_peeks,
+            'publication_order':['owned','owned','finish'],'cpu_bytes_deferred':True,'present_without_mem1_materialization':True,
+            'materialization_order':['B','A'],'distinct_filter_params':True,'preclear_halo_retained':True}
+        assert not status().failed and not errors
+        report['status']='passed';return report
+    finally:
+        if active:
+            for token in list(owned):api.release(token)
+            api.stop()
+        _ctypes.FreeLibrary(dll._handle);directory.close()
+        (out/'fifo.bin').write_bytes(b''.join(stream));report['fifo_sha256']=hashlib.sha256(b''.join(stream)).hexdigest()
+        save(out/'result.json',report)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--library',type=P,required=True);p.add_argument('--out',type=P,required=True)
+    a=p.parse_args();print(json.dumps(run(a.library.resolve(),a.out.resolve()),indent=2))

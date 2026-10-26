@@ -34,6 +34,33 @@ int gcn_native_code_try_candidate(CPUState* cpu, u32 pc);
  * gcn_native_code_invalidate implies this. */
 void gcn_native_code_content_dirty(u32 address, u32 size);
 
+/* Single-CPU store fence. A page can skip redundant bookkeeping only when
+ * both invalidation and content-staleness are already recorded and no native
+ * candidate/REL observer watches it. Watches are conservative until reset.
+ * CRC consumption clears DIRTY; binding any code marks OBSERVED before use.
+ * This cache never authorizes native code or suppresses a required callback. */
+#define GCN_NATIVE_STORE_DIRTY 1u
+#define GCN_NATIVE_STORE_OBSERVED 2u
+extern u8 gcn_native_store_pages[GC_MAIN_RAM_SIZE >> 12u];
+void gcn_native_code_watch(u32 address,u32 size);
+static inline void gcn_native_code_note_store(u32 address,u32 size) {
+    u32 offset=address-GC_RAM_BASE;
+    if (offset>=GC_MAIN_RAM_SIZE) {
+        if (address<GC_MAIN_RAM_SIZE) offset=address;
+        else {
+            offset=address-GC_RAM_UNCACHED;
+            if (offset>=GC_MAIN_RAM_SIZE) {
+                gcn_native_code_invalidate(address,size);
+                return;
+            }
+        }
+    }
+    if (size && size<=4096u-(offset&4095u) &&
+        gcn_native_store_pages[offset>>12u]==GCN_NATIVE_STORE_DIRTY)
+        return;
+    gcn_native_code_invalidate(address,size);
+}
+
 /* Read-and-clear content-staleness bit for pc's MEM1 page: true if any
  * gcn_native_code_invalidate or gcn_native_code_content_dirty call (guest
  * store, DMA, icbi, dcbz, device RAM write) covered the page since the last

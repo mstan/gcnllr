@@ -84,6 +84,12 @@ Native REL eligibility comes from the live OSModuleInfo list and masked
 disc-derived instruction checks. It does not install module bytes or recreate
 loader state. A relocated immediate is an operand of a fixed native body;
 changing an opcode or register selector invalidates eligibility.
+Native REL operands may be prepared in separate host tables after full live
+section verification. The tables contain actual retail-linked operand words,
+not new host instructions. Invalidation, rebinding and current-build state load
+force verification/preparation again. Preparation failure must reject native
+dispatch; a new module cannot execute its table-based REL bodies without a
+functioning preparation hook. Runtime loading remains the retail loader's job.
 
 `machine-native` uses `include/gcnllr/native_gx.h` at the machine's FIFO
 boundary. MEM1 belongs to the machine. Service callbacks materialize actual
@@ -91,12 +97,58 @@ GPU copies before ordered PE effects; copied tile rows preserve guest stride
 padding. Window input feeds the existing SI device. Current native GX debug
 snapshots are rejected because GPU resources are not serialized; native game
 memory cards continue through the machine's separate persistence device.
-ABI 3 adds an optional MEM1 write-epoch callback. CPU/DMA writers cannot run
-concurrently with a service entry. A successful query must cover every writer,
+The ABI includes a nonblocking machine-thread effect service and permits cooperating
+FIFO translation. PE finish/token notifications and completed GPU-to-MEM1
+writes execute on the machine thread, in command order. A worker waits for
+memory publication before reporting the corresponding completion. Ordered
+drains, peeks and shutdown wait while servicing these effects;
+the frontend and Aurora recording state have one owner at a time.
+ABI 6 identifies a completed-scanout capability and reports verified copy-cache
+hits/invalidations. The default VI policy remains a full observation barrier.
+The experimental build-time cooperative policy submits bytes and services
+completed effects, then presents the actual selected MEM1 XFB under recording
+ownership without draining unrelated queued work. A translator releases
+recording ownership before awaiting a machine-thread effect, reacquiring it
+on success or failure. Status snapshots use the same ownership. No queue wait
+may hold that lock on the machine thread. This is not a live provider toggle.
+The optional MEM1 write-epoch callback is restricted to synchronous translation:
+CPU/DMA writers cannot run concurrently with its queries. A successful query must cover every writer,
 including raw native stores and aliases; unavailable tracking requires hashing
 the actual bytes. A cache entry without a known unchanged epoch cannot retain
 an EFB shadow over modified MEM1. Reference builds retain portable allocation
-and content hashing rather than requiring the Windows optimization.
+and content hashing rather than requiring the Windows optimization. Threaded
+translation uses content hashing and the guest's resource/DrawDone ordering;
+the stopped-writer epoch provider cannot be selected with this configuration.
+After a packed texture copy is materialized, its GPU image can instead be
+validated against a hash of the actual encoded copy bytes. Reuse compares the
+sampled layout and actual MEM1 contents; CPU overwrites, incompatible views and
+unknown/strided layouts must take the real-memory path. The expected hash comes
+from produced copy bytes, never a later RAM snapshot that might already include
+a resumed CPU store. The eager provider materializes these copies in order.
+
+ABI 7 additionally permits build-selected immutable display-copy ownership.
+The machine publishes each generation's active rows before corresponding PE
+completion and owns the token until explicit retirement. RAM can remain
+unmaterialized only while every observer participates: generated CPU loads
+and stores, SDK pointer kernels, device DMA, audio, code verification, debug
+reads and captures. A consumer must see exact encoded bytes, preserve stride
+padding and partial-write neighbors, and propagate a failed readback as a
+terminal failure. Presentation can use a retained generation only when the
+machine-selected VI address and complete layout match it. Other layouts use
+ordered actual MEM1; generations may not be identified by address alone.
+The eager build remains available through `--gx-copies eager`; resident is a
+build option, not a live switch. Renderer/core fixtures pass; integrated
+resident gameplay and performance qualification remain pending.
+
+Owner-only byte flags live in the native module, separately from fixed CPU
+and MEM1 objects. The executable binds to that same array and installs its
+callback separately in both runtime images. A concurrent GPU resolver uses a
+manager-owned atomic page query and requests owner preparation only on a hit.
+It never waits for its own FIFO worker; materialization does not drain FIFO.
+SDK readiness and pointer resolution remain pure. Pending SDK ranges decline
+to guarded native guest bodies before any parallel kernel is launched.
+Bounded eviction, overlapping publication, CPU partial writes and shutdown
+preserve pending bytes; failed materialization cannot clear ownership flags.
 
 The native donor retains its own input scripts, player probes, audio capture,
 retrace limits and framebuffer captures. An adapter need not impersonate the

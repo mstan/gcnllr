@@ -73,7 +73,12 @@
 #ifndef GCN_SI_SI_H
 #define GCN_SI_SI_H
 
+#ifdef GCNLLR_SI_DEVICE_ONLY
+#include "common/scalars.h"
+typedef struct CPUState CPUState;
+#else
 #include "cpu/cpu.h"
+#endif
 
 #define GCN_SI_BASE      0xCC006400u
 #define GCN_SI_SIZE      0x100u        /* channel regs + control + 128B I/O buf */

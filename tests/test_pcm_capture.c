@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     gcn_host_audio_get_stats(&stats);
     CHECK(!stats.enabled && !stats.device_open && !stats.capture_failed);
     CHECK(stats.frames_received == 0 && stats.capture_frames == 2);
+    CHECK(stats.emulated_frames == 6); /* all real PCM, beyond capture limit */
     CHECK(stats.capture_signal_frames == 2 && stats.capture_peak == 32768);
     gcn_host_audio_stop();
     u8 wav[53] = {0};

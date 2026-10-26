@@ -6,7 +6,7 @@
 #ifndef GCN_EXI_RTC_H
 #define GCN_EXI_RTC_H
 
-#include "common/types.h"
+#include "common/scalars.h"
 
 #ifdef __cplusplus
 extern "C" {

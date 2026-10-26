@@ -10,6 +10,7 @@ import sys
 from common import ROOT, digest, environment, run, work_root, write_json
 from cpu_coverage import add_cpu_options, receipt_path
 from service_selection import add_service_options, selection, variant_suffix
+from native_identity import native_identity
 
 
 def validate_lowmem(data: bytes) -> None:
@@ -26,7 +27,8 @@ def validate_handoff(data: bytes, descrambled: bytes) -> None:
 class ReferenceBuild:
     def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
                  coverage: bool = True, native_gx: Path | None = None, lle=(),
-                 dsp: str = "lle", dsp_aot_dir: Path | None = None):
+                 dsp: str = "lle", dsp_aot_dir: Path | None = None, fast_title: Path | None = None,
+                 fast_clang: Path | None = None):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -43,6 +45,10 @@ class ReferenceBuild:
         if dsp not in ("lle","aot"):raise ValueError("DSP must be lle or aot")
         self.dsp=dsp
         self.dsp_aot_dir=dsp_aot_dir.resolve() if dsp_aot_dir else None
+        self.fast_title=fast_title.resolve() if fast_title else None
+        self.fast_clang=fast_clang.resolve() if fast_clang else None
+        if self.fast_clang and not self.fast_title:
+            raise ValueError("An alternate native compiler requires a native title module")
         if dsp=="aot":self.variant+="-dsp-aot"
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
@@ -84,9 +90,12 @@ class ReferenceBuild:
         args += [f"-DGCN_OVERLAY_GENERATED_DIR={boot_module if generated and title and (boot_module / 'overlay_module_tables.inc').is_file() else ''}"]
         rel_module = self.base / "rels"
         args += [f"-DGCNLLR_REL_DIR={rel_module if generated and title and (rel_module / 'sources.cmake').is_file() else ''}"]
+        args += [f"-DGCNLLR_FAST_TITLE_DIR={self.fast_title or ''}"]
+        args += [f"-DGCNLLR_FAST_TITLE_CLANG={self.fast_clang or ''}"]
         self.command("configure", args)
 
     def compile(self, target: str | None = None):
+        native_before=None
         if target == "gcn_boot":
             cache = (self.build / "CMakeCache.txt").read_text()
             expected = f"GCNLLR_STATIC_CPU:BOOL={'ON' if self.native_required else 'OFF'}"
@@ -97,11 +106,23 @@ class ReferenceBuild:
                     raise ValueError("Configure the requested service composition before compiling its receipt")
             if f"GCNLLR_DSP:STRING={self.dsp.upper()}" not in cache.splitlines():
                 raise ValueError("Configure the requested DSP provider before compiling its receipt")
+            native_dir = next((line.split("=",1)[1] for line in cache.splitlines()
+                               if line.startswith("GCNLLR_FAST_TITLE_DIR:PATH=")), "")
+            configured_native = Path(native_dir).resolve() if native_dir else None
+            if configured_native != self.fast_title:
+                raise ValueError("Configure the requested native title module before compiling its receipt")
+            compiler = next((line.split("=",1)[1] for line in cache.splitlines()
+                             if line.startswith("GCNLLR_FAST_TITLE_CLANG:FILEPATH=")), "")
+            if (Path(compiler).resolve() if compiler else None) != self.fast_clang:
+                raise ValueError("Configure the requested native title compiler before compiling its receipt")
+            if self.fast_title:native_before=native_identity(self.fast_title)
         args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
         if target:
             args += ["--target", target]
         self.command("compile-" + (target or "all"), args)
         if target == "gcn_boot":
+            if self.fast_title and native_identity(self.fast_title)!=native_before:
+                raise ValueError("Native title identity changed during compilation; rebuild before recording a receipt")
             profile = "machine-native" if self.native_gx else "bios-aurora" if self.aurora else "reference"
             write_json(receipt_path(self.work, profile, not self.native_required, self.variant), {
                 "profile": profile, "native_required": self.native_required,
@@ -112,7 +133,10 @@ class ReferenceBuild:
                 "dsp_execution": self.dsp,
                 "dsp_catalog": json.loads((self.dsp_aot_dir/"identity.json").read_text()) if self.dsp=="aot" else None,
                 "timing_model": "instruction-derived; clock="+self.services["clock"],
-                "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None})
+                "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None,
+                "native_title_compiler": {"path": str(self.fast_clang), "sha256": digest(self.fast_clang),
+                    "target": "x86_64-w64-windows-gnu", "optimization": "O3;ffp-contract=off"} if self.fast_clang else {"mode": "parent compiler"},
+                "experimental_native_title": native_before})
 
     @property
     def runner(self) -> Path:

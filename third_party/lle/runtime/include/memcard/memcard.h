@@ -33,7 +33,7 @@
 #ifndef GCN_MEMCARD_MEMCARD_H
 #define GCN_MEMCARD_MEMCARD_H
 
-#include "cpu/cpu.h"   /* u8/u16/u32 fixed-width types */
+#include "common/scalars.h"
 
 #ifdef __cplusplus
 extern "C" {

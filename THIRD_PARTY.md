@@ -1,5 +1,26 @@
 # Licensing and provenance
 
+The FIFO translation handoff design in `src/native_services/fifo_worker.hpp`
+is adapted from RecompCore `GXRuntime/backends/aurora/aurora_graphics.cpp`
+at `338a3dbcdd384142f0fe40db44e0cd1d1b0c61e4` (GPL-3.0-or-later).
+It retains donor buffer-capacity reuse, parse-outside-lock and drain/join
+ownership, with ordered machine-thread callbacks replacing donor direct
+device effects. Its GPL license is preserved; this does not relicense other
+original MIT sources. The existing donor license notices remain in place.
+The native GX service also adapts that donor's recording-ownership design for
+an experimental completed-XFB VI policy. Ordered machine callbacks release
+recording ownership before waiting for the owner and restore it on failure.
+`adapt_window.cmake` keeps donor GXCore copy resources behind actual-copy-byte
+and layout validation; generated adapted donor files retain their GPL notices.
+`src/native_services/texture_readback.cpp` adapts the same pinned Aurora
+`lib/gfx/texture.cpp` readback implementation (GPL-3.0-or-later), retaining
+ordered actual RGBA bytes with worker-owned staging and completion events.
+
+`src/recompcore/guest_memory_dirty.c` adapts the same pinned donor's
+`GXRuntime/src/guest_memory_dirty.c` (GPL-3.0-or-later), preserving separate
+cache-flush/device-write and actual-write generations with atomic publication
+for the cooperating native CPU and graphics threads.
+
 The root MIT license applies to new original gcnllr files, not imported work.
 No MIT-only combined-executable claim is made. GPL-containing reference and
 native builds retain applicable GPL terms and notices.
@@ -105,6 +126,60 @@ license and Luke Street copyright. It adds original guest ABI validation,
 live firmware binding and actual memory/gather-pipe effects. The GPU YUY2
 encode/decode shaders in `src/native_services/gpu_bridge.cpp` are original
 MIT code, using the existing integer conversion contract.
+
+## Native CPU and machine integration
+
+`src/recompcore/module.c` adapts fixed CPU/MEM1 ownership checks from pinned
+BlueWake `cmake/composite/module_cpu_contract.h` and consumes RecompCore's
+GPL-2.0-or-later `StaticRecompABI.h`. It uses the native module's cooperating
+execution loop; original licenses remain applicable. `firmware.c` reuses
+BlueWake `runtime/host/src/ipl_sram.c` defaults as actual EXI device data.
+Privileged-operation source transformations do not relicense donor code.
+Original generated chunks and adaptation receipts remain private build inputs.
+
+The native machine's direct-call approval also adapts BlueWake's pinned
+`cmake/composite/direct_calls.h`, `direct_skip.h` and `dispatch_loop.h` protocol.
+SDK provider handshakes reuse its `native_math.c`, `native_vec.c`,
+`native_j3d.c` and `native_skin.c`; the optional title module geometry group
+uses `native_game_math.c`. Their existing licenses and attribution remain in
+the pinned checkout and module build. Whole-code verification, invalidation
+and host-provider binding are integration work; they do not relicense those
+implementations. The mixed native machine uses the maintained Dolphin-derived
+`third_party/lle/runtime/src/si.c` device with its original GPL notice,
+independent of that runtime's CPU representation.
+
+The optional native-title integration additionally adapts BlueWake's composite
+preparation passes and SDK/vector/J3D/search kernels at the locked BlueWake
+revision. Numeric operations and conversion helpers come from the same pinned
+GXRuntime/RecompCore dependency used by the graphics service, with DolRecomp
+`b8b534591cba8ca7cd43943a655ee6e2591cf5de`. These remain GPL components with
+their original notices. The title generator retains the GXRuntime and BlueWake
+licenses with private output and records source and generated-file hashes.
+Original canonical-state/bus/interrupt adapters do not relicense those sources.
+See [the integration notes](docs/NATIVE-TITLE.md) for qualification limits.
+
+`tools/native_memory.py` emits native memory wrappers whose deferred PC/timing
+observation structure adapts `BW_ACCESS_AT` / `BW_ACCESS_ATO` from the pinned
+BlueWake `cmake/composite/gather_pipe.h`. Generated wrappers carry GPL-3.0-or-later
+notices. The generator retains the maintained machine bus for observed or
+nonordinary accesses and preserves native-code dirtiness. The generator itself
+is original MIT code; this does not relicense adapted generated components.
+
+`tools/native_memory_ownership.py` generates private overlays of pinned
+RecompCore `GXRuntime/include/core/cpu.h` and BlueWake composite
+`gather_pipe.h` / `inline_gpr.h`. Their original GPL-covered semantics and
+notices remain applicable. The overlay receipt pins exact donor header hashes
+and records common adapter and output identities. Original memory ownership,
+page-barrier interfaces and lifetime management are MIT; they do not relicense
+the adapted donor headers or guest-derived chunks.
+
+`src/software_gx/prepare.py` privately adapts the maintained GPL-3.0-or-later
+software floor in `third_party/lle/runtime/src/gx.c`, `gx_raster.c` and
+`include/gx/gx_raster.h`, verifying exact input hashes before generation. The
+extracted vertex sizing, scalar raster arithmetic and derived copy adapter
+retain GPL notices. New portable device/platform and presentation bindings
+do not relicense that renderer. The standalone provider has no legacy CPU
+executor or title startup data; integrated boot qualification remains separate.
 
 ## Research-only sources
 

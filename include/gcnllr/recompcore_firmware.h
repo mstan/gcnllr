@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef GCNLLR_RECOMPCORE_FIRMWARE_H
+#define GCNLLR_RECOMPCORE_FIRMWARE_H
+#include "core/cpu.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct GcnRecompcoreFirmware GcnRecompcoreFirmware;
+typedef void (*GcnFirmwareIrqFn)(void* user, bool asserted);
+typedef void (*GcnFirmwareWrittenFn)(void* user, u32 address, u32 size);
+
+typedef struct GcnFirmwareConfig {
+    CPUState* cpu;             /* borrowed actual RecompCore state and MEM1 */
+    const u8* scrambled_ipl;   /* copied/descrambled once; never installed in RAM */
+    u32 ipl_size;
+    void* user;
+    GcnFirmwareIrqFn exi_irq;
+    GcnFirmwareWrittenFn written;
+    const char* memory_card[2]; /* existing raw images; NULL means empty slot */
+} GcnFirmwareConfig;
+
+typedef struct GcnFirmwareStats {
+    u64 rom_reads;
+    u64 exi_reads;
+    u64 exi_writes;
+    u64 dma_writes;
+    u64 dma_bytes;
+    u64 irq_changes;
+    u64 card_transactions;
+    u64 card_flushes;
+    bool persistence_failed;
+} GcnFirmwareStats;
+
+GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config);
+void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* firmware);
+/* Initial cold CPU/MEM1 reset for a newly created firmware device. The machine
+ * owner resets the other providers. No DOL load, low-memory setup, vector
+ * installation, RAM snapshot, linked REL data or title entry-point jump. */
+void gcn_recompcore_firmware_reset_cpu(GcnRecompcoreFirmware* firmware);
+bool gcn_recompcore_firmware_read(GcnRecompcoreFirmware* firmware,
+                                  u32 address, u8 size, u64* value);
+bool gcn_recompcore_firmware_write(GcnRecompcoreFirmware* firmware,
+                                   u32 address, u8 size, u64 value, u64 core_cycles);
+GcnFirmwareStats gcn_recompcore_firmware_stats(const GcnRecompcoreFirmware* firmware);
+/* Periodic coalesced file flush; force on normal/diagnostic shutdown. */
+bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware*,u64 core_cycles,bool force);
+/* Read-only backing for native-code identity checks and boot validation.
+ * This never installs bytes in guest memory. */
+bool gcn_recompcore_firmware_rom(const GcnRecompcoreFirmware* firmware,
+                                u32 offset, u32 size, const u8** bytes);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

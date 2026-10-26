@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Native RecompCore firmware boundary. The functioning EXI/RTC/card device
+ * model is reused directly; no legacy CPU state or memory bus is executed.
+ * See third_party/lle/runtime/include/exi/exi.h for retained provenance.
+ */
+#include "gcnllr/recompcore_firmware.h"
+#include "gcnllr/native_card.h"
+#include "gcnllr/memory_access.h"
+#include "exi/exi.h"
+#include "gxruntime/guest_memory_dirty.h"
+#include "ipl_sram.h"
+#include <stdlib.h>
+#include <string.h>
+
+struct GcnRecompcoreFirmware {
+    GcnFirmwareConfig config;
+    GcnExi exi;
+    GcnFirmwareStats stats;
+    bool irq;
+    GcnNativeCard* cards[2];
+    u64 last_flush;
+};
+/* Card unlock identity is console-side SRAM device state, adapted from the
+ * existing LLE boot host's set_card_flash_id (Dolphin Sram.cpp derivation).
+ * This installs no guest globals; real IPL/CARD code reads it over EXI. */
+static void card_flash_id(GcnExi* exi,u32 slot,const u8* header) {
+    u8* id=exi->sram+0x14+slot*12;u64 random=read_be64(header+12);u8 sum=0;
+    for(u32 i=0;i<12;i++) {
+        random=(random*0x41C64E6Dull+0x3039ull)>>16;
+        id[i]=(u8)(header[i]-(u8)random);sum=(u8)(sum+id[i]);
+        random=((random*0x41C64E6Dull+0x3039ull)>>16)&0x7FFFull;
+    }
+    exi->sram[0x3A+slot]=(u8)~sum;
+}
+
+static void irq(void* user, int level) {
+    GcnRecompcoreFirmware* f = user;
+    bool asserted = level != 0;
+    if (asserted != f->irq) {
+        f->stats.irq_changes++;
+        f->irq = asserted;
+    }
+    /* Re-publish a level even if unchanged: PI may have been acknowledged. */
+    if (f->config.exi_irq) f->config.exi_irq(f->config.user, asserted);
+}
+
+static void trace_card(void* user, u32 pc, u32 channel, u32 command, u32 rw,
+                       bool dma, u32 address, u32 length, u32 data) {
+    GcnRecompcoreFirmware* f = user;
+    (void)pc; (void)channel; (void)command; (void)rw;
+    (void)dma; (void)address; (void)length; (void)data;
+    f->stats.card_transactions++;
+}
+
+static u8* resolve(void* user, u32 address, u32* available) {
+    GcnRecompcoreFirmware* f = user;
+    CPUState* cpu = f->config.cpu;
+    const u32 offset = (address & ~0x40000000u) - GC_RAM_BASE;
+    *available = 0;
+    /* DMA is physical MEM1. No linked REL aliases or external device storage
+     * may replace the bytes into which the real boot/device transfers write. */
+    if (offset >= cpu->ram_size) return NULL;
+    *available = cpu->ram_size - offset;
+    return cpu->ram + offset;
+}
+
+static void before_write(void* user, u32 address, u32 size) {
+    (void)user;
+    if (g_mem_write_journal)
+        g_mem_write_journal(address & 0x3FFFFFFFu, size, g_mem_write_journal_user);
+}
+static bool prepare(void* user,u32 address,u32 size,bool writing) {
+    GcnRecompcoreFirmware* f=user;u32 available;
+    const u8* p=resolve(user,address,&available);
+    return p && size<=available && gcn_native_memory_prepare_pointer(
+        f->config.cpu->ram,f->config.cpu->ram_size,p,size,writing);
+}
+
+static void written(void* user, u32 address, u32 size) {
+    GcnRecompcoreFirmware* f = user;
+    f->stats.dma_writes++;
+    f->stats.dma_bytes += size;
+    dol_guest_memory_dirty_mark(address, size);
+    if (f->config.written) f->config.written(f->config.user, address, size);
+}
+
+GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config) {
+    if (!config || !config->cpu || !config->cpu->ram ||
+        !config->scrambled_ipl || config->ipl_size != 0x200000u) return NULL;
+    GcnRecompcoreFirmware* f = calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->config = *config;
+    f->config.scrambled_ipl = NULL; /* never retain the caller's temporary bytes */
+    gcn_exi_init(&f->exi);
+    /* Console-device defaults only, borrowed from the donor. The actual IPL
+     * still reads these over EXI and initializes every guest RAM global. */
+    bluewake_ipl_sram_defaults(f->exi.sram);
+    gcn_exi_sync_rtc_from_host(&f->exi,0);
+    if (!gcn_exi_set_rom_scrambled(&f->exi, config->scrambled_ipl, config->ipl_size)) {
+        free(f);
+        return NULL;
+    }
+    gcn_exi_set_irq(&f->exi, irq, f);
+    f->exi.trace_card = trace_card;
+    f->exi.trace_user = f;
+    for(u32 slot=0;slot<2;slot++)if(config->memory_card[slot]) {
+        f->cards[slot]=gcn_native_card_open(config->memory_card[slot]);
+        if(!f->cards[slot]){gcn_recompcore_firmware_destroy(f);return NULL;}
+        GcnMemcard* device=gcn_native_card_device(f->cards[slot]);
+        card_flash_id(&f->exi,slot,device->data);
+        gcn_exi_set_memcard(&f->exi,slot,device);
+    }
+    return f;
+}
+
+void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* f) {
+    if (!f) return;
+    gcn_exi_free(&f->exi);
+    for(u32 slot=0;slot<2;slot++)gcn_native_card_close(f->cards[slot]);
+    free(f);
+}
+bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool force) {
+    if(!f)return false;
+    if(f->stats.persistence_failed)return false;
+    if(!force && cycles-f->last_flush<486000000ull)return true;
+    f->last_flush=cycles;
+    for(u32 slot=0;slot<2;slot++)if(f->cards[slot] && gcn_native_card_device(f->cards[slot])->dirty) {
+        if(!gcn_native_card_flush(f->cards[slot])){f->stats.persistence_failed=true;return false;}
+        f->stats.card_flushes++;
+    }
+    return true;
+}
+
+void gcn_recompcore_firmware_reset_cpu(GcnRecompcoreFirmware* f) {
+    if (!f) return;
+    cpu_reset(f->config.cpu);
+    f->config.cpu->pc = 0xFFF00100u;
+    f->config.cpu->msr = PPC_MSR_IP;
+}
+
+static bool exi_address(u32* address) {
+    if (*address >= 0x0C006800u && *address < 0x0C00683Cu)
+        *address |= 0xC0000000u;
+    return *address >= GCN_EXI_BASE &&
+           *address < GCN_EXI_BASE + GCN_EXI_REGISTER_BYTES;
+}
+
+bool gcn_recompcore_firmware_read(GcnRecompcoreFirmware* f,
+                                  u32 address, u8 size, u64* value) {
+    if (!f || !value || (size != 1 && size != 2 && size != 4 && size != 8)) return false;
+    if (address >= 0xFFF00000u) {
+        u32 offset = address - 0xFFF00000u;
+        if ((u64)address + size > 0x100000000ull ||
+            offset > f->exi.rom_size - size) return false;
+        u64 result = 0;
+        for (u8 i = 0; i < size; i++) result = (result << 8) | f->exi.rom[offset + i];
+        *value = result;
+        f->stats.rom_reads++;
+        return true;
+    }
+    if (size != 4 || (address & 3u) || !exi_address(&address)) return false;
+    *value = gcn_exi_bus_read(&f->exi, address, size);
+    f->stats.exi_reads++;
+    return true;
+}
+
+bool gcn_recompcore_firmware_write(GcnRecompcoreFirmware* f,
+                                   u32 address, u8 size, u64 value, u64 core_cycles) {
+    if (!f || size != 4 || (address & 3u) || !exi_address(&address)) return false;
+    const GcnExiAccess access = {
+        f, resolve, before_write, written, core_cycles, f->config.cpu->pc,prepare
+    };
+    gcn_exi_bus_write(&f->exi, &access, address, (u32)value, size);
+    f->stats.exi_writes++;
+    return true;
+}
+
+GcnFirmwareStats gcn_recompcore_firmware_stats(const GcnRecompcoreFirmware* f) {
+    const GcnFirmwareStats empty = {0};
+    return f ? f->stats : empty;
+}
+
+bool gcn_recompcore_firmware_rom(const GcnRecompcoreFirmware* f,
+                                u32 offset, u32 size, const u8** bytes) {
+    if (!f || !bytes || size > f->exi.rom_size || offset > f->exi.rom_size - size)
+        return false;
+    *bytes = f->exi.rom + offset;
+    return true;
+}

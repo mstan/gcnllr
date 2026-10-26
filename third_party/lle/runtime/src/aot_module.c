@@ -37,7 +37,14 @@ static bool canonical_mem1(u32 address, u32* canonical, u32* offset) {
     return false;
 }
 
-static int find_chunk(const GcnAotModule* module, u32 address) {
+static int find_chunk(GcnAotModule* module, u32 address) {
+    const u32 slot = (address >> 12u) & 63u;
+    const u32 cached = module->lookup_cache[slot];
+    if (cached && cached <= module->count) {
+        const GcnAotRange* range = &module->chunks[cached - 1u];
+        if (address >= range->start && address < range->end)
+            return (int)(cached - 1u);
+    }
     u32 lo = 0;
     u32 hi = module->count;
     while (lo < hi) {
@@ -47,8 +54,10 @@ static int find_chunk(const GcnAotModule* module, u32 address) {
             hi = mid;
         else if (address >= range->end)
             lo = mid + 1u;
-        else
+        else {
+            module->lookup_cache[slot] = mid + 1u;
             return (int)mid;
+        }
     }
     return -1;
 }

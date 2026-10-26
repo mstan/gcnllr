@@ -5,12 +5,14 @@
  * from. 16-bit registers; 32-bit access is split into halves like vi.c.
  */
 #include "pe/pe.h"
+#ifndef GCNLLR_GPU_DEVICE_ONLY
 #include "debug/rings.h"
 #include "gx/gx.h"
 #include "gx/gx_raster.h"
 #include "gx/gx_render.h"
 #ifdef GCNLLR_NATIVE_GX
 #include "machine.h"
+#endif
 #endif
 
 #include <stdio.h>
@@ -39,13 +41,17 @@ static void pe_update_interrupts(GcnPe* pe) {
         pe->irq(pe->irq_user, GCN_PE_INT_FINISH, fin);
     }
     if (tok != pe->token_level) {
+#ifndef GCNLLR_GPU_DEVICE_ONLY
         gcn_ring_event(tok ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
                        /*source*/ 9u /* PI cause bit of INT_CAUSE_PE_TOKEN=0x200 */, 0u, 0u);
+#endif
         pe->token_level = tok;
     }
     if (fin != pe->finish_level) {
+#ifndef GCNLLR_GPU_DEVICE_ONLY
         gcn_ring_event(fin ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
                        /*source*/ 10u /* PI cause bit of INT_CAUSE_PE_FINISH=0x400 */, 0u, 0u);
+#endif
         pe->finish_level = fin;
     }
 }
@@ -135,6 +141,7 @@ void gcn_pe_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
     }
 }
 
+#ifndef GCNLLR_GPU_DEVICE_ONLY
 u32 gcn_pe_efb_read(void* user, CPUState* cpu, u32 addr, u8 size) {
     (void)user;
     (void)cpu;
@@ -194,6 +201,7 @@ void gcn_pe_efb_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
  *      Dolphin defers the latch/interrupt via a CoreTiming event; with no
  *      scheduler we apply the same end state synchronously. ---- */
 
+#endif
 void gcn_pe_set_token(GcnPe* pe, u16 token, int interrupt) {
     pe->token = token;                          /* m_token = m_token_pending */
     if (interrupt)

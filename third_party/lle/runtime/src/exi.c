@@ -7,9 +7,6 @@
  * oracle's EXI stream.
  */
 #include "exi/exi.h"
-#include "memory/memory.h"
-#include "cpu/native_code.h"
-#include "debug/rings.h"
 #include "descramble_core.h"   /* tools/ipl_descramble — vendored segher descrambler,
                                   transcribed verbatim (see gcn_exi_set_rom_scrambled) */
 
@@ -100,9 +97,7 @@ static void exi_update_interrupts(GcnExi* exi) {
     if (exi->irq)
         exi->irq(exi->irq_user, level);
     if (level != exi->irq_level) {
-        gcn_ring_event(level ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
-                       /*source*/ 4u /* PI cause bit index of INT_CAUSE_EXI=0x10 */,
-                       0u, 0u);
+        if (exi->trace_irq) exi->trace_irq(exi->trace_user, level);
         exi->irq_level = level;
     }
 }
@@ -262,12 +257,34 @@ static void write_csr(GcnExi* exi, u32 ch, u32 value) {
 /* Copy `len` bytes from the mask ROM (at exi->rom_offset[ch]) into MEM1 at the
  * channel's DMA main-memory address; or, for an immediate read, pack up to 4
  * bytes MSB-first into the immediate-data register. Advances the ROM cursor. */
-static void ipl_rom_read(GcnExi* exi, CPUState* cpu, u32 ch, bool dma, u32 len) {
+static u8* resolve(const GcnExiAccess* access, u32 address, u32* available) {
+    *available = 0;
+    return access && access->resolve ? access->resolve(access->user, address, available) : NULL;
+}
+
+static bool prepare(const GcnExiAccess* access,u32 address,u32 size,bool writing) {
+    return !size || !access || !access->prepare || access->prepare(access->user,address,size,writing);
+}
+static bool before_write(const GcnExiAccess* access, u32 address, u32 size) {
+    if(!prepare(access,address,size,true))return false;
+    if (size && access && access->before_write)
+        access->before_write(access->user, address, size);
+    return true;
+}
+
+static void written(const GcnExiAccess* access, u32 address, u32 size) {
+    if (size && access && access->written)
+        access->written(access->user, address, size);
+}
+
+static void ipl_rom_read(GcnExi* exi, const GcnExiAccess* access, u32 ch, bool dma, u32 len) {
     GcnExiChannel* c = &exi->channels[ch];
     if (dma) {
         u32 guest = 0x80000000u | (c->mar & 0x03FFFFFFu);   /* physical -> cached */
         u32 avail = 0;
-        u8* dst = gcn_mem_resolve(cpu, guest, &avail);
+        u8* dst = resolve(access, guest, &avail);
+        u32 n = dst ? (len < avail ? len : avail) : 0;
+        if(!before_write(access, guest, n))return;
         for (u32 i = 0; i < len; i++) {
             u8 b = 0;
             u32 off = exi->rom_offset[ch] + i;
@@ -276,6 +293,7 @@ static void ipl_rom_read(GcnExi* exi, CPUState* cpu, u32 ch, bool dma, u32 len) 
                 b = exi->rom[off - exi->rom_base];
             if (dst && i < avail) dst[i] = b;
         }
+        written(access, guest, n);
     } else {
         u32 v = 0;
         for (u32 i = 0; i < len && i < 4u; i++) {
@@ -293,27 +311,30 @@ static void ipl_rom_read(GcnExi* exi, CPUState* cpu, u32 ch, bool dma, u32 len) 
 
 /* Serve the RTC counter / SRAM image on a read. RTC is a single 4-byte value;
  * SRAM is the 0x40-byte image, DMA'd or streamed 4 bytes per immediate read. */
-static void ipl_dev_read(GcnExi* exi, CPUState* cpu, u32 ch, bool dma, u32 len) {
+static void ipl_dev_read(GcnExi* exi, const GcnExiAccess* access, u32 ch, bool dma, u32 len) {
     GcnExiChannel* c = &exi->channels[ch];
     switch (exi->op[ch]) {
     case GCN_EXI_OP_ROM_READ:
-        ipl_rom_read(exi, cpu, ch, dma, len);
+        ipl_rom_read(exi, access, ch, dma, len);
         break;
     case GCN_EXI_OP_RTC_READ:
         /* Host time, when requested, was sampled once at boot. Reads advance
          * the device solely from monotonic emulated Gekko cycles. */
-        c->data = gcn_rtc_read(&exi->rtc, cpu ? cpu->cycles : 0u);
+        c->data = gcn_rtc_read(&exi->rtc, access ? access->core_cycles : 0u);
         break;
     case GCN_EXI_OP_SRAM_READ:
         if (dma) {
             u32 guest = 0x80000000u | (c->mar & 0x03FFFFFFu);
             u32 avail = 0;
-            u8* dst = gcn_mem_resolve(cpu, guest, &avail);
+            u8* dst = resolve(access, guest, &avail);
+            u32 n = dst ? (len < avail ? len : avail) : 0;
+            if(!before_write(access, guest, n))return;
             for (u32 i = 0; i < len; i++) {
                 u32 p = exi->dev_pos[ch] + i;
                 u8 b = (p < GCN_SRAM_SIZE_BYTES) ? exi->sram[p] : 0;
                 if (dst && i < avail) dst[i] = b;
             }
+            written(access, guest, n);
         } else {
             u32 v = 0;
             for (u32 i = 0; i < len && i < 4u; i++) {
@@ -333,7 +354,7 @@ static void ipl_dev_read(GcnExi* exi, CPUState* cpu, u32 ch, bool dma, u32 len) 
 
 /* IPL device (channel 0, chip-select bit 1 = device index 1): mask ROM + RTC +
  * SRAM, distinguished by the leading command word. */
-static void ipl_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma, u32 len) {
+static void ipl_transfer(GcnExi* exi, const GcnExiAccess* access, u32 ch, u32 rw, bool dma, u32 len) {
     GcnExiChannel* c = &exi->channels[ch];
     if (rw == 1u) {              /* WRITE: CPU -> device */
         if (!exi->have_cmd[ch]) {
@@ -352,7 +373,7 @@ static void ipl_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma, u
             }
         } else {                /* subsequent write = data payload */
             if (exi->op[ch] == GCN_EXI_OP_RTC_WRITE) {
-                gcn_rtc_write(&exi->rtc, c->data, cpu ? cpu->cycles : 0u);
+                gcn_rtc_write(&exi->rtc, c->data, access ? access->core_cycles : 0u);
                 if (exi->persist) exi->persist(exi->persist_user);
             } else if (exi->op[ch] == GCN_EXI_OP_SRAM_WRITE) {
                 for (u32 i = 0; i < len && i < 4u; i++) {
@@ -365,7 +386,7 @@ static void ipl_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma, u
             }
         }
     } else {                    /* READ: device -> CPU */
-        ipl_dev_read(exi, cpu, ch, dma, len);
+        ipl_dev_read(exi, access, ch, dma, len);
     }
 }
 
@@ -379,23 +400,24 @@ static void ipl_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma, u
  * the memcard raises transfer-complete ONLY on DMA — its UseDelayedTransferCompletion
  * is true, so the channel never auto-completes an immediate transfer
  * (EXI_Channel.cpp:199) and immediate transfers schedule no completion event. */
-static int memcard_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma, u32 len) {
+static int memcard_transfer(GcnExi* exi, const GcnExiAccess* access, u32 ch, u32 rw, bool dma, u32 len) {
     GcnMemcard* mc = exi->card[ch];
     GcnExiChannel* c = &exi->channels[ch];
     if (dma) {
         u32 guest = 0x80000000u | (c->mar & 0x03FFFFFFu);   /* physical -> cached */
         u32 avail = 0;
-        u8* p = gcn_mem_resolve(cpu, guest, &avail);
+        u8* p = resolve(access, guest, &avail);
         u32 n = (len < avail) ? len : avail;
         if (p) {
             if (rw == 1u) {
+                if(!prepare(access,guest,n,false))return 0;
                 gcn_memcard_dma_write(mc, p, n);
             } else {
-                gcn_ring_watch_check_span(guest, n, 0xEC1EC100u); /* [gcn-watch] */
+                if(!before_write(access, guest, n))return 0;
                 gcn_memcard_dma_read(mc, p, n);
                 /* Device write to RAM: dirty the miss-CRC identity only
                  * (icbi convention -- see gcn_native_code_content_dirty). */
-                gcn_native_code_content_dirty(guest, n);
+                written(access, guest, n);
             }
         }
     } else if (rw == 1u) {                 /* immediate WRITE: CPU -> card */
@@ -416,21 +438,22 @@ static int memcard_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 rw, bool dma
     /* rw==2 (read/write) is a no-op device-side: IEXIDevice::ImmReadWrite is
      * empty (EXI_Device.cpp:56-58) and the card never relies on it. */
 
-    gcn_ring_memcard(cpu->pc, (u8)ch, /*cs*/1u, (u8)mc->command, (u8)rw,
-                     dma ? 1u : 0u, mc->address, len, dma ? c->mar : c->data);
+    if (exi->trace_card)
+        exi->trace_card(exi->trace_user, access ? access->pc : 0u, ch,
+                       mc->command, rw, dma, mc->address, len, dma ? c->mar : c->data);
     return dma ? 1 : 0;
 }
 
 /* Route a started transfer to the selected device. Returns 1 if the transfer
  * raises TCINT (a non-delayed device completes immediately; the memcard only on
  * DMA — see memcard_transfer). Chip-select is one-hot: 1=dev0, 2=dev1, 4=dev2. */
-static int device_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 cs,
+static int device_transfer(GcnExi* exi, const GcnExiAccess* access, u32 ch, u32 cs,
                            u32 rw, bool dma, u32 len) {
     if (ch == 0u && cs == 2u) {                        /* mask ROM / RTC / SRAM */
-        ipl_transfer(exi, cpu, ch, rw, dma, len);
+        ipl_transfer(exi, access, ch, rw, dma, len);
         return 1;
     } else if (ch < 2u && cs == 1u && exi->card[ch]) { /* memory card slot A/B */
-        return memcard_transfer(exi, cpu, ch, rw, dma, len);
+        return memcard_transfer(exi, access, ch, rw, dma, len);
     } else if (ch == 2u && cs == 1u) {                 /* AD16 dev-hardware probe */
         /* Retail console has no AD16: reads drive 0, writes are ignored. */
         if (rw == 0u && !dma) exi->channels[ch].data = 0;
@@ -443,14 +466,14 @@ static int device_transfer(GcnExi* exi, CPUState* cpu, u32 ch, u32 cs,
     }
 }
 
-static void start_transfer(GcnExi* exi, CPUState* cpu, u32 ch) {
+static void start_transfer(GcnExi* exi, const GcnExiAccess* access, u32 ch) {
     GcnExiChannel* c = &exi->channels[ch];
     bool dma = (c->cr & GCN_EXI_CR_DMA) != 0u;
     u32 rw  = (c->cr & GCN_EXI_CR_RW_MASK) >> 2u;      /* 0=read 1=write */
     u32 len = dma ? c->len : (((c->cr & GCN_EXI_CR_TLEN_MASK) >> 4u) + 1u);
     u32 cs  = csr_chip_select(c->csr);
 
-    int set_tcint = device_transfer(exi, cpu, ch, cs, rw, dma, len);
+    int set_tcint = device_transfer(exi, access, ch, cs, rw, dma, len);
 
     /* Clear TSTART, then latch transfer-complete (EXI_Channel.cpp:210) for any
      * device that completes synchronously, and re-evaluate the PI line. */
@@ -462,9 +485,8 @@ static void start_transfer(GcnExi* exi, CPUState* cpu, u32 ch) {
 
 /* ---- MMIO dispatch entry points -------------------------------------------*/
 
-u32 gcn_exi_read(void* user, CPUState* cpu, u32 addr, u8 size) {
-    (void)cpu; (void)size;
-    GcnExi* exi = (GcnExi*)user;
+u32 gcn_exi_bus_read(GcnExi* exi, u32 addr, u8 size) {
+    (void)size;
     u32 ch = 0, off = 0;
     if (!decode(addr, &ch, &off)) return 0;
     GcnExiChannel* c = &exi->channels[ch];
@@ -483,9 +505,8 @@ u32 gcn_exi_read(void* user, CPUState* cpu, u32 addr, u8 size) {
     }
 }
 
-void gcn_exi_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
+void gcn_exi_bus_write(GcnExi* exi, const GcnExiAccess* access, u32 addr, u32 value, u8 size) {
     (void)size;
-    GcnExi* exi = (GcnExi*)user;
     u32 ch = 0, off = 0;
     if (!decode(addr, &ch, &off)) return;
     GcnExiChannel* c = &exi->channels[ch];
@@ -496,7 +517,7 @@ void gcn_exi_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size) {
     case GCN_EXI_CR_OFF:
         c->cr = value;
         if (value & GCN_EXI_CR_TSTART)
-            start_transfer(exi, cpu, ch);
+            start_transfer(exi, access, ch);
         break;
     case GCN_EXI_DATA_OFF: c->data = value; break;
     default: break;

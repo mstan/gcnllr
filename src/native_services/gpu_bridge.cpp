@@ -16,10 +16,13 @@
 #include "webgpu/gpu.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -35,6 +38,10 @@ namespace gcnllr::gpu_bridge {
 namespace gfx=aurora::gfx;
 namespace gpu=aurora::webgpu;
 namespace worker=aurora::gfx::render_worker;
+struct EncodedImage {
+    uint32_t width{},height{};
+    wgpu::Buffer buffer;
+};
 static gpu::TextureWithSampler scanout;
 static std::array<wgpu::RenderPipeline,8> clear_pipelines;
 static std::vector<uint8_t> pixels;
@@ -46,13 +53,43 @@ static wgpu::ComputePipeline display_encoder;
 static wgpu::Buffer scanout_input;
 static uint64_t scanout_input_capacity{};
 static wgpu::ComputePipeline scanout_decoder;
-static std::vector<gfx::TextureHandle> display_textures;
+struct DisplayBand {
+    gfx::TextureHandle texture;
+    uint32_t width{},height{},first_row{};
+    std::array<uint32_t,3> weights{};
+};
+static std::vector<DisplayBand> display_bands;
+static wgpu::Buffer display_parameters(const DisplayBand& band) {
+    const std::array<uint32_t,8> values{band.weights[0],band.weights[1],band.weights[2],band.first_row,
+        band.width,band.height,0,0};
+    const wgpu::BufferDescriptor descriptor{.label="Immutable GameCube copy filter",
+        .usage=wgpu::BufferUsage::Uniform|wgpu::BufferUsage::CopyDst,.size=sizeof(values)};
+    auto buffer=gpu::g_device.CreateBuffer(&descriptor);
+    gpu::g_queue.WriteBuffer(buffer,0,values.data(),sizeof(values));
+    return buffer;
+}
 static size_t pending_displays{};
 // Same integer BT.601 conversion as the portable CPU copy. The storage word
 // represents the actual four YUY2 bytes, not a presentation-only approximation.
 static constexpr char display_encode_shader[]=R"(
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+struct CopyParameters { weights: vec4<u32>, geometry: vec4<u32> };
+@group(0) @binding(2) var<uniform> parameters: CopyParameters;
+fn rgb(x: i32,y: i32) -> vec3<i32> {
+    let size=textureDimensions(src);
+    return vec3<i32>(textureLoad(src,vec2<i32>(x,clamp(y,0,i32(size.y)-1)),0).rgb*255.0+0.5);
+}
+fn filtered(x: i32,y: i32) -> vec3<i32> {
+    let row=y+i32(parameters.weights.w);
+    let middle=rgb(x,row);
+    let weights=parameters.weights.xyz;
+    // The SDK's middle-only taps sum to64. Preserve the fast identity path;
+    // every other set, including all-zero taps, follows integer arithmetic.
+    if (all(weights==vec3<u32>(0u,64u,0u))) { return middle; }
+    let sum=rgb(x,row-1)*i32(weights.x)+middle*i32(weights.y)+rgb(x,row+1)*i32(weights.z);
+    return min(sum>>vec3<u32>(6u),vec3<i32>(255));
+}
 fn yuv(rgb: vec3<i32>) -> vec3<i32> {
     let y=((66*rgb.r+129*rgb.g+25*rgb.b+128)>>8u)+16;
     let u=((-38*rgb.r-74*rgb.g+112*rgb.b+128)>>8u)+128;
@@ -60,10 +97,10 @@ fn yuv(rgb: vec3<i32>) -> vec3<i32> {
     return vec3<i32>(y,u,v);
 }
 @compute @workgroup_size(16,8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size=textureDimensions(src);
+    let size=parameters.geometry.xy;
     if (id.x>=size.x/2u || id.y>=size.y) { return; }
-    let a=yuv(vec3<i32>(textureLoad(src,vec2<i32>(i32(id.x*2u),i32(id.y)),0).rgb*255.0+0.5));
-    let b=yuv(vec3<i32>(textureLoad(src,vec2<i32>(i32(id.x*2u+1u),i32(id.y)),0).rgb*255.0+0.5));
+    let a=yuv(filtered(i32(id.x*2u),i32(id.y)));
+    let b=yuv(filtered(i32(id.x*2u+1u),i32(id.y)));
     let y0=u32(clamp(a.x,0,255));let y1=u32(clamp(b.x,0,255));
     let u=u32(clamp((a.y+b.y)/2,0,255));let v=u32(clamp((a.z+b.z)/2,0,255));
     dst[id.y*(size.x/2u)+id.x]=y0|(u<<8u)|(y1<<16u)|(v<<24u);
@@ -133,45 +170,57 @@ bool settle_framebuffer() {
     finish();
     return gfx::begin_frame(false);
 }
-void record_display_copy(const gxruntime::gxcore::EfbCopyCommand& copy) {
+void record_display_copy(const gxruntime::gxcore::EfbCopyCommand& copy,const DisplayCopyFilter& filter) {
     if (!copy.width || !copy.height || copy.src_x+copy.width>640 || copy.src_y+copy.height>480)
         throw std::runtime_error("Display copy outside supported EFB");
-    if (pending_displays==display_textures.size()) display_textures.emplace_back();
-    auto& texture=display_textures[pending_displays++];
-    if (!texture || texture->size.width!=copy.width || texture->size.height!=copy.height)
-        texture=gfx::new_render_texture(copy.width,copy.height,GX_TF_RGBA8,"GameCube display band");
+    const auto tap=[](uint32_t word,unsigned index){return (word>>(index*6u))&63u;};
+    const std::array<uint32_t,3> weights{tap(filter.low,0)+tap(filter.low,1),
+        tap(filter.low,2)+tap(filter.low,3)+tap(filter.high,0),tap(filter.high,1)+tap(filter.high,2)};
+    // Capture required neighbors now, before copy-clear or subsequent draws.
+    // Cropped boundaries clamp to the crop only when the corresponding BP
+    // bit requests it; physical EFB boundaries always clamp to the last row.
+    const uint32_t above=weights[0] && !filter.clamp_top && copy.src_y ? 1u:0u;
+    const uint32_t below=weights[2] && !filter.clamp_bottom && copy.src_y+copy.height<480 ? 1u:0u;
+    const uint32_t capture_y=copy.src_y-above,capture_height=copy.height+above+below;
+    if (pending_displays==display_bands.size()) display_bands.emplace_back();
+    auto& band=display_bands[pending_displays++];
+    band.width=copy.width;band.height=copy.height;band.first_row=above;band.weights=weights;
+    if (!band.texture || band.texture->size.width!=copy.width || band.texture->size.height!=capture_height)
+        band.texture=gfx::new_render_texture(copy.width,capture_height,GX_TF_RGBA8,"GameCube display band and filter halo");
     const auto& fb=gpu::g_frameBuffer;
-    const gfx::ClipRect rect{int(copy.src_x*fb.size.width/640),int(copy.src_y*fb.size.height/480),
-        int(copy.width*fb.size.width/640),int(copy.height*fb.size.height/480)};
-    if (rect.width!=int(copy.width) || rect.height!=int(copy.height))
+    const gfx::ClipRect capture_rect{int(copy.src_x*fb.size.width/640),int(capture_y*fb.size.height/480),
+        int(copy.width*fb.size.width/640),int(capture_height*fb.size.height/480)};
+    if (capture_rect.width!=int(copy.width) || capture_rect.height!=int(capture_height))
         throw std::runtime_error("Display-band GPU scaling is unsupported");
-    gfx::resolve_pass(texture,rect,false,false,false,{},0,GX_TF_RGBA8);
+    gfx::resolve_pass(band.texture,capture_rect,false,false,false,{},0,GX_TF_RGBA8);
     if (copy.clear && (copy.color_update || copy.alpha_update || copy.depth_update)) {
+        const gfx::ClipRect clear_rect{int(copy.src_x*fb.size.width/640),int(copy.src_y*fb.size.height/480),
+            int(copy.width*fb.size.width/640),int(copy.height*fb.size.height/480)};
         const unsigned key=unsigned(copy.color_update)|unsigned(copy.alpha_update)*2|unsigned(copy.depth_update)*4;
         auto& pipeline=clear_pipelines[key];
         if (!pipeline) pipeline=gfx::clear::create_pipeline({.msaaSamples=gpu::g_graphicsConfig.msaaSamples,
             .clearColor=copy.color_update,.clearAlpha=copy.alpha_update,.clearDepth=copy.depth_update});
         float z=copy.clear_z/16777215.f;if (aurora::gx::UseReversedZ) z=1-z;
-        gfx::machine_copy_clear(pipeline,rect,{copy.clear_r/255.,copy.clear_g/255.,copy.clear_b/255.,copy.clear_a/255.},z);
+        gfx::machine_copy_clear(pipeline,clear_rect,{copy.clear_r/255.,copy.clear_g/255.,copy.clear_b/255.,copy.clear_a/255.},z);
     }
-    // Submit this completed band without mapping it. The GPU can render it
-    // while the CPU prepares later bands; actual MEM1 materialization still
-    // waits for the combined ordered fence in take_display_copies().
+    // The GPU snapshot and filter metadata are immutable before publication.
+    // Encoding may happen later; it never samples the mutable EFB again.
     if (!gfx::segment_frame()) throw std::runtime_error("Display band submission failed");
 }
+
 std::vector<CopiedImage> take_display_copies() {
     if (!pending_displays) return {};
     if (!gfx::segment_frame()) throw std::runtime_error("Display fence submission failed");
     struct Result {std::vector<CopiedImage> images;};
     auto result=std::make_shared<Result>();
-    std::vector<gfx::TextureHandle> textures(display_textures.begin(),display_textures.begin()+pending_displays);
-    worker::enqueue_work([textures=std::move(textures),result] {
+    std::vector<DisplayBand> bands(display_bands.begin(),display_bands.begin()+pending_displays);
+    worker::enqueue_work([bands=std::move(bands),result] {
         uint64_t total=0;std::vector<uint64_t> offsets;
-        for (const auto& texture:textures) {
+        for (const auto& band:bands) {
             // Storage bindings require 256-byte aligned offsets. Row data is
             // tightly packed; the unused inter-image alignment is never copied.
             total=(total+255u)&~uint64_t(255u);
-            offsets.push_back(total);total+=uint64_t(texture->size.width)*2*texture->size.height;
+            offsets.push_back(total);total+=uint64_t(band.width)*2*band.height;
         }
         if (!readback_buffer || readback_capacity<total) {
             const wgpu::BufferDescriptor descriptor{.label="GameCube completed display copies",
@@ -185,26 +234,28 @@ std::vector<CopiedImage> take_display_copies() {
         }
         auto encoder=gpu::g_device.CreateCommandEncoder();
         auto pass=encoder.BeginComputePass();pass.SetPipeline(display_encoder);
-        for (size_t i=0;i<textures.size();i++) {
-            const auto& texture=textures[i];
+        for (size_t i=0;i<bands.size();i++) {
+            const auto& band=bands[i];
+            const auto parameters=display_parameters(band);
             const std::array entries{
-                wgpu::BindGroupEntry{.binding=0,.textureView=texture->texture.CreateView()},
+                wgpu::BindGroupEntry{.binding=0,.textureView=band.texture->texture.CreateView()},
                 wgpu::BindGroupEntry{.binding=1,.buffer=display_encoded,.offset=offsets[i],
-                    .size=uint64_t(texture->size.width)*2*texture->size.height}};
+                    .size=uint64_t(band.width)*2*band.height},
+                wgpu::BindGroupEntry{.binding=2,.buffer=parameters,.size=32}};
             const wgpu::BindGroupDescriptor descriptor{.layout=display_encoder.GetBindGroupLayout(0),
                 .entryCount=entries.size(),.entries=entries.data()};
             pass.SetBindGroup(0,gpu::g_device.CreateBindGroup(&descriptor));
-            pass.DispatchWorkgroups((texture->size.width/2+15)/16,(texture->size.height+7)/8);
+            pass.DispatchWorkgroups((band.width/2+15)/16,(band.height+7)/8);
         }
         pass.End();encoder.CopyBufferToBuffer(display_encoded,0,readback_buffer,0,total);
         const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
         auto buffer=readback_buffer;
         const auto future=buffer.MapAsync(wgpu::MapMode::Read,0,total,wgpu::CallbackMode::WaitAnyOnly,
-            [buffer,total,textures,offsets,result](wgpu::MapAsyncStatus status,wgpu::StringView) {
+            [buffer,total,bands,offsets,result](wgpu::MapAsyncStatus status,wgpu::StringView) {
                 if (status!=wgpu::MapAsyncStatus::Success) return;
                 const auto* mapped=static_cast<const uint8_t*>(buffer.GetConstMappedRange(0,total));
-                if (mapped) for (size_t i=0;i<textures.size();i++) {
-                    const auto& t=textures[i];const auto w=t->size.width,h=t->size.height;
+                if (mapped) for (size_t i=0;i<bands.size();i++) {
+                    const auto& band=bands[i];const auto w=band.width,h=band.height;
                     CopiedImage image{w,h,std::vector<uint8_t>(size_t(w)*h*2)};
                     std::memcpy(image.yuy2.data(),mapped+offsets[i],image.yuy2.size());
                     result->images.push_back(std::move(image));
@@ -217,6 +268,91 @@ std::vector<CopiedImage> take_display_copies() {
     if (result->images.size()!=pending_displays) throw std::runtime_error("Display fence readback failed");
     pending_displays=0;
     return std::move(result->images);
+}
+
+std::vector<EncodedImageHandle> retain_display_copies() {
+    if(!pending_displays)return {};
+    if(!gfx::segment_frame())throw std::runtime_error("Resident display submission failed");
+    struct Result {std::vector<EncodedImageHandle> images;std::exception_ptr error;};
+    auto result=std::make_shared<Result>();
+    std::vector<DisplayBand> bands(display_bands.begin(),display_bands.begin()+pending_displays);
+    worker::enqueue_work([bands=std::move(bands),result] {
+      try {
+        auto encoder=gpu::g_device.CreateCommandEncoder();
+        auto pass=encoder.BeginComputePass();pass.SetPipeline(display_encoder);
+        for(const auto& band:bands) {
+            auto image=std::make_shared<EncodedImage>();
+            image->width=band.width;image->height=band.height;
+            const uint64_t bytes=uint64_t(image->width)*image->height*2;
+            const wgpu::BufferDescriptor descriptor{.label="Immutable GameCube XFB generation",
+                .usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopySrc,.size=bytes};
+            image->buffer=gpu::g_device.CreateBuffer(&descriptor);
+            const auto parameters=display_parameters(band);
+            const std::array entries{
+                wgpu::BindGroupEntry{.binding=0,.textureView=band.texture->texture.CreateView()},
+                wgpu::BindGroupEntry{.binding=1,.buffer=image->buffer,.size=bytes},
+                wgpu::BindGroupEntry{.binding=2,.buffer=parameters,.size=32}};
+            const wgpu::BindGroupDescriptor binding{.layout=display_encoder.GetBindGroupLayout(0),
+                .entryCount=entries.size(),.entries=entries.data()};
+            pass.SetBindGroup(0,gpu::g_device.CreateBindGroup(&binding));
+            pass.DispatchWorkgroups((image->width/2+15)/16,(image->height+7)/8);
+            result->images.push_back(std::move(image));
+        }
+        pass.End();const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
+      }catch(...) {result->error=std::current_exception();}
+    });
+    // This waits for command submission, not GPU completion or mapping. Each
+    // buffer is distinct: a later copy cannot overwrite a retained generation.
+    worker::synchronize();
+    if(result->error)std::rethrow_exception(result->error);
+    if(result->images.size()!=pending_displays)throw std::runtime_error("Resident display encoding failed");
+    pending_displays=0;return std::move(result->images);
+}
+
+CopiedImage materialize_display_copy(const EncodedImageHandle& image) {
+    if(!image || !image->buffer)throw std::runtime_error("Unknown resident XFB generation");
+    struct Result {CopiedImage image;std::exception_ptr error;bool done{};};
+    auto result=std::make_shared<Result>();
+    worker::enqueue_work([image,result] {
+      try {
+        const uint64_t bytes=uint64_t(image->width)*image->height*2;
+        if(!readback_buffer || readback_capacity<bytes) {
+            const wgpu::BufferDescriptor descriptor{.label="Observed GameCube XFB bytes",
+                .usage=wgpu::BufferUsage::MapRead|wgpu::BufferUsage::CopyDst,.size=bytes};
+            readback_buffer=gpu::g_device.CreateBuffer(&descriptor);readback_capacity=bytes;
+        }
+        auto encoder=gpu::g_device.CreateCommandEncoder();
+        encoder.CopyBufferToBuffer(image->buffer,0,readback_buffer,0,bytes);
+        const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
+        auto buffer=readback_buffer;
+        const auto future=buffer.MapAsync(wgpu::MapMode::Read,0,bytes,wgpu::CallbackMode::WaitAnyOnly,
+            [image,result,buffer,bytes](wgpu::MapAsyncStatus status,wgpu::StringView) {
+                if(status==wgpu::MapAsyncStatus::Success) {
+                    try {
+                        const auto* mapped=static_cast<const uint8_t*>(buffer.GetConstMappedRange(0,bytes));
+                        if(mapped) {
+                            result->image.width=image->width;result->image.height=image->height;
+                            result->image.yuy2.assign(mapped,mapped+bytes);
+                        }
+                    }catch(...) {result->error=std::current_exception();}
+                    buffer.Unmap();
+                }
+                result->done=true;
+            });
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        gpu::g_instance.WaitAny(future,5000000000ull);
+        while(!result->done && std::chrono::steady_clock::now()<deadline) {
+            gpu::g_instance.WaitAny(future,0);
+            if(!result->done)std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        if(!result->done) {readback_buffer={};readback_capacity=0;}
+      }catch(...) {result->error=std::current_exception();readback_buffer={};readback_capacity=0;}
+    });
+    worker::synchronize();
+    if(result->error)std::rethrow_exception(result->error);
+    if(!result->done || result->image.yuy2.size()!=size_t(image->width)*image->height*2)
+        throw std::runtime_error("Resident XFB materialization failed");
+    return std::move(result->image);
 }
 
 std::vector<uint8_t> read_efb(uint32_t& width,uint32_t& height) {
@@ -299,8 +435,8 @@ void clear_efb(const gxruntime::gxcore::EfbCopyCommand& copy) {
         pass.End();const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
     });
 }
-bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) {
-    if (!yuy2 || !width || !height || width>640 || height>576 || (width&1) || stride<width*2)
+static void prepare_scanout(uint32_t width,uint32_t height) {
+    if (!width || !height || width>640 || height>576 || (width&1))
         throw std::runtime_error("Invalid VI scanout");
     // The previous present must be submitted before its texture is updated.
     // Queue ordering then protects the previous frame without a GPU idle wait.
@@ -313,19 +449,10 @@ bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride)
         const wgpu::SamplerDescriptor sampler{.magFilter=wgpu::FilterMode::Linear,.minFilter=wgpu::FilterMode::Linear};
         scanout.sampler=gpu::g_device.CreateSampler(&sampler);
     }
+}
+static bool show_encoded_buffer(const wgpu::Buffer& buffer,uint32_t width,uint32_t height) {
     const uint64_t bytes=uint64_t(width)*height*2;
-    if (!scanout_input || scanout_input_capacity<bytes) {
-        const wgpu::BufferDescriptor descriptor{.label="GameCube VI YUY2 bytes",
-            .usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopyDst,.size=bytes};
-        scanout_input=gpu::g_device.CreateBuffer(&descriptor);scanout_input_capacity=bytes;
-    }
-    if (stride!=width*2) {
-        pixels.resize(bytes);
-        for (uint32_t y=0;y<height;y++) std::memcpy(pixels.data()+size_t(y)*width*2,yuy2+size_t(y)*stride,width*2);
-        yuy2=pixels.data();
-    }
-    gpu::g_queue.WriteBuffer(scanout_input,0,yuy2,bytes);
-    const std::array entries{wgpu::BindGroupEntry{.binding=0,.buffer=scanout_input,.size=bytes},
+    const std::array entries{wgpu::BindGroupEntry{.binding=0,.buffer=buffer,.size=bytes},
         wgpu::BindGroupEntry{.binding=1,.textureView=scanout.view}};
     const wgpu::BindGroupDescriptor descriptor{.layout=scanout_decoder.GetBindGroupLayout(0),
         .entryCount=entries.size(),.entries=entries.data()};
@@ -340,6 +467,28 @@ bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride)
     const bool ok=gfx::begin_frame(true);
     worker::synchronize();
     return ok;
+}
+bool present_display_copy(const EncodedImageHandle& image,uint32_t width,uint32_t height) {
+    if(!image || image->width!=width || image->height!=height)return false;
+    prepare_scanout(width,height);
+    return show_encoded_buffer(image->buffer,width,height);
+}
+bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) {
+    if(!yuy2 || stride<width*2)throw std::runtime_error("Invalid VI scanout bytes");
+    prepare_scanout(width,height);
+    const uint64_t bytes=uint64_t(width)*height*2;
+    if (!scanout_input || scanout_input_capacity<bytes) {
+        const wgpu::BufferDescriptor descriptor{.label="GameCube VI YUY2 bytes",
+            .usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopyDst,.size=bytes};
+        scanout_input=gpu::g_device.CreateBuffer(&descriptor);scanout_input_capacity=bytes;
+    }
+    if (stride!=width*2) {
+        pixels.resize(bytes);
+        for (uint32_t y=0;y<height;y++) std::memcpy(pixels.data()+size_t(y)*width*2,yuy2+size_t(y)*stride,width*2);
+        yuy2=pixels.data();
+    }
+    gpu::g_queue.WriteBuffer(scanout_input,0,yuy2,bytes);
+    return show_encoded_buffer(scanout_input,width,height);
 }
 void finish() {
     gfx::finish();
@@ -358,10 +507,11 @@ bool peek_scanout(uint16_t x,uint16_t y,uint32_t* value) {
     return true;
 }
 void release() {
+    worker::synchronize();release_depth();
     worker::synchronize();scanout={};clear_pipelines={};pixels.clear();readback_buffer={};readback_capacity=0;
     display_encoded={};display_encoded_capacity=0;display_encoder={};
     scanout_input={};scanout_input_capacity=0;scanout_decoder={};
-    display_textures.clear();pending_displays=0;
+    display_bands.clear();pending_displays=0;
 #ifdef _WIN32
     worker::enqueue_work([] {if (render_schedule) {AvRevertMmThreadCharacteristics(render_schedule);render_schedule=nullptr;}});
     worker::synchronize();

@@ -366,6 +366,7 @@ if(GCN_WITH_GENERATED)
     src/dispatch.c
     src/mmio.c
     src/exi.c
+    src/exi_cpu.c
     src/rtc.c
     src/memcard.c
     src/memcard_image.c

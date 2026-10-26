@@ -29,9 +29,11 @@
 #ifndef GCN_EXI_EXI_H
 #define GCN_EXI_EXI_H
 
-#include "cpu/cpu.h"
+#include "common/scalars.h"
 #include "memcard/memcard.h"   /* M4: EXI memory-card devices (slot A/B) */
 #include "exi/rtc.h"
+
+typedef struct CPUState CPUState;
 
 #ifdef __cplusplus
 extern "C" {
@@ -105,6 +107,25 @@ typedef void (*GcnExiPersistFn)(void* user);
  * clears card->dirty. NULL by default (no persistence). */
 typedef void (*GcnExiCardPersistFn)(void* user, u32 ch, GcnMemcard* card);
 
+/* EXI owns transactions, not a CPU implementation. The caller supplies its
+ * actual memory and clock at the observation boundary. This also permits the
+ * RecompCore CPU/memory stack to use real firmware/card devices directly. */
+typedef struct GcnExiAccess {
+    void* user;
+    u8* (*resolve)(void* user, u32 address, u32* available);
+    void (*before_write)(void* user, u32 address, u32 size);
+    void (*written)(void* user, u32 address, u32 size);
+    u64 core_cycles;
+    u32 pc;
+    /* Optional sized DMA observation, before handing bytes to either device.
+     * False aborts the transfer; no card contents or MEM1 may be changed. */
+    bool (*prepare)(void* user,u32 address,u32 size,bool writing);
+} GcnExiAccess;
+
+typedef void (*GcnExiTraceIrqFn)(void* user, int level);
+typedef void (*GcnExiTraceCardFn)(void* user, u32 pc, u32 channel, u32 command,
+    u32 rw, bool dma, u32 address, u32 length, u32 data);
+
 typedef struct GcnExi {
     GcnExiChannel channels[GCN_EXI_CHANNELS];
 
@@ -148,6 +169,10 @@ typedef struct GcnExi {
 
     GcnExiPersistFn persist;      /* NULL unless GCN_SRAM_FILE is configured */
     void*           persist_user;
+
+    GcnExiTraceIrqFn trace_irq;
+    GcnExiTraceCardFn trace_card;
+    void* trace_user;
 } GcnExi;
 
 /* Initialise all channels (reset CSR: ch0 EXTINT; ch1 EXTINT|CS=1; ch2 idle;
@@ -242,6 +267,12 @@ bool gcn_exi_persist_save(const char* path, u32 rtc,
  * [GCN_EXI_BASE, GCN_EXI_BASE + GCN_EXI_REGISTER_BYTES)). */
 u32  gcn_exi_read(void* user, CPUState* cpu, u32 addr, u8 size);
 void gcn_exi_write(void* user, CPUState* cpu, u32 addr, u32 value, u8 size);
+
+/* Same device and state machine, independent of the caller's CPU ABI. DMA
+ * writes notify the supplied observers before transfer completion/IRQ. */
+u32 gcn_exi_bus_read(GcnExi* exi, u32 addr, u8 size);
+void gcn_exi_bus_write(GcnExi* exi, const GcnExiAccess* access,
+                       u32 addr, u32 value, u8 size);
 
 #ifdef __cplusplus
 }

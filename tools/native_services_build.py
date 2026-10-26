@@ -9,6 +9,37 @@ from aurora_build import compiler_environment
 from common import ROOT, digest, run, work_root, write_json
 
 
+def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -> dict[str, str]:
+    """Bundle the native service's runtime closure, including lazy shaders.
+
+    CMake's executable DLL list does not include this service's private DLL
+    imports. Its own post-build step puts those beside the service library.
+    Never depend on another build directory being present on the host PATH.
+    """
+    if graphics=='software':
+        service=directory/'gcnllr-software-gx'
+        sources=[service/name for name in ('gcnllr-software-gx.dll','gcnllr-software-display-sdl.dll','SDL3.dll')]
+    elif graphics=='aurora':
+        service = directory / 'gcnllr-services'
+        sources = [service / name for name in
+            ('gcnllr-native-gx.dll','SDL3.dll','webgpu_dawn.dll','libpng16.dll','zlib1.dll')]
+        sources += [directory / '_deps/dawn_prebuilt-src/bin' / name
+                    for name in ('dxil.dll','dxcompiler.dll')]
+    else:
+        raise ValueError('Unknown graphics provider: '+graphics)
+    destination.mkdir(parents=True,exist_ok=True)
+    result = {}
+    for source in sources:
+        if not source.is_file(): raise FileNotFoundError('Missing native runtime dependency: ' + str(source))
+        expected = digest(source)
+        target = destination / source.name
+        if not target.is_file() or digest(target) != expected:
+            shutil.copyfile(source,target)
+        if digest(target) != expected: raise RuntimeError('Native runtime copy differs: ' + str(target))
+        result[source.name] = expected
+    return result
+
+
 def build(work: Path, jobs=2, backend="auto"):
     env=compiler_environment(work)
     cmake=shutil.which("cmake",path=env["PATH"])
@@ -34,7 +65,9 @@ def build(work: Path, jobs=2, backend="auto"):
     configure=[cmake,"-S",ROOT/"third_party/bluewake/windows","-B",directory,"-G","Ninja",
          f"-DBLUEWAKE_RECOMPCORE={dependency}",f"-DFETCHCONTENT_BASE_DIR={directory/'_deps'}",
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={ROOT/'src/native_services/attach.cmake'}"]
-    configure += [f"-DGCNLLR_GPU_BACKEND={backend}"]
+    # This caller supplies stopped-writer epochs. Never inherit a threaded
+    # setting left in the shared dependency graph by the newer machine build.
+    configure += [f"-DGCNLLR_GPU_BACKEND={backend}","-DGCNLLR_GX_FIFO_WORKER=OFF","-DGCNLLR_GX_COOPERATIVE_VI=OFF"]
     if not (directory/"CMakeCache.txt").is_file():
         configure += ["-DCMAKE_C_COMPILER=clang","-DCMAKE_CXX_COMPILER=clang++",
             "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",

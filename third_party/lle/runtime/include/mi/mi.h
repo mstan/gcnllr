@@ -20,7 +20,8 @@
 #ifndef GCN_MI_MI_H
 #define GCN_MI_MI_H
 
-#include "cpu/cpu.h"
+#include "common/scalars.h"
+typedef struct CPUState CPUState;
 
 #define GCN_MI_BASE  0xCC004000u
 #define GCN_MI_SIZE  0x1000u        /* full MI block (Dolphin registers 0x000..0x1000) */

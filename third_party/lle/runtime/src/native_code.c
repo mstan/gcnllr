@@ -23,6 +23,7 @@ static GcnNativeCandidateInvalidateFn s_candidate_invalidate;
  * recomputing the CRC on every miss, without hashing 4 KiB per duplicate.
  * Unlike s_invalid (monotonic until reset), these bits are read-and-clear. */
 static u8 s_content_stale[(GCN_MEM1_PAGE_COUNT + 7u) / 8u];
+u8 gcn_native_store_pages[GCN_MEM1_PAGE_COUNT];
 
 static bool mem1_offset(u32 address, u32* offset) {
     if (address < GC_MAIN_RAM_SIZE) {
@@ -45,13 +46,16 @@ static bool mem1_offset(u32 address, u32* offset) {
 void gcn_native_code_reset(void) {
     gcn_rel_reset();
     memset(s_invalid, 0, sizeof s_invalid);
+    memset(gcn_native_store_pages,0,sizeof gcn_native_store_pages);
     s_invalid_count = 0;
     /* All-stale, not all-clean: interpreter.c may hold CRCs cached from
      * before the reset, and reset means the backing bytes are about to be
      * repopulated. */
     memset(s_content_stale, 0xFF, sizeof s_content_stale);
-    if (s_candidate_invalidate)
+    if (s_candidate_invalidate) {
+        gcn_native_code_watch(s_candidate_start,s_candidate_end-s_candidate_start);
         s_candidate_invalidate(s_candidate_start, s_candidate_end - s_candidate_start);
+    }
 }
 
 void gcn_native_code_set_candidate(u32 start, u32 end,
@@ -60,7 +64,19 @@ void gcn_native_code_set_candidate(u32 start, u32 end,
     s_candidate_end = end;
     s_candidate = start < end && end <= GC_MAIN_RAM_SIZE ? call : NULL;
     s_candidate_invalidate = s_candidate ? invalidate : NULL;
-    if (s_candidate_invalidate) s_candidate_invalidate(start, end - start);
+    if (s_candidate_invalidate) {
+        gcn_native_code_watch(start,end-start);
+        s_candidate_invalidate(start, end - start);
+    }
+}
+
+void gcn_native_code_watch(u32 address,u32 size) {
+    u32 offset;
+    if (!size || !mem1_offset(address,&offset)) return;
+    u64 end=(u64)offset+size;
+    if (end>GC_MAIN_RAM_SIZE) end=GC_MAIN_RAM_SIZE;
+    for (u32 page=offset>>GCN_CODE_PAGE_SHIFT; page<=(end-1u)>>GCN_CODE_PAGE_SHIFT; page++)
+        gcn_native_store_pages[page] |= GCN_NATIVE_STORE_OBSERVED;
 }
 
 int gcn_native_code_try_candidate(CPUState* cpu, u32 pc) {
@@ -89,6 +105,7 @@ void gcn_native_code_invalidate(u32 address, u32 size) {
             s_invalid_count++;
         }
         s_content_stale[page >> 3] |= mask;
+        gcn_native_store_pages[page] |= GCN_NATIVE_STORE_DIRTY;
     }
 }
 
@@ -102,8 +119,11 @@ void gcn_native_code_content_dirty(u32 address, u32 size) {
         end = GC_MAIN_RAM_SIZE;
     u32 first = offset >> GCN_CODE_PAGE_SHIFT;
     u32 last = (u32)(end - 1u) >> GCN_CODE_PAGE_SHIFT;
-    for (u32 page = first; page <= last; page++)
-        s_content_stale[page >> 3] |= (u8)(1u << (page & 7u));
+    for (u32 page = first; page <= last; page++) {
+        const u8 mask=(u8)(1u << (page & 7u));
+        s_content_stale[page >> 3] |= mask;
+        if (s_invalid[page>>3]&mask) gcn_native_store_pages[page] |= GCN_NATIVE_STORE_DIRTY;
+    }
 }
 
 bool gcn_native_code_page_content_stale_take(u32 pc) {
@@ -115,6 +135,7 @@ bool gcn_native_code_page_content_stale_take(u32 pc) {
     u8* byte = &s_content_stale[page >> 3];
     if (*byte & mask) {
         *byte &= (u8)~mask;
+        gcn_native_store_pages[page] &= (u8)~GCN_NATIVE_STORE_DIRTY;
         return true;
     }
     return false;

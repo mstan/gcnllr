@@ -48,7 +48,8 @@
 #ifndef GCN_CP_CP_H
 #define GCN_CP_CP_H
 
-#include "cpu/cpu.h"
+#include "common/scalars.h"
+typedef struct CPUState CPUState;
 
 #define GCN_CP_BASE  0xCC000000u
 #define GCN_CP_SIZE  0x1000u

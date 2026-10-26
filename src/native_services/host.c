@@ -116,9 +116,9 @@ void gcn_host_window_start(CPUState* cpu) {
     api=get ? get(GCNLLR_NATIVE_GX_ABI) : NULL;
     if (!api) { fprintf(stderr,"gcnllr: native GX library missing/ABI mismatch (error %lu)\n",GetLastError());failed=1;return; }
     const char* hidden=getenv("GCNLLR_BACKGROUND");
-    const char* disc=getenv("GCN_DISC");
+    const char* title=getenv("GCN_WINDOW_TITLE");
     GcnllrNativeGxConfig config={GCNLLR_NATIVE_GX_ABI,
-        disc && *disc ? "The Legend of Zelda: The Wind Waker" : "Nintendo GameCube",
+        title && *title ? title : "Nintendo GameCube",
         getenv("GCNLLR_DISPLAY_DATA"),getenv("GCNLLR_DISPLAY_CACHE"),
         hidden && *hidden && *hidden!='0',cpu->ram,cpu->ram_size,cpu,bp,write_copy,memory_epoch};
     if (!api->start(&config)) { failed=1;gcn_native_gx_machine_shutdown();return; }

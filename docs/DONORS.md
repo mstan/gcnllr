@@ -7,7 +7,7 @@ below have not been reproduced unless STATUS.md explicitly records them.
 |---|---|---|
 | [chrissotraidis/bluewake](https://github.com/chrissotraidis/bluewake) | Complete native Wind Waker source pipeline, DOL/REL handling, host, graphics/audio/input/card services | Pinned comparison and substantial HLE donor; separately qualify its direct-title route and the main real-IPL route |
 | [encounter/aurora](https://github.com/encounter/aurora) | MIT GX/WebGPU, disc/input/card host services | Preferred permissive service donor; BlueWake currently uses its own pinned fork |
-| [sonsegajp/SA2B](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled) | Separate compiler/runtime, 95 modules, Aurora command adapter, native audio/services | Public-source architectural candidate; original code PolyForm Noncommercial, not imported into MIT/GPL targets |
+| [sonsegajp/SA2B](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled) | Separate compiler/runtime, 95 modules, Aurora command adapter, native audio/services | Substantial reuse candidate, including PolyForm Noncommercial components explicitly authorized by the owner; preserve component terms and attribution. Current audit is source comparison, not imported code or a measured SA2B build. |
 | [rob646464/Luigi's Mansion](https://github.com/rob646464/luigis-mansion-recompiled) | Compiler, Aurora integration, memory layout, EFB effects and shader preparation | Candidate; clarify original-code rights before importing; component licenses alone are not a root license |
 | [lunchbox-recomp/gcn-recomp](https://github.com/lunchbox-recomp/gcn-recomp) | MIT shared compiler/runtime with per-title `gcn_add_game()` profiles | Additional substantial-fork candidate with an existing multi-game boundary |
 | [lunchbox-recomp/dragoon](https://github.com/lunchbox-recomp/dragoon) | MIT Kirby Air Ride title profile; upstream reports full-speed four-player City Trial on an M4 Max | Generalization reference; bounded routes and incomplete audio disclosed upstream |
@@ -31,6 +31,11 @@ BlueWake's upstream performance notes separate the original 30 Hz game from
 60/120 Hz interpolated presentation. SA2B and Luigi's Mansion also advertise
 interpolation. Treat steady game execution, distinct content and host presents
 as separate metrics when selecting donors.
+
+The resumed burndown now includes a pinned [cross-donor source comparison](DONOR-COMPARISON.md).
+BlueWake is the measured Wind Waker reference, not the only architectural
+reference. A shared renderer or several forks of one runtime do not establish
+independent corroboration or general GameCube compatibility.
 
 Local BlueWake evidence now includes two actual rendered Outset Island frames
 and an input route which changes the player position after the opening finishes.

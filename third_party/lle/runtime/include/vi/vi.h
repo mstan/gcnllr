@@ -53,7 +53,8 @@
 #ifndef GCN_VI_VI_H
 #define GCN_VI_VI_H
 
-#include "cpu/cpu.h"
+#include "common/scalars.h"
+typedef struct CPUState CPUState;
 
 #define GCN_VI_BASE  0xCC002000u
 #define GCN_VI_SIZE  0x100u          /* VI register block (16-bit regs at even offsets) */
@@ -165,6 +166,9 @@ void gcn_vi_set_cpu(GcnVi* vi, CPUState* cpu);
 /* Advance the beam to `core_cycles` — the monotonic device clock from the
  * dispatch loop (called per block). MUST be monotonic; never the guest TB. */
 void gcn_vi_tick(u64 core_cycles);
+/* Non-consuming distance to the next beam/SI-poll edge. UINT64_MAX before
+ * timing is programmed; a due edge returns 1 for a bounded CPU dispatch. */
+u64 gcn_vi_deadline_distance(GcnVi*,u64 core_cycles);
 
 /* Current scanout geometry for the debug/headed surface. The ordinary
  * STD/WPL==2 interlaced layout is reconstructed like Dolphin's default

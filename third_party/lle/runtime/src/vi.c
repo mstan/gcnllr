@@ -6,6 +6,7 @@
  * guest-written registers, so there is no cached state to go stale.
  */
 #include "vi/vi.h"
+#ifndef GCNLLR_VI_DEVICE_ONLY
 #include "debug/rings.h"
 #include "gx/gx.h"          /* atomic host snapshot vs worker XFB writes */
 #include "host/host_window.h"  /* GCN_WINDOW=1 field-boundary present hook, see below;
@@ -16,17 +17,23 @@
 #include <string.h>
 
 #include "host/monotonic.h" /* Host-only cadence observations; never guest time. */
+#endif
+
+#include <stdio.h>
+#include <string.h>
 
 /* The dispatch loop ticks one VI (like the one DSP core); registered at init. */
 static GcnVi* s_vi = NULL;
 /* Guest CPU, for its RAM pointer only — see gcn_vi_set_cpu's header doc.
  * NULL (the pre-existing default) means the host-window present hook below
  * simply never fires; every other VI behavior is unaffected. */
+#ifndef GCNLLR_VI_DEVICE_ONLY
 static CPUState* s_vi_cpu = NULL;
 /* Last GXSetDrawDone generation copied into the host mailbox. Repeated VI
  * fields retain the last complete texture instead of republishing an XFB
  * while the guest is still building its successor. */
 static u64 s_presented_xfb_generation = 0;
+#endif
 
 /* ---- opt-in VI field-cadence counter (GCN_PRESENT_STATS=1) ----
  * Counts field-boundary ticks for the fields/s teardown stat below.
@@ -53,10 +60,12 @@ void gcn_vi_set_field_hook(GcnVi* vi, GcnViFieldFn fn, void* user) {
     vi->field_hook_user = user;
 }
 
+#ifndef GCNLLR_VI_DEVICE_ONLY
 void gcn_vi_set_cpu(GcnVi* vi, CPUState* cpu) {
     (void)vi;   /* singleton, like s_vi above — one VI instance per process */
     s_vi_cpu = cpu;
 }
+#endif
 
 /* ---- derived timing (VideoInterface.cpp GetTicksPerSample /
  *      GetTicksPerHalfLine / GetHalfLinesPer{Odd,Even}Field) ---- */
@@ -111,8 +120,10 @@ static void vi_update_interrupts(GcnVi* vi) {
     if (vi->irq)
         vi->irq(vi->irq_user, level);
     if (level != vi->irq_level) {
+#ifndef GCNLLR_VI_DEVICE_ONLY
         gcn_ring_event(level ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
                        /*source*/ 8u /* PI cause bit: VI */, 0u, 0u);
+#endif
         vi->irq_level = level;
     }
 }
@@ -145,6 +156,9 @@ static void vi_advance_halfline(GcnVi* vi) {
      * field_hook/GCN_WINDOW below — runs whether or not throttling or the
      * host window are active, so headless/oracle runs can measure VI cadence
      * too. */
+#ifdef GCNLLR_VI_DEVICE_ONLY
+    if (is_at_field_boundary) s_vi_field_count++;
+#else
     if (is_at_field_boundary && gcn_present_stats_enabled()) {
         if (!s_vi_field_first_qpc_set) {
             s_vi_field_first_seconds = gcn_host_seconds();
@@ -152,6 +166,7 @@ static void vi_advance_halfline(GcnVi* vi) {
         }
         s_vi_field_count++;
     }
+#endif
 
     if (is_at_field_boundary && vi->field_hook) {
         u32 field_hl = (old_hl == 0u)
@@ -172,6 +187,7 @@ static void vi_advance_halfline(GcnVi* vi) {
      * zero behavior change when GCN_WINDOW is unset (gcn_host_window_enabled
      * is a cached getenv check; gcn_vi_xfb_info's own outputs are unaffected
      * either way). */
+#ifndef GCNLLR_VI_DEVICE_ONLY
     if (is_at_field_boundary && gcn_host_window_enabled() && s_vi_cpu && s_vi_cpu->ram) {
         u32 fb_addr, fb_w, fb_h, fb_stride;
         if (gcn_vi_xfb_info(&fb_addr, &fb_w, &fb_h, &fb_stride) &&
@@ -189,6 +205,7 @@ static void vi_advance_halfline(GcnVi* vi) {
             gcn_gx_xfb_read_end();
         }
     }
+#endif
 
     vi->half_line_count++;
     if (total == 0 || vi->half_line_count >= total)
@@ -242,6 +259,12 @@ static void vi_update(GcnVi* vi, u64 cycles_now) {
 void gcn_vi_tick(u64 core_cycles) {
     if (s_vi)
         vi_update(s_vi, core_cycles);
+}
+u64 gcn_vi_deadline_distance(GcnVi* vi,u64 cycles) {
+    const u64 period=vi_ticks_per_halfline(vi);
+    if(!period)return UINT64_MAX;
+    if(cycles<vi->last_cycles || cycles-vi->last_cycles>=period)return 1u;
+    return period-(cycles-vi->last_cycles);
 }
 
 int gcn_vi_xfb_info(u32* addr, u32* width, u32* height, u32* stride) {
@@ -310,6 +333,7 @@ u64 gcn_vi_get_field_count(void) {
 }
 
 void gcn_vi_print_present_stats(void) {
+#ifndef GCNLLR_VI_DEVICE_ONLY
     if (!gcn_present_stats_enabled()) return;
     double fields_per_sec = 0.0;
     if (s_vi_field_first_qpc_set && s_vi_field_count > 0) {
@@ -319,6 +343,7 @@ void gcn_vi_print_present_stats(void) {
     }
     fprintf(stderr, "vi: fields=%llu (%.1f/s)\n",
             (unsigned long long)s_vi_field_count, fields_per_sec);
+#endif
 }
 
 void gcn_vi_init(GcnVi* vi) {

@@ -142,6 +142,25 @@ if(GCNLLR_PROFILE STREQUAL "reference")
     set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/dsp.c"
       TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_SYNCHRONOUS_DEVICES=1)
   endif()
+  set(GCNLLR_FAST_TITLE_DIR "" CACHE PATH "Experimental donor-native title module; empty retains the floor")
+  set(GCNLLR_FAST_TITLE_CLANG "" CACHE FILEPATH "Optional Clang for native-title C on the MinGW64 ABI")
+  if(TARGET gcn_boot AND GCNLLR_FAST_TITLE_DIR)
+    include("${GCNLLR_FAST_TITLE_DIR}/sources.cmake")
+    if(GCNLLR_FAST_TITLE_CLANG)
+      include(cmake/NativeTitleObjects.cmake)
+      gcnllr_native_title_objects()
+    else()
+      target_sources(gcn_boot PRIVATE ${GCNLLR_FAST_TITLE_SOURCES})
+      set_source_files_properties(${GCNLLR_FAST_TITLE_SOURCES} TARGET_DIRECTORY gcn_boot
+        PROPERTIES COMPILE_OPTIONS "-O2;-g0;-ffp-contract=off"
+        INCLUDE_DIRECTORIES "${GCNLLR_FAST_TITLE_DIR}")
+    endif()
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/dispatch.c"
+      TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_FAST_TITLE=1)
+    # The template is configured by the imported runtime before this include.
+    set_property(SOURCE "${CMAKE_BINARY_DIR}/reference/runtime/title_module.c"
+      TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_FAST_TITLE=1)
+  endif()
   set(GCNLLR_REL_DIR "" CACHE PATH "Generated native REL catalog and sections")
   if(TARGET gcn_boot AND GCNLLR_REL_DIR)
     include("${GCNLLR_REL_DIR}/sources.cmake")
@@ -195,6 +214,11 @@ if(GCNLLR_PROFILE STREQUAL "reference")
     endif()
   endif()
   add_executable(test_display_pixels tests/test_display_pixels.cpp)
+  add_executable(test_exi_cpu tests/test_exi_cpu.c
+    third_party/lle/runtime/src/exi.c third_party/lle/runtime/src/exi_cpu.c
+    third_party/lle/runtime/src/rtc.c third_party/lle/runtime/src/memcard.c)
+  target_link_libraries(test_exi_cpu PRIVATE gcn_runtime_core ipl_descramble_core)
+  add_test(NAME exi_cpu_caller_contract COMMAND test_exi_cpu)
   add_executable(test_si_schedule tests/test_si_schedule.c third_party/lle/runtime/src/si.c)
   target_link_libraries(test_si_schedule PRIVATE gcn_runtime_core)
   add_test(NAME bios_scheduled_input COMMAND test_si_schedule)
@@ -249,6 +273,28 @@ if(GCNLLR_PROFILE STREQUAL "reference")
   add_executable(test_ipl_wait tests/test_ipl_wait.c)
   target_link_libraries(test_ipl_wait PRIVATE gcn_runtime_core)
   add_test(NAME native_ipl_wait_contract COMMAND test_ipl_wait)
+  add_executable(test_native_boundary tests/test_native_boundary.c third_party/lle/runtime/src/pi.c)
+  target_link_libraries(test_native_boundary PRIVATE gcn_runtime_core)
+  add_test(NAME native_live_boundary_contract COMMAND test_native_boundary)
+  set(GCNLLR_DIRECT_FIXTURE "${CMAKE_BINARY_DIR}/native-direct-fixture/direct_fast.h")
+  add_custom_command(OUTPUT "${GCNLLR_DIRECT_FIXTURE}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/native_direct.py"
+      --ranges "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native_direct_ranges.json"
+      --out "${GCNLLR_DIRECT_FIXTURE}"
+    DEPENDS tools/native_direct.py tests/fixtures/native_direct_ranges.json VERBATIM)
+  add_executable(test_native_direct tests/test_native_direct.c "${GCNLLR_DIRECT_FIXTURE}")
+  target_include_directories(test_native_direct PRIVATE "${CMAKE_BINARY_DIR}/native-direct-fixture" tests/fixtures/native_direct)
+  target_link_libraries(test_native_direct PRIVATE gcn_runtime_core)
+  add_test(NAME native_direct_transfer_contract COMMAND test_native_direct)
+  set(GCNLLR_ACCESS_FIXTURE "${CMAKE_BINARY_DIR}/native-access-fixture/gcn_donor_memory.h")
+  add_custom_command(OUTPUT "${GCNLLR_ACCESS_FIXTURE}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/native_memory.py"
+      --out "${CMAKE_BINARY_DIR}/native-access-fixture"
+    DEPENDS tools/native_memory.py VERBATIM)
+  add_executable(test_native_access tests/test_native_access.c "${GCNLLR_ACCESS_FIXTURE}")
+  target_include_directories(test_native_access PRIVATE "${CMAKE_BINARY_DIR}/native-access-fixture" tests/fixtures/native_access)
+  target_link_libraries(test_native_access PRIVATE gcn_runtime_core)
+  add_test(NAME native_memory_access_contract COMMAND test_native_access)
   add_executable(test_ipl_math tests/test_ipl_math.c)
   target_link_libraries(test_ipl_math PRIVATE gcn_runtime_core)
   add_test(NAME native_ipl_matrix_contract COMMAND test_ipl_math)

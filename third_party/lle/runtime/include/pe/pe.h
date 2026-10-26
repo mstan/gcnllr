@@ -37,7 +37,8 @@
 #ifndef GCN_PE_PE_H
 #define GCN_PE_PE_H
 
-#include "cpu/cpu.h"
+#include "common/scalars.h"
+typedef struct CPUState CPUState;
 
 #define GCN_PE_BASE  0xCC001000u
 #define GCN_PE_SIZE  0x1000u        /* full PE block (Dolphin registers within it) */

@@ -27,8 +27,10 @@ generated catalog bodies must stay outside this repository. Engine probes
 cover ROM execution, mailbox results, DMA observation/order, clock, lifecycle,
 and terminal errors. They do not establish BIOS/game audio equivalence.
 
-**Integration remains open:** attach the engine choice to the machine's shared
-AI/ARAM/AID service, propagate failures/counters and identities, then exercise
-real BIOS and gameplay provider substitution. These engines are not yet the
-machine's selected audio provider. Do not report the existing HLE machine
-route as a validated AOT DSP floor.
+The machine now selects these engines through the common AI/ARAM/AID service.
+Strict AOT title192 and BIOS193 complete bounded real routes with positive
+native DSP retirement, zero interpreter execution/misses and preserved source
+cards. The HLE provider also completes the current normal host routes269/270.
+See STATUS.md and docs/DSP-TRANSPORT.md for source identities and limits.
+Final-candidate substitution, sustained normal-speed audio and broader gameplay
+remain open; bounded boot is not full DSP or audio-fidelity qualification.

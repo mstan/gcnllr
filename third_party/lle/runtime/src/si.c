@@ -4,7 +4,9 @@
  * source the register/poll/transfer semantics are transcribed from.
  */
 #include "si/si.h"
+#ifndef GCNLLR_SI_DEVICE_ONLY
 #include "debug/rings.h"
+#endif
 
 #include <string.h>
 
@@ -168,9 +170,11 @@ static void si_update_interrupts(GcnSi* si) {
     if (si->irq)
         si->irq(si->irq_user, level);
     if (level != si->irq_level) {
+#ifndef GCNLLR_SI_DEVICE_ONLY
         gcn_ring_event(level ? GCN_EV_IRQ_RAISE : GCN_EV_IRQ_CLEAR,
                        /*source*/ 3u /* PI cause bit index of INT_CAUSE_SI=0x8 */,
                        0u, 0u);
+#endif
         si->irq_level = level;
     }
 }

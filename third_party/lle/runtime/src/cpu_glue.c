@@ -146,6 +146,8 @@ void ppc_alignment_exception(CPUState* cpu, u32 ea, u32 cia) {
  * core/12). Nintendo's OS alarm queue programs DEC and relies on vector 0x900
  * to resume alarm-suspended threads. */
 static bool s_decrementer_pending;
+const bool* ppc_native_decrementer_pending(void) {return &s_decrementer_pending;}
+bool ppc_decrementer_pending(void) {return s_decrementer_pending;}
 
 void ppc_decrementer_reset(CPUState* cpu) {
     s_decrementer_pending = false;

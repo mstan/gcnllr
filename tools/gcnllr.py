@@ -15,6 +15,7 @@ from common import ROOT, digest, environment, run, work_root, write_json
 from cpu_coverage import add_cpu_options, receipt_path, summarize_journal
 from service_selection import add_service_options, resolve_dsp, selection, variant_suffix
 from dsp_coverage import summarize_journal as summarize_dsp_journal
+from native_identity import add_native_options
 
 MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
 PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
@@ -219,6 +220,7 @@ def main():
     build.add_argument("--disc", type=Path)
     build.add_argument("--jobs", type=int, default=2)
     build.add_argument("--title", choices=("windwaker",))
+    add_native_options(build)
     add_cpu_options(build)
     add_service_options(build, default_dsp=None)
     test = commands.add_parser("test")
@@ -281,6 +283,10 @@ def main():
             parser.error("A native machine build requires --bios for the real firmware route")
         if args.title and (not args.bios or not args.disc or args.profile == "windwaker-comparison"):
             parser.error("--title requires a BIOS profile, --bios and --disc")
+        if args.native_title and not args.title:
+            parser.error("--native-title requires --title for the integrated retail boot build")
+        if args.native_title_clang and not args.native_title:
+            parser.error("--native-title-clang requires --native-title")
         if not args.coverage and args.profile == "windwaker-comparison":
             parser.error("--strict applies only to the machine CPU build")
         script = "native_build.py" if args.profile == "windwaker-comparison" else "reference_build.py"
@@ -322,6 +328,8 @@ def main():
                 command += ["--lle", group]
             command += ["--dsp",args.dsp]
             if args.dsp_aot_dir:command += ["--dsp-aot-dir",args.dsp_aot_dir]
+            if args.native_title:command += ["--native-title",args.native_title]
+            if args.native_title_clang:command += ["--native-title-clang",args.native_title_clang]
             subprocess.run(list(map(str, command)), env=env, check=True)
     elif args.command == "test":
         ctest = shutil.which("ctest", path=env["PATH"])

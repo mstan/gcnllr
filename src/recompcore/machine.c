@@ -1,0 +1,877 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Real-reset bring-up on RecompCore's native CPU and cooperating services.
+ * cycle_domain/interrupts/SI and common AI/ARAM/AID use cooperating services.
+ * No title startup, guest-RAM snapshot or interpreter is installed here.
+ */
+#include "gcnllr/native_firmware.h"
+#include "gcnllr/native_module.h"
+#include "gcnllr/native_image.h"
+#include "gcnllr/recompcore_peripherals.h"
+#include "gcnllr/recompcore_graphics.h"
+#include "gcnllr/recompcore_clock.h"
+#include "gcnllr/recompcore_scheduler.h"
+#include "gcnllr/recompcore_debug.h"
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+#include "gcnllr/native_audio_host.h"
+#endif
+#include "gxruntime/aram.h"
+#include "gxruntime/interrupts.h"
+#include "gxruntime/si.h"
+#include "gxruntime/guest_memory_dirty.h"
+#include "cycle_domain.h"
+#include "dispatch_loop.h"
+#include "mi/mi.h"
+#include "vi/vi.h"
+#include "gcnllr/native_audio.h"
+#include "dsp_input_identity.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct GcnNativeMachine {
+    CPUState fallback_cpu;
+    CPUState* cpu;
+    GcnNativeModule* module;
+    GcnRecompcoreFirmware* firmware;
+    BluewakeCycleDomain clock;
+    GcnNativeScheduler scheduler;
+    DolInterrupts interrupts;
+    GcnNativePeripherals peripherals;
+    GcnNativeGraphics graphics;
+    GcnMemoryWatch* memory_watch;
+    u8 resident_flags[GCN_NATIVE_MEMORY_PAGE_COUNT];
+    GcnNativeDebug* debug;
+    GcnllrNativeGxStatus host_graphics;
+    GcnllrPad scripted_pad;
+    bool scripted_input;
+    GcnNativeAudio* native_audio;
+    bool aram_live;
+    u8 dsp_rom[8192],dsp_coef[4096];
+    GcnMi mi;
+    GcnVi video;
+    u32 pi[16];
+    u32 spr[1024];
+    u8 locked_cache[0x40000];
+    GcnNativeClock clock_registers;
+    u64 dispatches;
+    u64 native_misses;
+    u64 unsupported_instructions;
+    u64 unsupported_io;
+    u64 vi_interrupts,external_interrupts,pe_finish_interrupts;
+    u64 cache_flushes;
+    u32 last_interrupt;
+    bool vi_asserted;
+    bool failed;
+    bool bs1_transferred;
+    bool title_entered;
+    u32 bs1_crc;
+} GcnNativeMachine;
+static GcnNativeMachine machine;
+static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
+    GcnNativeMachine* m=user;
+    if(gcn_native_graphics_prepare_memory(&m->graphics,offset,size,writing))return true;
+    m->failed=true;
+    if(m->cpu)m->cpu->exception|=PPC_EXC_PROGRAM;
+    return false;
+}
+#ifdef GCNLLR_NATIVE_APPLOADER
+extern GcnNativeImage* gcn_native_apploader_images(u32* count);
+#endif
+static void image_written(void* user,u32 address,u32 size) {
+    GcnNativeMachine* m=user;
+    if(m)gcn_native_module_invalidate(m->module,address,size);
+#ifdef GCNLLR_NATIVE_APPLOADER
+    u32 count;GcnNativeImage* images=gcn_native_apploader_images(&count);
+    for(u32 i=0;i<count;i++)gcn_native_image_invalidate(images+i,address,size);
+#else
+    (void)address;(void)size;
+#endif
+}
+static bool image_writing(void* user,u32 address,u32 size) {
+    GcnNativeMachine* m=user;
+    if(!memory_prepare(m,address&0x1fffffffu,size,true) ||
+       !gcn_native_module_prepare_write(m->module,address,size) ||
+       !gcn_memory_watch_prepare_write(m->memory_watch,address&0x1FFFFFFFu,size)) {
+        m->failed=true;return false;
+    }
+    return true;
+}
+static bool audio_written(void* user,u32 offset,u32 size) {
+    GcnNativeMachine* m=user;CPUState* cpu=m->cpu;
+    if(!cpu || offset>cpu->ram_size || size>cpu->ram_size-offset ||
+       !gcn_memory_watch_prepare_write(m->memory_watch,offset,size)) {
+        m->failed=true;if(cpu)cpu->exception|=PPC_EXC_PROGRAM;return false;
+    }
+    /* The common device calls prepare before this sized, pre-write effect.
+     * Capture old bytes before any HLE/DMA store and revoke native code and
+     * the matching 32-byte reservation, including interior overlap. */
+    if(g_mem_write_journal && size)g_mem_write_journal(offset,size,g_mem_write_journal_user);
+    image_written(m,offset,size);
+    const u32 reserved=(cpu->reserve_addr&0x1fffffffu)&~31u;
+    if(cpu->reserve_valid && size && (u64)offset<(u64)reserved+32u && reserved<(u64)offset+size)
+        cpu->reserve_valid=false;
+    if(size)dol_guest_memory_dirty_mark(offset,size);
+    return true;
+}
+static bool audio_ok(GcnNativeMachine* m) {
+    if(m->native_audio && !gcn_native_audio_stats(m->native_audio).failed)return true;
+    m->failed=true;if(m->cpu)m->cpu->exception|=PPC_EXC_PROGRAM;return false;
+}
+static void audio_stop(GcnNativeMachine* m) {
+    if(!m->native_audio)return;
+    u64 ignored=0;
+    (void)gcn_native_audio_read(m->native_audio,0xCC00500Au,2,&ignored);
+    (void)audio_ok(m);
+    gcn_native_audio_destroy(m->native_audio);m->native_audio=NULL;
+}
+static void cache_control(CPUState* cpu,u8 operation,u32 address,u32 cia) {
+    (void)cpu;(void)cia;
+    if(operation==PPC_CACHE_DCBST || operation==PPC_CACHE_DCBF) {
+        ((GcnNativeMachine*)cpu->external_user_data)->cache_flushes++;
+        dol_guest_memory_flush_mark(address&~31u,32);
+    }
+    if(operation==PPC_CACHE_ICBI)image_written(cpu->external_user_data,address&~31u,32);
+}
+static bool module_boundary(void* user,CPUState* cpu,u32 address) {
+    (void)address;
+    GcnNativeMachine* m=user;
+    return m->failed || cpu->exception || ((cpu->msr&PPC_MSR_EE) &&
+        (m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts)));
+}
+/* Relative to the committed common device cursor, not guest TB. Keeping
+ * the existing VI/SI, DSP/PCM/ARAM/AID and pending-GPU deadline group makes
+ * each device event visible before the generated body can pass it. */
+static u64 device_deadline(void* user,u64 cursor) {
+    GcnNativeMachine* m=user;
+    u64 distance=gcn_vi_deadline_distance(&m->video,cursor);
+    const u64 audio=gcn_native_audio_deadline(m->native_audio);if(audio<distance)distance=audio;
+    if(m->graphics.batch_size) {
+        const u64 gpu=m->graphics.elapsed<12288u?12288u-m->graphics.elapsed:1u;
+        if(gpu<distance)distance=gpu;
+    }
+    return distance;
+}
+static bool scheduler_barrier(GcnNativeMachine* m) {
+    if(m->failed || !gcn_native_scheduler_barrier(&m->scheduler,m->clock.absolute_cycles)) {
+        m->failed=true;m->cpu->exception|=PPC_EXC_PROGRAM;return false;
+    }
+    return true;
+}
+static u64 deadline(const CPUState* cpu,void* user) {
+    GcnNativeMachine* m=user;
+    u64 distance=gcn_native_clock_deadline(&m->clock_registers);
+    const u64 devices=gcn_native_scheduler_deadline(&m->scheduler,m->clock.absolute_cycles);
+    if(devices<distance)distance=devices;
+    if(module_boundary(m,(CPUState*)cpu,cpu->pc))return 1u;
+    return distance;
+}
+static int boot_dispatch(CPUState* cpu,u32 address) {
+    (void)address;
+#ifdef GCNLLR_NATIVE_APPLOADER
+    u32 count;GcnNativeImage* images=gcn_native_apploader_images(&count);
+    for(u32 i=0;i<count;i++)if(gcn_native_image_call(images+i,cpu))return 1;
+#endif
+    return !machine.title_entered && gcn_native_firmware_dispatch(cpu);
+}
+static bool boot_boundary(void* user,CPUState* cpu,u32 address) {
+    /* Real BS1 DMA handoff must return to the owner for its full byte check. */
+    return address==0x81300000u || module_boundary(user,cpu,address);
+}
+/* Same observation contract as the ordinary gather MMIO path. The donor
+ * drains its byte batch before other hardware access, edges and host returns. */
+static void module_gather_word(u64 value,u8 size) {
+    if(machine.failed)return;
+    if(!gcn_native_graphics_write(&machine.graphics,0xCC008000u,size,value) || machine.graphics.failed)machine.failed=true;
+}
+static void module_gather_bytes(const u8* bytes,u32 size) {
+    if(!machine.failed && !gcn_native_graphics_gather_bytes(&machine.graphics,bytes,size))machine.failed=true;
+}
+static void machine_cpu_free(GcnNativeMachine* m) {
+    /* Any final DSP work can observe GPU-owned bytes. Stop it while the
+     * renderer, MEM1 and module invalidation callbacks are still alive. */
+    audio_stop(m);
+    if(m->graphics.renderer)gcn_native_graphics_stop(&m->graphics);
+    gcn_native_memory_bind(NULL,NULL,NULL);
+    if(m->module)gcn_native_module_memory(m->module,NULL,NULL);
+    if(m->memory_watch) {
+        const GcnMemoryWatchStats s=gcn_memory_watch_stats(m->memory_watch);
+        fprintf(stderr,"[system-memory-cache] queries=%llu write-faults=%llu rearms=%llu pages=%u disabled=%u\n",
+            (unsigned long long)s.queries,(unsigned long long)s.write_faults,(unsigned long long)s.rearms,s.watched_pages,s.disabled);
+        if(!gcn_memory_watch_close(m->memory_watch)) {
+            fprintf(stderr,"[system-memory-cache] protection restoration failed\n");m->failed=true;return;
+        }
+        m->memory_watch=NULL;
+    }
+    if(m->module) {gcn_native_module_close(m->module);m->module=NULL;}
+    else if(m->cpu)cpu_free(m->cpu);
+    m->cpu=NULL;
+    if(m->aram_live) {aram_free();m->aram_live=false;}
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    gcn_native_audio_host_stop();
+#endif
+}
+#ifdef GCNLLR_NATIVE_RENDERER
+extern const GcnllrNativeGxApi* gcnllr_native_gx_get_api(u32 abi);
+#endif
+#ifdef GCNLLR_SOFTWARE_GRAPHICS
+#include "provider.h"
+#include "sdl_display.h"
+#endif
+
+static void apply_pad(GcnNativeMachine* m,const GcnllrPad* pad) {
+    m->peripherals.pads[0].button=(u16)pad->buttons;
+    m->peripherals.pads[0].stick_x=(s8)((int)pad->stick_x-128);
+    m->peripherals.pads[0].stick_y=(s8)((int)pad->stick_y-128);
+    m->peripherals.pads[0].substick_x=(s8)((int)pad->substick_x-128);
+    m->peripherals.pads[0].substick_y=(s8)((int)pad->substick_y-128);
+    m->peripherals.pads[0].trigger_left=pad->trigger_l;
+    m->peripherals.pads[0].trigger_right=pad->trigger_r;
+}
+
+static void peripheral_irqs(GcnNativeMachine* m) {
+    dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_DI,dol_di_interrupt_pending(&m->peripherals.di));
+    dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_SI,gcn_native_peripherals_si_pending(&m->peripherals));
+}
+static void si_poll(void* user, u32 halfline, int field) {
+    GcnNativeMachine* m=user;
+    gcn_native_peripherals_beam_poll(&m->peripherals,halfline,field);peripheral_irqs(m);
+}
+static void field_present(void* user,double seconds) {
+    (void)seconds;
+    GcnNativeMachine* m=user;
+    if (!m->graphics.renderer) return;
+    u32 address,width,height,stride;
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
+        !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
+    m->graphics.renderer->status(&m->host_graphics);
+    apply_pad(m,m->scripted_input ? &m->scripted_pad : &m->host_graphics.pad);
+    if (m->host_graphics.failed || m->host_graphics.quit) m->failed=true;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    if (gcn_native_audio_host_stats().failed) m->failed=true;
+#endif
+}
+
+#ifdef GCNLLR_NATIVE_DEBUG
+static void debug_state(void* user,GcnNativeDebugState* s) {
+    GcnNativeMachine* m=user;
+    s->dispatches=m->dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
+    s->misses=m->native_misses;s->unsupported_instructions=m->unsupported_instructions;s->unsupported_io=m->unsupported_io;
+    s->xfb_generation=m->graphics.xfb_generation;s->presents=m->host_graphics.presents;
+    s->draws=m->host_graphics.draws;s->failed=m->failed;
+    s->resident_copies=m->host_graphics.resident_copies;
+    s->resident_materializations=m->host_graphics.resident_materializations;
+    s->resident_scanouts=m->host_graphics.resident_scanouts;
+    s->resident_textures=m->host_graphics.resident_textures;
+    s->resident_texture_hits=m->host_graphics.resident_texture_hits;
+    s->resident_texture_materializations=m->host_graphics.resident_texture_materializations;
+    s->resident_texture_incompatible=m->host_graphics.resident_texture_incompatible;
+    s->pi_cause=dol_interrupts_pi_cause(&m->interrupts);s->pi_mask=dol_interrupts_pi_mask(&m->interrupts);
+    s->cp_status=gcn_cp_read(&m->graphics.cp,m->cpu,GCN_CP_BASE,2);
+    s->cp_control=m->graphics.cp.reg[GCN_CP_CTRL/2];s->cp_distance=gcn_cp_fifo_rw_distance(&m->graphics.cp);
+    s->pe_control=m->graphics.pe.reg[GCN_PE_CTRL/2];s->pe_finish=m->graphics.pe.signal_finish_interrupt;
+    s->vi_di0=m->video.reg[GCN_VI_DI0/2];
+    s->vi_halfline=m->video.half_line_count;memcpy(s->vi_registers,m->video.reg,sizeof(s->vi_registers));
+    s->vi_interrupts=m->vi_interrupts;s->external_interrupts=m->external_interrupts;s->last_interrupt=m->last_interrupt;
+    s->pe_finish_signals=m->graphics.finish_signals;s->pe_finish_interrupts=m->pe_finish_interrupts;
+    GcnNativeAudioStats a=gcn_native_audio_stats(m->native_audio);
+    if(a.failed) {m->failed=true;s->failed=true;}
+    s->dsp_provider=a.dsp.provider;s->dsp_failed=a.failed;s->dsp_pc=a.dsp.pc;
+    s->dsp_updates=a.engine_updates;s->pcm_frames=a.pcm_frames;
+    s->audio_cpu_cycles=a.cpu_cycles;s->dsp_cycle_budget=a.dsp_cycle_budget;
+    s->dsp_native_instructions=a.dsp.native_instructions;s->dsp_interpreter_instructions=a.dsp.interpreter_instructions;
+    s->dsp_misses=a.dsp.misses;s->dsp_bindings=a.dsp.bindings;
+    s->dsp_mailbox_reads=a.mailbox_reads;s->dsp_mailbox_writes=a.mailbox_writes;s->aram_transfers=a.aram_transfers;
+    s->dsp_control=a.control;s->dsp_mail_to_high=a.mail_to_high;s->dsp_mail_from_high=a.mail_from_high;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    s->audio=gcn_native_audio_host_stats();
+#endif
+}
+static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
+    GcnNativeMachine* m=user;m->scripted_pad=*pad;m->scripted_input=enabled;
+    apply_pad(m,enabled ? pad : &m->host_graphics.pad);
+}
+static bool debug_disc(void* user,const char* path) {
+    GcnNativeMachine* m=user;
+    if (path && !gcn_native_peripherals_mount(&m->peripherals,path)) return false;
+    if (!path) gcn_native_peripherals_close(&m->peripherals);
+    peripheral_irqs(m);return true;
+}
+static bool debug_xfb(void* user,u32* a,u32* w,u32* h,u32* stride) {
+    GcnNativeMachine* m=user;
+    if (!m->graphics.renderer || !gcn_native_graphics_drain(&m->graphics)) return false;
+    return gcn_vi_xfb_info(a,w,h,stride)!=0;
+}
+#endif
+
+static bool advance_devices(void* user,u64 cycles) {
+    GcnNativeMachine* m=user;
+    if(!gcn_native_audio_advance(m->native_audio,cycles) || !audio_ok(m))return false;
+    /* Preserve the functioning floor's device order: DSP/PCM before graphics
+     * presentation can wait, then persistence and real VI/SI beam progress. */
+    if(!gcn_native_graphics_advance(&m->graphics,cycles))m->failed=true;
+    if(!gcn_recompcore_firmware_flush(m->firmware,m->clock.absolute_cycles,false))m->failed=true;
+    gcn_vi_tick(m->clock.absolute_cycles);
+    return !m->failed;
+}
+static void advance(CPUState* cpu, u64 cycles, void* user) {
+    GcnNativeMachine* m=user;
+    /* cycle_domain already removed the unexecuted suffix from this credit.
+     * TB/DEC are immediate in both modes; device cursor uses absolute cycles. */
+    gcn_native_clock_advance(&m->clock_registers,cpu,cycles);
+    if(!gcn_native_scheduler_credit(&m->scheduler,m->clock.absolute_cycles)) {
+        m->failed=true;cpu->exception|=PPC_EXC_PROGRAM;
+    }
+}
+
+static void observe(CPUState* cpu) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    bluewake_cycle_domain_observe(&m->clock, cpu, cpu->cycle_observation_suffix);
+}
+
+static void* external_pointer(CPUState* cpu, u32 address, u32 size) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    /* Real exception entry disables translation. Its low physical loads and
+     * stores still name MEM1, without enabling a global alias that would also
+     * make invalid translated null pointers silently succeed. */
+    if (!(cpu->msr&PPC_MSR_DR) && size<=cpu->ram_size && address<=cpu->ram_size-size)
+        return cpu->ram+address;
+    u32 offset = address - 0xE0000000u;
+    if (size <= sizeof(m->locked_cache) && offset <= sizeof(m->locked_cache) - size)
+        return m->locked_cache + offset;
+    return NULL;
+}
+
+static u32 canonical_io(u32 address) {
+    return address >= 0x0C000000u && address < 0x0D000000u ? address | 0xC0000000u : address;
+}
+
+static void io_failure(CPUState* cpu, const char* operation, u32 address, u8 size) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    fprintf(stderr, "[system-native] unsupported-%s pc=%08X address=%08X size=%u\n",
+            operation, cpu->pc, address, size);
+    m->unsupported_io++;
+    m->failed = true;
+    cpu->exception |= PPC_EXC_PROGRAM;
+}
+
+static u64 read_register(CPUState* cpu,u32 address,u8 size) {
+    GcnNativeMachine* m=cpu->external_user_data;
+    u64 value;
+    if (gcn_recompcore_firmware_read(m->firmware, address, size, &value)) return value;
+    address = canonical_io(address);
+    if (gcn_native_graphics_read(&m->graphics,address,size,&value)) {
+        if (m->graphics.failed) m->failed=true;
+        return value;
+    }
+    if (address >= GCN_VI_BASE && (u64)address + size <= GCN_VI_BASE + GCN_VI_SIZE)
+        return gcn_vi_read(&m->video,cpu,address,size);
+    if(gcn_native_audio_read(m->native_audio,address,size,&value))
+        return audio_ok(m) ? value:0;
+    if (address >= GCN_MI_BASE && (u64)address + size <= GCN_MI_BASE + GCN_MI_SIZE)
+        return gcn_mi_read(&m->mi, cpu, address, size);
+    if (address >= DOL_PI_BASE && address < DOL_PI_BASE + 0x40u && size == 4 && !(address & 3)) {
+        /* The real VI device above owns this source. The donor's combined
+         * MMIO reader also syncs its unused VI register bank and would clear
+         * the source immediately before the guest interrupt handler sees it. */
+        if (address == DOL_PI_BASE) return dol_interrupts_pi_cause(&m->interrupts);
+        if (address == DOL_PI_BASE+4) return dol_interrupts_pi_mask(&m->interrupts);
+        return m->pi[(address - DOL_PI_BASE) / 4];
+    }
+    if (gcn_native_peripherals_read(&m->peripherals,address,size,&value)) {
+        peripheral_irqs(m);return value;
+    }
+    io_failure(cpu, "read", address, size);
+    return 0;
+}
+
+static u64 read_io(CPUState* cpu, u32 address, u8 size) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    if (m->failed) return 0;
+    u64 value;
+    const u8* pointer = external_pointer(cpu, address, size);
+    if (pointer) {
+        if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,pointer,size,false))return 0;
+        value = 0;
+        for (u8 i = 0; i < size; i++) value = (value << 8) | pointer[i];
+        return value;
+    }
+    observe(cpu);
+    if(!scheduler_barrier(m))return 0;
+    value=read_register(cpu,address,size);
+    bluewake_cycle_domain_rebudget(&m->clock,cpu);
+    return m->failed?0:value;
+}
+
+static void write_register(CPUState* cpu,u32 address,u64 value,u8 size) {
+    GcnNativeMachine* m=cpu->external_user_data;
+    if (gcn_recompcore_firmware_write(m->firmware, address, size, value, m->clock.absolute_cycles)) return;
+    address = canonical_io(address);
+    if (gcn_native_graphics_write(&m->graphics,address,size,value)) {
+        if (m->graphics.failed) m->failed=true;
+        return;
+    }
+    if (address >= GCN_VI_BASE && (u64)address + size <= GCN_VI_BASE + GCN_VI_SIZE) {
+        gcn_vi_write(&m->video,cpu,address,(u32)value,size); return;
+    }
+    if(gcn_native_audio_write(m->native_audio,address,size,value)) {(void)audio_ok(m);return;}
+    if (address >= GCN_MI_BASE && (u64)address + size <= GCN_MI_BASE + GCN_MI_SIZE) {
+        gcn_mi_write(&m->mi, cpu, address, (u32)value, size);
+        return;
+    }
+    if (address >= DOL_PI_BASE && address < DOL_PI_BASE + 0x40u && size == 4 && !(address & 3)) {
+        if (address == DOL_PI_BASE || address == DOL_PI_BASE + 4)
+            dol_interrupts_mmio_write(&m->interrupts, address, size, value);
+        else if (address != DOL_PI_BASE + 0x2Cu) m->pi[(address - DOL_PI_BASE) / 4] = (u32)value;
+        if(address==DOL_PI_BASE+0x24u && !(value&4u))gcn_native_peripherals_reset_drive(&m->peripherals,true);
+        return;
+    }
+    if (gcn_native_peripherals_write(&m->peripherals,cpu,address,size,value)) {
+        peripheral_irqs(m);
+        return;
+    }
+    io_failure(cpu, "write", address, size);
+}
+
+static void write_io(CPUState* cpu, u32 address, u64 value, u8 size) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    if (m->failed) return;
+    u8* pointer=external_pointer(cpu,address,size);
+    if (pointer) {
+        if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,pointer,size,true))return;
+        const bool mem1=address<cpu->ram_size;
+        if (mem1 && g_mem_write_journal) g_mem_write_journal(address,size,g_mem_write_journal_user);
+        for (u8 i=0;i<size;i++) pointer[size-1u-i]=(u8)(value>>(i*8u));
+        if (mem1) {
+            dol_guest_memory_dirty_mark(address,size);
+            if (cpu->reserve_valid && !(((cpu->reserve_addr&0x1FFFFFFFu)^address)&~31u)) cpu->reserve_valid=false;
+        }
+        return;
+    }
+    /* Same donor gather fast path: FIFO bytes need no unrelated clock or
+     * device observation per store. Ordered observations drain the batch. */
+    const u32 io=canonical_io(address);
+    if (io>=0xCC008000u && io<0xCC008020u) {
+        gcn_native_graphics_write(&m->graphics,io,size,value);
+        if (m->graphics.failed) m->failed=true;
+        return;
+    }
+    observe(cpu);
+    if(!scheduler_barrier(m))return;
+    write_register(cpu,address,value,size);
+    bluewake_cycle_domain_rebudget(&m->clock,cpu);
+}
+
+static u32 spr_read(CPUState* cpu, u16 spr, u32 cia) {
+    (void)cia;
+    GcnNativeMachine* m = cpu->external_user_data;
+    observe(cpu);
+    if (spr == 22) return m->clock_registers.decrementer;
+    if (spr == 268) return (u32)cpu->timebase;
+    if (spr == 269) return (u32)(cpu->timebase >> 32);
+    return m->spr[spr & 1023u];
+}
+
+static void spr_write(CPUState* cpu, u16 spr, u32 value, u32 cia) {
+    (void)cia;
+    GcnNativeMachine* m = cpu->external_user_data;
+    if (spr == 22) {
+        observe(cpu);gcn_native_clock_write_decrementer(&m->clock_registers,value);
+        bluewake_cycle_domain_rebudget(&m->clock,cpu);return;
+    }
+    if (spr == 284 || spr == 285) {
+        bluewake_cycle_domain_write_timebase(&m->clock, cpu, spr, value);
+        return;
+    }
+    m->spr[spr & 1023u] = value;
+}
+
+static void unsupported_instruction(CPUState* cpu, u32 raw, u32 cia) {
+    GcnNativeMachine* m = cpu->external_user_data;
+    fprintf(stderr, "[system-native] unsupported-instruction pc=%08X raw=%08X\n", cia, raw);
+    m->unsupported_instructions++;
+    m->failed = true;
+    cpu->exception |= PPC_EXC_PROGRAM;
+}
+
+static void exi_irq(void* user, bool asserted) {
+    GcnNativeMachine* m = user;
+    dol_interrupts_set_source(&m->interrupts, DOL_PI_CAUSE_EXI, asserted);
+}
+
+static void video_irq(void* user, int asserted) {
+    GcnNativeMachine* m = user;
+    if(asserted && !m->vi_asserted)m->vi_interrupts++;
+    m->vi_asserted=asserted!=0;
+    dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_VI,asserted != 0);
+}
+static void cp_irq(void* user,int asserted) {
+    GcnNativeMachine* m=user;
+    dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_CP,asserted!=0);
+}
+static void pe_irq(void* user,u32 cause,int asserted) {
+    GcnNativeMachine* m=user;
+    dol_interrupts_set_source(&m->interrupts,cause,asserted!=0);
+}
+
+static void audio_irq(void* user,u32 cause,bool asserted) {
+    GcnNativeMachine* m = user;
+    if(cause!=DOL_PI_CAUSE_AI && cause!=DOL_PI_CAUSE_DSP) {m->failed=true;return;}
+    dol_interrupts_set_source(&m->interrupts,cause,asserted);
+}
+static u64 audio_timebase(void* user) {return ((GcnNativeMachine*)user)->cpu->timebase;}
+#if GCNLLR_DSP_NEEDS_ROMS
+static bool read_bios_blob(const char* ipl,const char* name,u8* bytes,size_t size) {
+    const char* slash=strrchr(ipl,'/');const char* backslash=strrchr(ipl,'\\');
+    if(!slash || (backslash && backslash>slash))slash=backslash;
+    const size_t prefix=slash ? (size_t)(slash-ipl)+1u:0u;
+    char* path=malloc(prefix+strlen(name)+1u);if(!path)return false;
+    memcpy(path,ipl,prefix);strcpy(path+prefix,name);
+    FILE* file=fopen(path,"rb");free(path);if(!file)return false;
+    const bool ok=fread(bytes,1,size,file)==size && fgetc(file)==EOF;
+    const int closed=fclose(file);return ok && !closed;
+}
+#endif
+static bool audio_start(GcnNativeMachine* m,const char* ipl) {
+    GcnNativeAudioConfig c={0};
+    c.engine.mem1=m->cpu->ram;c.engine.mem1_size=m->cpu->ram_size;
+    if(c.engine.mem1_size>0x01800000u)c.engine.mem1_size=0x01800000u;
+    aram_init();m->aram_live=aram_buffer()!=NULL;if(!m->aram_live)return false;
+    c.engine.aram=aram_buffer();c.engine.aram_size=ARAM_SIZE;
+#if GCNLLR_DSP_NEEDS_ROMS
+    if(!read_bios_blob(ipl,"dsp_rom.bin",m->dsp_rom,sizeof(m->dsp_rom)) ||
+       !read_bios_blob(ipl,"dsp_coef.bin",m->dsp_coef,sizeof(m->dsp_coef)) ||
+       memcmp(m->dsp_rom,gcn_dsp_expected_rom,sizeof(m->dsp_rom)) ||
+       memcmp(m->dsp_coef,gcn_dsp_expected_coef,sizeof(m->dsp_coef))) {
+        fprintf(stderr,"[system-native] DSP ROM/coefficient differs from compiled input identity\n");return false;
+    }
+    c.engine.irom=m->dsp_rom;c.engine.irom_size=sizeof(m->dsp_rom);
+    c.engine.coef=m->dsp_coef;c.engine.coef_size=sizeof(m->dsp_coef);
+#else
+    (void)ipl;
+#endif
+    c.engine.user=m;c.engine.prepare=memory_prepare;c.engine.written=audio_written;
+    c.engine.timebase=audio_timebase;c.irq=audio_irq;
+    m->native_audio=gcn_native_audio_create(&c);return m->native_audio && audio_ok(m);
+}
+
+int main(int argc, char** argv) {
+    bool boot=false,hidden=false,muted=false,unpaced=false,start_paused=false;
+    u16 debug_port=0;
+    u64 dispatch_limit=5000000u,guest_seconds=8;
+    const char* data=NULL;const char* cache=NULL;const char* disc=NULL;const char* module_path=NULL;
+    const char* card_paths[2]={NULL,NULL};
+    if (argc<2) return 2;
+    for (int i=2;i<argc;i++) {
+        if (!strcmp(argv[i],"--boot")) boot=true;
+        else if (!strcmp(argv[i],"--hidden")) hidden=true;
+        else if (!strcmp(argv[i],"--mute")) muted=true;
+        else if (!strcmp(argv[i],"--unpaced")) unpaced=true;
+        else if (!strcmp(argv[i],"--start-paused")) start_paused=true;
+        else if ((!strcmp(argv[i],"--dispatch-limit") || !strcmp(argv[i],"--guest-seconds")) && i+1<argc) {
+            const bool seconds=!strcmp(argv[i],"--guest-seconds");
+            char* end;const char* text=argv[++i];unsigned long long value=strtoull(text,&end,10);
+            if(!*text || *end || !value || value>(seconds ? 3600ull:1000000000000ull))return 2;
+            if(seconds)guest_seconds=value;else dispatch_limit=value;
+        }
+        else if (!strcmp(argv[i],"--debug-port") && i+1<argc) {
+            char* end;const char* text=argv[++i];unsigned long value=strtoul(text,&end,10);
+            if (!*text || *end || !value || value>65535) return 2;
+            debug_port=(u16)value;
+        }
+        else if (!strcmp(argv[i],"--module") && i+1<argc) module_path=argv[++i];
+        else if (!strcmp(argv[i],"--disc") && i+1<argc) disc=argv[++i];
+        else if ((!strcmp(argv[i],"--card-a") || !strcmp(argv[i],"--card-b")) && i+1<argc) {
+            const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
+        }
+        else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
+    }
+    if (start_paused && !debug_port) return 2;
+    FILE* file = fopen(argv[1], "rb");
+    if (!file) return 2;
+    u8* raw = malloc(0x200000u);
+    if (!raw) { fclose(file); return 2; }
+    size_t count = fread(raw, 1, 0x200000u, file);
+    int extra = fgetc(file);
+    fclose(file);
+    if (count != 0x200000u || extra != EOF) {free(raw);return 2;}
+    if(module_path) {
+        char game_id[6];FILE* image=disc ? fopen(disc,"rb"):NULL;
+        const bool identified=image && fread(game_id,1,sizeof(game_id),image)==sizeof(game_id);
+        if(image)fclose(image);
+        if(!identified || !(machine.module=gcn_native_module_open(module_path,game_id))) {free(raw);return 2;}
+        machine.cpu=gcn_native_module_cpu(machine.module);
+    } else {
+        machine.cpu=&machine.fallback_cpu;
+        if(!cpu_init(machine.cpu)){free(raw);return 2;}
+    }
+    GcnFirmwareConfig config = {0};
+    config.cpu = machine.cpu;
+    config.scrambled_ipl = raw;
+    config.ipl_size = 0x200000u;
+    config.user = &machine;
+    config.exi_irq = exi_irq;
+    config.written = image_written;
+    config.memory_card[0]=card_paths[0];config.memory_card[1]=card_paths[1];
+    machine.firmware = gcn_recompcore_firmware_create(&config);
+    free(raw);
+    if (!machine.firmware || !gcn_native_firmware_identity(machine.firmware)) {
+        fprintf(stderr, "[system-native] firmware identity mismatch\n");
+        gcn_recompcore_firmware_destroy(machine.firmware);
+        machine_cpu_free(&machine);
+        return 2;
+    }
+    CPUState* cpu = machine.cpu;
+    cpu->external_user_data = &machine;
+    cpu->external_read = read_io;
+    cpu->external_write = write_io;
+    cpu->external_pointer = external_pointer;
+    cpu->spr_read = spr_read;
+    cpu->spr_write = spr_write;
+    cpu->instruction_fallback = unsupported_instruction;
+    cpu->cache_control = cache_control;
+    gcn_recompcore_firmware_reset_cpu(machine.firmware);
+    gcn_native_module_state_loaded(machine.module);
+    gcn_native_module_set_boundary(machine.module,module_boundary,&machine);
+    dol_interrupts_init(&machine.interrupts);
+    gcn_native_peripherals_init(&machine.peripherals);
+    machine.peripherals.written=image_written;
+    machine.peripherals.writing=image_writing;
+    machine.peripherals.written_user=&machine;
+    machine.host_graphics.pad.stick_x=machine.host_graphics.pad.stick_y=128;
+    machine.host_graphics.pad.substick_x=machine.host_graphics.pad.substick_y=128;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    if (!gcn_native_audio_host_start(muted,unpaced)) {
+        fprintf(stderr,"[system-native] audio host initialization failed\n");
+        gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+    }
+#else
+    (void)muted;(void)unpaced;
+#endif
+    if (disc && !gcn_native_peripherals_mount(&machine.peripherals,disc)) {
+        fprintf(stderr,"[system-native] disc mount failed\n");
+        gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+    }
+    gcn_native_graphics_init(&machine.graphics,cpu,machine.pi);
+    machine.graphics.written=image_written;machine.graphics.written_user=&machine;
+    if(data && GCNLLR_MEMORY_WATCH)machine.memory_watch=gcn_memory_watch_open(cpu->ram,cpu->ram_size);
+    machine.graphics.memory_watch=machine.memory_watch;
+    if(data && GCNLLR_RESIDENT_XFB) {
+        u8* pages=machine.module ? gcn_native_module_memory(machine.module,memory_prepare,&machine):machine.resident_flags;
+        if(!pages || !gcn_native_graphics_residency(&machine.graphics,pages,GCN_NATIVE_MEMORY_PAGE_COUNT)) {
+            fprintf(stderr,"[system-native] CPU module lacks required memory observation contract\n");
+            gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+        }
+        gcn_native_memory_bind(pages,memory_prepare,&machine);
+    }
+    fprintf(stderr,"[system-xfb] provider=%s\n",machine.graphics.resident ? "resident/observed-memory":"eager MEM1");
+    fprintf(stderr,"[system-memory-cache] requested=%u available=%u active=%u\n",
+        GCNLLR_MEMORY_WATCH!=0,gcn_memory_watch_available(),machine.memory_watch!=NULL);
+    gcn_cp_set_irq(&machine.graphics.cp,cp_irq,&machine);
+    gcn_pe_set_irq(&machine.graphics.pe,pe_irq,&machine);
+    if (data) {
+#ifdef GCNLLR_NATIVE_RENDERER
+#ifdef GCNLLR_SOFTWARE_GRAPHICS
+        if(!gcnllr_software_gx_bind_display_v1(gcnllr_display_get_api(GCNLLR_DISPLAY_ABI))) {
+            fprintf(stderr,"[system-native] software presenter binding failed\n");
+            gcn_native_peripherals_close(&machine.peripherals);
+            gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+        }
+        fprintf(stderr,"[system-graphics] provider=%s display=%s\n",
+            gcnllr_software_gx_identity_v1(),gcnllr_sdl_display_identity_v1());
+#endif
+        if (!gcn_native_graphics_start(&machine.graphics,gcnllr_native_gx_get_api(GCNLLR_NATIVE_GX_ABI),data,cache,hidden)) {
+            fprintf(stderr,"[system-native] native renderer initialization failed\n");
+            gcn_native_peripherals_close(&machine.peripherals);
+            gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+        }
+#else
+        fprintf(stderr,"[system-native] this build has no native renderer\n");return 2;
+#endif
+    }
+    gcn_mi_init(&machine.mi);
+    gcn_vi_init(&machine.video);
+    gcn_vi_set_irq(&machine.video,video_irq,&machine);
+    gcn_vi_set_si_poll_hook(&machine.video,si_poll,&machine);
+    gcn_vi_set_field_hook(&machine.video,field_present,&machine);
+    machine.pi[0x2C / 4] = 0x246500B1u;
+    machine.spr[287] = 0x00083214u;
+    gcn_native_clock_init(&machine.clock_registers);
+    bluewake_cycle_domain_init(&machine.clock, GCNLLR_NATIVE_CYCLE_CAP, advance, deadline, &machine);
+    if(!audio_start(&machine,argv[1])) {
+        fprintf(stderr,"[system-native] common audio/DSP initialization failed\n");
+        gcn_native_peripherals_close(&machine.peripherals);
+        audio_stop(&machine);gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
+    }
+    const GcnNativeSchedulerMode scheduler_mode=GCNLLR_SCHEDULER_HLE?
+        GCN_NATIVE_SCHEDULER_LAGGED:GCN_NATIVE_SCHEDULER_IMMEDIATE;
+    if(!gcn_native_scheduler_init(&machine.scheduler,scheduler_mode,machine.clock.absolute_cycles,
+            advance_devices,device_deadline,&machine))machine.failed=true;
+    fprintf(stderr,"[system-scheduler] provider=%s fixed-build-selection=1\n",
+        gcn_native_scheduler_identity(&machine.scheduler));
+    fprintf(stderr,"[system-native] audio-provider=common-AI/ARAM/AID dsp=%s\n",GCNLLR_DSP_PROVIDER_NAME);
+    fprintf(stderr, "[system-native] reset pc=%08X ipl=%s cpu-abi=%u\n",
+            cpu->pc, gcn_native_firmware_ipl_hash(), GXRUNTIME_CPU_ABI_VERSION);
+    fprintf(stderr,"[system-clock] cap=%u deadlines=VI/SI,DSP,PCM,DEC,GPU native-boot-chassis=1\n",GCNLLR_NATIVE_CYCLE_CAP);
+    const GcnNativeModuleFastConfig fast={&machine.failed,&machine.clock_registers.decrementer_pending,
+        &machine.interrupts.pi_cause,&machine.interrupts.pi_mask,
+        machine.graphics.renderer?module_gather_word:NULL,machine.graphics.renderer?module_gather_bytes:NULL,
+        GCNLLR_NATIVE_SDK!=0,true,GCNLLR_TITLE_MATH_HLE!=0};
+    gcn_native_module_set_fast_paths(machine.module,&fast);
+    if (debug_port) {
+#ifdef GCNLLR_NATIVE_DEBUG
+        const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb};
+        machine.debug=gcn_native_debug_start(&dc,debug_port);
+        gcn_native_debug_set_paused(machine.debug,start_paused);
+        if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
+        else fprintf(stderr,"[system-native] localhost debug-port=%u\n",gcn_native_debug_port(machine.debug));
+#else
+        fprintf(stderr,"[system-native] no debug transport in this build\n");machine.failed=true;
+#endif
+    }
+    while (!machine.failed && machine.dispatches < dispatch_limit &&
+           machine.clock.absolute_cycles < 486000000ull * guest_seconds) {
+#ifdef GCNLLR_NATIVE_DEBUG
+        if (machine.debug) {
+            if (!(machine.dispatches&127u) || gcn_native_debug_paused(machine.debug)) gcn_native_debug_pump(machine.debug);
+            if (gcn_native_debug_quit(machine.debug)) break;
+            if (gcn_native_debug_paused(machine.debug)) {
+                if (machine.graphics.renderer) {
+                    machine.graphics.renderer->status(&machine.host_graphics);
+                    if (machine.host_graphics.quit || machine.host_graphics.failed) machine.failed=true;
+                }
+                gcn_native_debug_idle();continue;
+            }
+        }
+#endif
+        if (!machine.bs1_transferred && cpu->pc == 0x81300000u) {
+            const u8* bytes;
+            if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,cpu->ram+0x1300000u,0x16ffe0u,false))break;
+            machine.bs1_transferred = gcn_recompcore_firmware_rom(machine.firmware, 0x820u, 0x16FFE0u, &bytes) &&
+                !memcmp(cpu->ram + 0x1300000u, bytes, 0x16FFE0u);
+            machine.bs1_crc = gcn_firmware_crc32(cpu->ram + 0x1300000u, 0x16FFE0u);
+            fprintf(stderr, "[system-native] bs1-handoff pc=%08X matches-original=%u crc=%08X\n",
+                    cpu->pc, machine.bs1_transferred ? 1 : 0, machine.bs1_crc);
+            if (!machine.bs1_transferred) machine.failed = true;
+            if (!boot || machine.failed) break;
+        }
+        /* Exception helpers have already installed SRR/MSR/vector state.
+         * This flag only unwinds the emitting native body; carrying it into
+         * the vector would repeatedly abort otherwise valid guest handlers. */
+        cpu->exception=0;cpu->program_exception=0;
+        bluewake_cycle_domain_begin_turn(&machine.clock, cpu);
+        bluewake_cycle_domain_prepare_dispatch(&machine.clock, cpu);
+        bool dispatched=false;
+        if(gcn_native_module_call(machine.module)) {
+            dispatched=true;
+            if(!machine.title_entered) {
+                machine.title_entered=true;
+                fprintf(stderr,"[system-native] real-boot-native-title entered through verified live code\n");
+            }
+        }
+        if(!dispatched)dispatched=bluewake_chassis_dispatch_loop(cpu,cpu->pc,boot_dispatch,boot_boundary,&machine)!=0;
+        if (!dispatched) {
+            fprintf(stderr, "[system-native] native-miss pc=%08X\n", cpu->pc);
+            const u32 offset=cpu->pc&0x1FFFFFFFu;
+            if(offset<cpu->ram_size && gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,
+                    cpu->ram+(offset&~127u),cpu->ram_size-(offset&~127u)<128 ? cpu->ram_size-(offset&~127u):128,false)) {
+                const u32 at=offset&~127u;
+                const u32 length=cpu->ram_size-at<128 ? cpu->ram_size-at:128;
+                const u32 captured=cpu->pc<cpu->ram_size ? at:0x80000000u|at;
+                fprintf(stderr,"[system-native-miss-bytes] address=%08X size=%u data=",captured,length);
+                for(u32 i=0;i<length;i++)fprintf(stderr,"%02X",cpu->ram[at+i]);
+                fprintf(stderr,"\n");
+                /* Bounded compiler input for guest-installed vectors and
+                 * nearby control flow. Never used as startup RAM. */
+                const u32 region=offset<0x3000 ? 0:offset&~4095u;
+                const u32 extent=offset<0x3000 ? 0x3000:4096;
+                if(extent<=cpu->ram_size-region && gcn_native_memory_prepare_pointer(
+                        cpu->ram,cpu->ram_size,cpu->ram+region,extent,false)) {
+                    const u32 address=cpu->pc<cpu->ram_size ? region:0x80000000u|region;
+                    fprintf(stderr,"[system-native-miss-region] address=%08X size=%u data=",address,extent);
+                    for(u32 i=0;i<extent;i++)fprintf(stderr,"%02X",cpu->ram[region+i]);
+                    fprintf(stderr,"\n");
+                }
+            }
+            machine.native_misses++;
+            machine.failed = true;
+        }
+        machine.dispatches++;
+        bluewake_cycle_domain_end_turn(&machine.clock, cpu);
+        (void)scheduler_barrier(&machine);
+        /* Architectural exceptions continue into guest-installed native
+         * vectors. Only actual unsupported work/terminal failures stop us. */
+        if (!machine.failed && dol_interrupts_external_pending(&machine.interrupts) &&
+            (cpu->msr & PPC_MSR_EE)) {
+            machine.external_interrupts++;
+            machine.last_interrupt=dol_interrupts_pi_cause(&machine.interrupts)&dol_interrupts_pi_mask(&machine.interrupts);
+            if(machine.last_interrupt&DOL_PI_CAUSE_PE_FINISH)machine.pe_finish_interrupts++;
+            ppc_take_exception(cpu, 0x40u, 0x500u, cpu->pc, 0);
+        }
+        if (!machine.failed) gcn_native_clock_deliver(&machine.clock_registers,cpu);
+    }
+    if(!machine.failed)(void)scheduler_barrier(&machine);
+    fprintf(stderr,"[system-scheduler] provider=%s credits=%llu services=%llu deferred=%llu failures=%llu cursor=%llu now=%llu\n",
+        gcn_native_scheduler_identity(&machine.scheduler),
+        (unsigned long long)machine.scheduler.credits,(unsigned long long)machine.scheduler.services,
+        (unsigned long long)machine.scheduler.deferred,(unsigned long long)machine.scheduler.failures,
+        (unsigned long long)machine.scheduler.cursor,(unsigned long long)machine.clock.absolute_cycles);
+    if(!gcn_recompcore_firmware_flush(machine.firmware,machine.clock.absolute_cycles,true))machine.failed=true;
+    /* Retire earned DSP work before reporting terminal counters/success. */
+    u64 audio_control=0;(void)gcn_native_audio_read(machine.native_audio,0xCC00500Au,2,&audio_control);
+    (void)audio_ok(&machine);
+    GcnFirmwareStats stats = gcn_recompcore_firmware_stats(machine.firmware);
+    fprintf(stderr,"[system-cache] native-cache-flushes=%llu\n",(unsigned long long)machine.cache_flushes);
+    fprintf(stderr,"[system-card] transactions=%llu file-flushes=%llu persistence-failed=%u slots=%u,%u\n",
+        (unsigned long long)stats.card_transactions,(unsigned long long)stats.card_flushes,stats.persistence_failed,
+        card_paths[0]!=NULL,card_paths[1]!=NULL);
+#ifdef GCNLLR_NATIVE_DEBUG
+    gcn_native_debug_stop(machine.debug);machine.debug=NULL;
+#endif
+    bool passed = !machine.failed && !boot && cpu->pc == 0x81300000u && machine.bs1_transferred;
+    printf("{\"route\":\"%s\",\"passed\":%s,\"pc\":%u,"
+           "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":0,"
+           "\"native_misses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
+           "\"exi_dma_bytes\":%llu,\"dma_matches_original\":%s,\"dma_crc32\":%u}\n",
+           boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
+           passed ? "true" : "false", cpu->pc, (unsigned long long)machine.dispatches,
+           (unsigned long long)machine.clock.absolute_cycles, (unsigned long long)machine.native_misses,
+           (unsigned long long)machine.unsupported_instructions, (unsigned long long)machine.unsupported_io,
+           (unsigned long long)stats.dma_bytes, machine.bs1_transferred ? "true" : "false", machine.bs1_crc);
+    fflush(stdout);
+    const GcnNativeModuleStats module_stats=gcn_native_module_stats(machine.module);
+    fprintf(stderr,"[system-module] native-turns=%llu verifications=%llu rejections=%llu boundary-skips=%llu direct=%u gather-word=%u gather-bytes=%u\n",
+        (unsigned long long)module_stats.calls,(unsigned long long)module_stats.verifications,(unsigned long long)module_stats.rejections,
+        (unsigned long long)module_stats.boundary_skips,module_stats.direct,module_stats.gather_words,module_stats.gather_bytes);
+#ifdef GCNLLR_NATIVE_APPLOADER
+    u32 image_count;const GcnNativeImage* apps=gcn_native_apploader_images(&image_count);
+    for(u32 i=0;i<image_count;i++)fprintf(stderr,"[system-apploader] start=%08X size=%u native-calls=%llu verifications=%llu rejections=%llu\n",
+        apps[i].start,apps[i].size,(unsigned long long)apps[i].calls,
+        (unsigned long long)apps[i].verifications,(unsigned long long)apps[i].rejections);
+#endif
+    GcnNativeAudioStats audio_stats=gcn_native_audio_stats(machine.native_audio);
+    fprintf(stderr,"[system-native-audio] provider=%u failed=%u updates=%llu dsp-cycles=%llu native=%llu interpreter=%llu misses=%llu bindings=%llu pc=%04X pcm-frames=%llu mail-reads=%llu mail-writes=%llu aram-transfers=%llu\n",
+        audio_stats.dsp.provider,audio_stats.failed,(unsigned long long)audio_stats.engine_updates,
+        (unsigned long long)audio_stats.dsp_cycle_budget,(unsigned long long)audio_stats.dsp.native_instructions,
+        (unsigned long long)audio_stats.dsp.interpreter_instructions,(unsigned long long)audio_stats.dsp.misses,
+        (unsigned long long)audio_stats.dsp.bindings,audio_stats.dsp.pc,(unsigned long long)audio_stats.pcm_frames,
+        (unsigned long long)audio_stats.mailbox_reads,(unsigned long long)audio_stats.mailbox_writes,
+        (unsigned long long)audio_stats.aram_transfers);
+    audio_stop(&machine);
+    gcn_recompcore_firmware_destroy(machine.firmware);
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    GcnNativeAudioHostStats host_audio=gcn_native_audio_host_stats();
+    fprintf(stderr,"[system-native-audio-host] producer-frames=%llu underrun-requests=%llu missing-bytes=%llu low-queue-pushes=%llu dropped-frames=%llu stretched-pushes=%llu muted=%u\n",
+        (unsigned long long)host_audio.producer_frames,(unsigned long long)host_audio.underrun_requests,
+        (unsigned long long)host_audio.missing_bytes,(unsigned long long)host_audio.low_queue_pushes,
+        (unsigned long long)host_audio.dropped_frames,(unsigned long long)host_audio.stretched_pushes,host_audio.muted);
+    gcn_native_audio_host_stop();
+#endif
+    gcn_native_module_set_fast_paths(machine.module,NULL);
+    gcn_native_graphics_stop(&machine.graphics);
+    if(machine.graphics.failed)machine.failed=true;
+    gcn_native_peripherals_close(&machine.peripherals);
+    machine_cpu_free(&machine);
+    fprintf(stderr,"[system-native-stop] failed=%u\n",machine.failed);
+    return !machine.failed && (passed || (boot && machine.bs1_transferred)) ? 0 : 1;
+}

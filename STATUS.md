@@ -1,5 +1,378 @@
 # Implementation status
 
+Latest checkpoint, 2026-10-26: the private write-observed REL candidate255
+completes real BIOS/apploader/DOL/live-REL boot and controller gameplay, then
+measures36.875 actual updates/sec over25.46 seconds with zero timed audio
+underruns. This is one provisional interval, below39/sec required headroom.
+The subsequent combined native-boundary/target/deadline-cache bundle259/262
+averages27.516 versus30.527 for controls260/261. Load differs between groups
+(57.6% versus52.0% busy); the bundle establishes no gain and is not promoted.
+All four real routes have zero CPU/DSP interpreter execution/native misses and
+preserve the original card. Native cadence, sustained audio and ten-minute
+representative gameplay remain open. Normal `--native-rel checked|observed`
+host builds267/268 and real routes269/270 now pass. Both configurations execute
+reset/IPL/apploader/DOL/live RELs, load the native card and move Link, with zero
+CPU/DSP interpreter execution or native misses and preserved source cards.
+These reuse CPU253 and retained generated firmware; cold title generation and
+the final framework pin are still unqualified. Matched performance comparison
+271--274 is in progress: first observed interval35.261 updates/sec, zero timed
+underruns; remaining intervals are resource-held. No comparative gain is claimed.
+Existing frozen candidates remain available. See the latest evidence in
+[the performance burndown](docs/PERFORMANCE-BURNDOWN.md).
+
+Owner resource policy: check before heavy jobs and every30 minutes; when busy,
+hold new builds/game tests and recheck after30 minutes. Do not interpret
+load-confounded experiments as qualified speedups.
+
+Normal source checkpoint, 2026-10-26: standalone Windows Clang/CMake passes
+17 machine contracts, including checked/observed REL epochs, portable write
+observation, GPU visibility, FIFO ownership, native module storage, firmware,
+peripherals, ordered PE effects and clock/scheduler behavior. A fresh ROM-free
+MinGW LLE reference build passes60/60 CTest entries, including103 Python source
+and workflow checks. Its optional Melee save-import subtest lacks a fixture;
+the remaining card checks run. Evidence: private diagnostics/contracts276-normal
+and contracts277-reference. These support source integration and the maintained
+floor; they do not qualify cold title generation, ten-minute gameplay or speed.
+
+The latest isolated CPU/memory comparison is a material improvement:
+guarded/eager/eager/guarded runs200--203 average19.707 versus25.196 actual game
+updates/sec on the same eager178 host, about27.85% faster. Process CPU cost
+falls56.326 to44.584ms/update; external machine load varies54--68%. The real
+boot/title/save-load/movement route passes with zero CPU/DSP interpreter
+execution/misses and preserved cards. Normal speed30, headroom39, steady-state
+audio and endurance still fail or remain open. The exact reviewed eager adapter
+now has a normal immutable preparation policy;29 real-overlay/source/CLI checks
+and GCC/Clang memory contracts pass. Its normal cold title build and pin have
+not yet been qualified. Donor actor-search ON/OFF runs212--215 differ by only
+1.24% on average, so that shortcut is deferred. See the current
+[performance burndown](docs/PERFORMANCE-BURNDOWN.md) for evidence and limits.
+
+The new build-selected DSP engines and common AI/ARAM/AID hardware now pass
+component contracts with both actual donor HLE and strict AOT DSP, under GCC
+and the normal Windows Clang ABI. The AOT runs execute the official IROM with
+positive native retirement, zero interpreter execution and zero misses. A
+development interpreter independently reproduces a donor ROM-mail echo defect;
+the bounded HLE adaptation fixes it. Real IFX tests also fix missing IRAM-out
+DMA and reject invalid local spans instead of exiting the process. Shared
+hardware checks cover mailbox publication, timed ARAM completion and mirror/HSP
+behavior, AI interrupts, 32/48 kHz PCM ordering, AID reset and delayed events,
+and terminal PCM-source failure. They are now attached to the normal machine.
+The first common-HLE host builds without recompiling firmware bodies and passes
+actual BIOS/controller checkpoints600--1100 with zero interpreter execution or
+misses and an unchanged source card. Its first title route exposed synthetic
+mailbox busy bits corrupting Zelda's zero sync payload. The corrected wrapper
+preserves raw payloads; ROM-specific status reconstruction stays in the ROM
+service. GCC/Clang negative/positive transport tests and actual ROM cases pass.
+Frozen host162 completes actual BIOS controls and title boot/save-load/movement
+(165/163), with zero CPU/DSP interpreter execution/misses and preserved cards.
+The title run uses profiling and does not qualify performance/audio fidelity.
+The actual AOT BIOS route166 retires177,841,454 native DSP instructions with
+zero interpreted instructions or misses and a complete successful journal.
+Strict title167 stops at an uncatalogued IRAM image. Development discovery
+exposes and fixes a Windows decoded-table include-order ABI mismatch (24-byte
+versus8-byte member pointers); GCC/Clang cross-TU/all65,536-entry checks pass.
+The corrected discovery172 progresses into title DSP code, then rejects a
+local DMA span. Trace186 identifies a fitting227-byte DRAM input whose odd
+length alone triggers the rejection. Complete-word transfers, as in the donor,
+now pass actual negative/positive IFX tests for both banks/directions on both
+compilers, including unchanged tails and correct observer spans. Engine, mail
+and decoder regressions also pass. Discovery189 completes the nine-checkpoint
+route and supplies four actual IRAM images for a fresh AOT catalog. Strict
+native title192 now completes BIOS/title/save-load/movement with 936,515,515
+native DSP instructions, six bindings, zero CPU/DSP interpreter execution,
+zero native misses and a complete journal. The same host passes BIOS controls193
+with 177,841,780 native DSP instructions and zero fallback/misses. Both preserve
+the source card. Actual framebuffers were inspected. These are functional mixed
+DSP LLE checks alongside graphics/SDK HLE; full-speed gameplay/audio and
+endurance remain open. See [DSP transport](docs/DSP-TRANSPORT.md).
+
+The tested standalone audio components and their provenance are committed and
+pushed privately as `e0d5893`, with mailbox/decoder fixes and their regressions
+in `4836fd2`; odd-DMA correction and strict title/BIOS substitution evidence
+are pushed as `9b6d1d5`. The new machine attachment and other ongoing
+performance work are not included in that component commit.
+
+The cold source stage now has an explicit `native_build.py --prepare-only`
+mode followed by fresh DOL adaptation. Its tests exercise the pinned donor's
+real pipeline control flow with synthetic producers, honest partial-action
+receipts and preservation of unchanged prepared-source timestamps. Full cold
+title orchestration, actual generation and framework pins remain open.
+
+The current ABI8 software graphics replacement now passes integrated title
+route196 and BIOS menu-control route204, with zero CPU/DSP interpreter execution
+or native misses and preserved source cards. The inspected Outset framebuffer
+renders Link's previously black materials correctly. It retains native CPU,
+SDK and DSP HLE optimizations as a mixed build. This is a functioning slow
+replacement, with broader rendering/audio and final-candidate checks still open.
+
+The next integrated candidate extends immutable GPU ownership to tiled texture
+copies. Native GX ABI8 distinguishes texture rows from XFB rows. Exact packed
+RGB565/RGBA8 views sample the live GPU token before any RAM observer; other
+views materialize and decode actual bytes. The actual GPU plus portable owner
+fixture passes nonuniform tile bytes, non-primary RGB565 quantization, CPU
+overwrite without rebind, incompatible views, stride padding, complete/partial
+replacement, old-generation observation after the next GPU submission,
+eviction while the FIFO publisher waits, and failure retaining pending memory.
+The donor's unquantized RGB565 blit is fixed; its negative and corrected tests
+are retained. The full CPU and host builds are complete and frozen. Repeated
+routes146--149 retain zero CPU/DSP interpreter execution/misses and preserve
+cards, but show no performance gain: new host19.3/20.8 versus control22.4/21.1
+updates/sec under50.7--56.7% busy. Small checkpoint-state phase differences are
+retained explicitly; exact state equality is not claimed.
+
+The normal I8 conversion/admission build passes real GPU ownership, intensity
+and filter contracts and actual boot/save-load/movement. Runs152--155 measure
+23.2/19.1 versus21.7/22.3 updates/sec under35.4--63.1% busy; no reliable speed
+gain. This scene still materializes three incompatible texture copies per
+update. The actual layout diagnostic identifies IA8 from copy0x13 at320x240 and I4
+from copy0 at128x128; the prior exact-I8 admission does not cover those views.
+
+Actual CPU sampling attributes77.3% of main-thread samples to generated native
+CPU code and11.6% to the host. This is diagnostic suspension sampling, not
+throughput evidence. A private two-TU route157 retains the provider guards and
+guest results, classifying nearly all excess J3D/rotation declines as trig/
+cosine memory-stability failures rather than deadlines or FPSCR rounding.
+Address route163 confirms the rejected trig reads are aligned cached-MEM1
+spans rejected by conservative GPU ownership page flags. This alone does not
+prove exact-byte overlap. A private trig-only candidate prepares those bytes
+through the existing ownership callback while retaining polling, output,
+alias and execution guards. GCC/Clang tests cover exact overlap, shared-page
+non-overlap, padding, failure and both flag-storage forms. Actual game and
+performance comparisons174--177 complete without a reliable gain: candidate
+23.683/24.184 versus control25.279/23.713 updates/sec under21.0--29.7% busy.
+The candidate is not promoted. It recovers calls without establishing lower
+runtime cost. A larger eager-memory comparison is underway using preserved
+native CPU generations; other code-generation/glue differences prevent treating
+that comparison alone as isolated ownership-guard causality.
+
+The eager178 host completes four strict native routes179--182. The preserved
+pre-dispatch090 module averages25.515 updates/sec versus guarded116's21.062
+(about21.1% difference) under41.0--45.6% busy; the older module also uses less
+process CPU per update. This is a material generation/pipeline lead, not an
+isolated guard result or a full-speed pass. The closer pre-resident096 check183
+reaches24.363 at25.9% busy, but following guarded184 reaches17.959 at57.6% busy;
+that pair is confounded by changing load. A current-source eager CPU experiment
+is being prepared with explicit source identity and resident-host rejection.
+
+The I8 mismatch is isolated with real uniform EFB copies and an identity
+filter: all 28 raw/intensity control-bit cases pass the scalar floor, while
+the original GPU fails eight. Its decoder ignores auto-conversion bit16 and
+its floating luma approximation rounds full red to81 rather than82. The
+privately rebuilt correction passes all28 cases and the existing ownership
+and filter regressions. An additional private exact-I8 admission passes
+nonuniform tile bytes, GPU versus RAM-decoded RGB and intensity alpha,
+publication before PE, CPU overwrite without rebind and rejection of raw-R8
+reinterpretation. The same fixture fails as expected before admission. An
+initial fixture scale error and its diagnostic probe remain retained. Normal
+source integration, component tests and actual title routes now pass as above;
+no speed benefit is claimed.
+
+The common CPU memory predicate now avoids arbitrary page loops for spans of
+at most one page. GCC/Clang fixtures pass boundary/random comparisons and actual
+memory-barrier behavior. Explicit native-memory refresh preserves the original
+code-generation receipts and checks a complete current rebuild input inventory;
+the rebuilt module must still be measured before attributing any speed recovery.
+It is frozen as `predicate116-cpu` with verified inputs. Actual run141 on the
+preserved resident103 host completes boot/load/movement with zero CPU/DSP
+interpreter execution or misses and an unchanged source card. States and
+framebuffers match control105 exactly at3322/3922; at4000 update counts match
+but Link differs by about one movement step. That timing/phase difference is
+retained explicitly; the run is not an exact final-state or performance pass.
+
+The rebuilt guarded CPU and integrated GPU-resident XFB path now pass actual
+reset/IPL, apploader, save loading and Outset movement. Alternating runs
+105--108 reach resident 28.063/29.038 versus eager 26.685/27.652 actual updates/sec
+with the same guarded CPU and GPU library, at 19.0--23.4% system busy. This is
+about 5% in the bounded comparison; both fail normal speed, 39/sec headroom and
+steady audio delivery. Resident intervals materialize no XFB bytes on the CPU.
+All four retain zero CPU/DSP interpreter execution, native misses or unsupported
+operations, clean teardown, 70 live REL bindings and unchanged source cards.
+Actual framebuffer captures and separate presentation-gap statistics are retained.
+
+The normal built GPU passes ordinary/threaded-resident and independent scalar
+copy-filter contracts. A concrete BP53/54 vertical-filter omission is fixed,
+including cropped boundaries and immutable pre-clear halo/parameter capture.
+A separate VI regression proves and fixes stale scanout after ordinary CPU/DMA
+writes or after resident ownership has already been retired. Unchanged RAM rows
+still skip presentation; immutable resident tokens retain their fast skip.
+Software-GX selection and its SDL presenter now complete actual mixed BIOS
+navigation and BIOS-to-title save loading/movement (runs112--114). Movement
+positions match the fast route at all three checkpoints, with zero interpreter
+execution or native misses and unchanged source cards. Link's black materials
+remain a visual failure. Separate negative/positive FIFO tests establish and fix
+lost normal/konst TEV banks and pixel-to-pixel register contamination; the fixes
+pass GCC/Clang; the repeated title result follows below. These functional routes do not
+qualify floor audio, frame pacing or full rendering. The full goal remains open.
+
+Run140 repeats the actual software-rendered route with the maintained TEV fix
+rebuilt against the preserved ABI7 host. Link's black materials are corrected
+in the actual captures; all three player/game-state checkpoints match run114,
+with zero interpreter execution/misses and unchanged original card. The new
+frames also closely resemble the fast105 captures (whole-frame mean absolute
+RGB difference roughly 2--3 levels out of255). This is a private provider
+rebuild used to verify the fix, not the pending normal ABI8 build, a performance
+measurement, complete renderer qualification or audio acceptance.
+
+Resumed burndown: the complete native operand-table module now passes real
+BIOS-to-Outset routes. Alternating runs 076--079 measure baseline
+28.218/29.936 versus table candidate 27.350/32.497 actual updates/sec, with
+23.5--38.7% system busy time. This does not establish a reliable speed gain.
+All four retain zero CPU/DSP interpreter execution, native misses and
+unsupported operations; the candidate prepares 40,977 actual linked operand
+words across 70 live bindings. Original cards remain unchanged. Real captures
+show the expected controllable beach route; endurance and headroom remain open.
+
+The pooled/event-driven texture readback candidate passes actual GPU checks,
+but alternating runs 081--084 do not establish a substantial throughput gain:
+candidate 30.237/30.688 versus baseline 30.717/29.101 updates/sec. Whole-stream
+FIFO handoff also passes a single-entry 20,000-token ordering regression; its
+profiled gameplay run is diagnostic, not an isolated performance comparison.
+The dispatch-glue candidate measures 29.938 versus 26.563 in the first pair,
+then 24.367 versus 24.692 as competing machine load rises to 64--71% busy.
+That repeat does not establish a reliable retained gain. Raising priority
+does not explain the performance gap either.
+
+The larger current refactor retains immutable GPU XFB generations and maps
+their actual bytes only when CPU/debug/DMA consumers observe them. Native GX
+ABI 7 passes real GPU tests for immutable generations at one destination,
+ordered publication before PE, direct scanout, exact YUY2 materialization,
+stride-padding preservation and released-token rejection. The portable
+ownership core passes GCC/Clang tests for overlaps, eviction and failure-safe
+lifetime. CPU and bulk-observer integration is in progress; gameplay still
+uses the eager path until those barriers and the built route are qualified.
+Integration review added explicit native-image invalidation at GPU publication
+and correct VI invalidation after CPU overwrite of an owned XFB. The focused
+graphics contract passes. An expanded real GPU regression reproduces stale
+cached texels against the first ABI 7 library. The corrected texture/palette
+epoch and copy-shadow hashing guards now pass the isolated threaded GPU
+contract, including the exact white-to-gray cached-texture regression. This
+uses a separately linked provider and does not qualify integrated gameplay.
+The full guarded CPU-module build has completed and its verified DLL/receipt
+is frozen for comparison. Its functional route passes actual reset/IPL,
+apploader, saved-game loading and Outset movement with the preserved eager
+host: 70 live bindings, zero CPU/DSP interpreter execution, misses or rejected
+bindings, unchanged source card, and actual captures. Two field captures match
+the preserved control byte-for-byte; the later checkpoint differs by a game
+update/position and is not claimed as an exact image match. This untimed check
+does not qualify GPU residency or performance. The firmware-host build is
+complete; its later integrated qualification is recorded above.
+The [cross-donor audit](docs/DONOR-COMPARISON.md) now distinguishes reusable
+SA2B/gcn-recomp services from title-specific hooks and unsupported assumptions.
+
+Latest measured work: copy-cache candidate 071 reaches 26.562 actual updates/sec
+at 28.0% system busy, still with audio underruns. A fresh unmodified donor run
+072 reaches 61.737 at 25.6% busy in the same beach area and nearly the same
+position; remaining workload/target differences preclude an exact percentage
+claim. Neither the completed-XFB VI experiment nor verified GPU-copy reuse has
+established a performance benefit. Full VI barriers remain the build default.
+The earlier ABI 6 GPU checks pass ordered copy/PE effects,
+current EFB peeks, band clears, CPU overwrites and an incompatible texture view.
+The verified cache records 4,749 hits/2,336 invalidations on bounded gameplay;
+counts alone do not qualify its speed or broader correctness.
+
+The next CPU candidate moves actual linked REL operands into separate native
+tables prepared only after full live-section verification. They refresh on
+invalidation/rebinding and reject failed preparation. A Clang probe with live
+placement bias confirms intermediate PC/register stores disappear when operand
+reads no longer potentially alias the fixed CPU. GCC/Clang compiled contracts
+cover live/table operands and fixed/portable MEM1; the loader callback regression
+and all 13 boundary checks pass. The full 415-REL rebuild and bounded gameplay
+comparison are complete as recorded above; performance benefit remains open.
+
+Native save/reload now passes a bounded check in runs 074--075: actual save
+menu/confirmation, changed raw-card data with valid directory/BAT/file chains,
+fresh-process updated timestamp, file load and SI movement. Original cards
+stay unchanged. It uses the preserved CPU module during compilation and must
+be rechecked on the final performance candidate; speed/audio/endurance are open.
+
+Latest completed comparison: runs 061--064 alternate previous/new REL calls
+on the same integrated worker/cache-visible host. Actual gameplay measures
+29.346--31.710 updates/sec with 17.4--24.2% system busy, versus the comparable
+donor's 48.229. The complete 415-REL native-call build works, including the
+return-PC/guest-stack continuation fix, but these runs do not establish a
+decisive call-path speed gain. All retain zero CPU/DSP interpreter execution,
+native misses and unsupported operations. Audio underruns and the 39/sec,
+endurance, save/reload and provider-substitution acceptance gates remain open.
+Next priority: measure forced GPU drains and adapt cooperating donor
+submission/presentation ownership where that removes actual serialization.
+See [the ranked systems burndown](docs/PERFORMANCE-BURNDOWN.md).
+The paragraphs below retain earlier measurements and development history.
+
+Latest worker candidate: a cooperating native FIFO translator is implemented,
+using the pinned RecompCore handoff design and ordered machine-thread GPU
+memory/PE effects. Build-time `--gx-worker threaded|synchronous` selects it;
+threaded builds default to actual-content hashing. Thirteen Clang/MSVC boundary
+checks pass; worker and atomic GPU-publication tests also pass on MinGW GCC.
+Actual native boot-to-Outset run 053 measured 29.719 game updates/sec at 20.1%
+system busy, versus synchronous 051's 24.886 at 18.1%. This bounded improvement
+is not a sustained full-speed/audio/headroom pass: 112 underrun requests remain
+in the 25.472-second interval. CPU/DSP interpreter and native-miss counts stay
+zero. A new donor comparison reaches 48.229 at 22.3% system busy.
+The prior synchronous host
+with restored guarded REL-to-DOL direct calls measured 24.886 updates/sec;
+the previous module then measured 23.899 under higher recorded system load.
+Neither establishes an isolated direct-call gain or normal-speed/audio pass.
+The RAM write-watch candidate preserves three checked framebuffer captures
+exactly, but has not demonstrated a speed benefit and is not the default.
+An optional donor-style cache-flush/device-write texture provider now records
+real native DCBST/DCBF publication with atomic page generations. Run 058 records
+2,499,924 generation hits and 7,048 hashes, reaches the same beach route and
+retains zero native misses/fallback. Its 23.710 updates/sec at 58.2% system busy
+cannot establish a speed gain. EFB-shadow invalidation still compares actual
+MEM1 bytes. It is not the default. The full 415-REL build of guarded relocated
+native calls/local continuations completed; its latest comparison is above.
+
+Current direction, 2026-10-24: replace the slow integration with the cooperating
+BlueWake/RecompCore machine stack and add real firmware boot there. The old
+integrated Wind Waker route still measures 14.23 game updates/sec and fails
+normal speed. The complete Clang native firmware build now executes real reset,
+BS1 and stage two with native GX/Aurora and DSP HLE. Actual framebuffer captures
+show the BIOS menu and controller-driven Calendar transition. FIFO wrap masking
+and DVD RequestError state encoding defects found during boot are fixed and
+have focused regression checks. CPU interpreter/miss/unsupported counters stay
+zero on that bounded route. Paced audio, pristine visuals and gameplay
+performance remain unqualified. See
+[the current integration record](docs/RECOMPCORE-SYSTEM.md).
+The same module-owned CPU/MEM1 now executes real reset through the retail
+apploader, DOL OS setup and guest-installed physical exception handlers. The
+complete donor REL adaptation now builds all 415 modules. Run 038 executes 80
+guest seconds through the animated Wind Waker title and verifies 18 actually
+loaded RELs, with zero CPU/DSP interpreter execution, native misses or unsupported
+instructions/I/O. Scripted inputs did not leave the title; controllable gameplay
+on this new stack remains unproven. Its final title-only interval measures 28.05
+updates/sec and cannot be compared directly with the old gameplay benchmark.
+Audio still underruns. The SI integration replaces the partial donor device
+with the functioning LLE device. Run 039 now reaches Outset through real inputs
+and the copied card save; captures show Link moving from dock to beach. It binds
+70 live REL sections and retains zero CPU/DSP interpreter execution, native
+misses or unsupported instructions/I/O. The final gameplay interval is still
+only 14.824 updates/sec (26.781 wall seconds, 1,148 audio underruns); this is a
+performance failure. Later host profiles and donor measurements are below.
+Focused GCC/Clang checks pass. Native raw-card backing and actual EXI
+program/DMA/reopen tests work; game save/reload is not yet qualified.
+
+The host now enables the donor SDK matrix/vector/J3D/skin providers behind
+whole-executable code checks, with original native guest bodies selected by
+`recompcore_build.py --sdk lle`. The donor v3 inline-boundary protocol is
+restricted to verified contiguous main code, revoked on invalidation, and
+disabled when an observer is changed. Eight boundary checks pass under GCC
+and Clang. Real boots/gameplay exercise millions of successful SDK operations
+with zero CPU/DSP interpreter execution or native misses. New-source LLE and
+broader mixed-provider gameplay qualification remain incomplete.
+
+Bounded beach benchmarks: SDK+inline candidate 044 reaches 19.946 updates/sec
+(50.9% system CPU busy, 45.04 process CPU ms/update); optional title geometry
+candidate 046 reaches 20.494 (49.7%, 42.19 ms/update). Both fail normal speed
+and audio delivery. An unmodified BlueWake comparison with the same save
+payload and almost the same beach position reaches 36.993 updates/sec
+(72.2%, 34.58 ms/update). These are recorded runs, not a controlled percentage
+gain or headroom qualification. Kernel profiling was denied by Windows policy;
+a sampler limited to our child process and a generated module link map identify
+remaining collision/geometry and GX submission work. GPU texture generation
+epochs are not yet connected, so this stack still hashes live texture memory.
+See the integration record for evidence and source identities.
+The earlier results below describe the retained previous pipeline.
+
 Tracked centrally as `beads-dvy.1.1`, under `beads-dvy.1` / GameCube `beads-dvy`.
 This file distinguishes actual local evidence from intended capability.
 

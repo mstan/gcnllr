@@ -25,6 +25,9 @@ typedef struct {
     u64 verifications;
     u64 native_dispatches;
     u64 invalidations;
+    /* Range lookup hints only. Every hit still checks current bounds and
+     * the content-validation state; invalidation never trusts this cache. */
+    u32 lookup_cache[64];
 } GcnAotModule;
 
 u64 gcn_aot_fnv1a64(const u8* data, u32 size);

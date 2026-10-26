@@ -27,6 +27,7 @@
 #include "debug/snapshot.h"  /* SNAPSHOT_RESUME: GCN_SNAPSHOT_SAVE hooks the checkpoint park below */
 #include "cpu/interpreter.h"
 #include "cpu/native_code.h"
+#include "cpu/native_boundary.h"
 #include "cpu/service_identity.h"
 
 #include <winsock2.h>
@@ -69,6 +70,27 @@ static u32      s_checkpoint_gpr_value;
 static int      s_checkpoint_have_lr;
 static u32      s_checkpoint_lr;
 
+bool gcn_debug_native_can_skip(void) {
+    /* A field checkpoint observes the next dispatcher boundary after VI has
+     * advanced. VI advances outside a native turn, so direct calls cannot
+     * hide its condition. PC/register checkpoints and instruction cosimulation
+     * still require every relevant execution boundary. */
+    return !s_cosim_enabled && (!s_checkpoint_armed ||
+        (s_checkpoint_have_field && !s_checkpoint_have_gpr && !s_checkpoint_have_lr));
+}
+
+bool gcn_native_boundary_bind(GcnNativeBoundary* b) {
+    if (!b) return false;
+    *b=(GcnNativeBoundary){0};
+    if (!gcn_pi_native_boundary(b)) return false;
+    b->decrementer_pending=ppc_native_decrementer_pending();
+    b->cosim=&s_cosim_enabled;b->checkpoint_armed=&s_checkpoint_armed;
+    b->checkpoint_field=&s_checkpoint_have_field;
+    b->checkpoint_gpr=&s_checkpoint_have_gpr;b->checkpoint_lr=&s_checkpoint_have_lr;
+    b->bound=b->decrementer_pending!=NULL;
+    return b->bound;
+}
+
 static int env_u32(const char* name, u32* out) {
     const char* value = getenv(name);
     if (!value || !*value) return 0;
@@ -108,6 +130,20 @@ static int json_uint(const char* s, const char* key, u32* out) {
     if (!p) return 0;
     *out = (u32)strtoul(p, NULL, 0);
     return 1;
+}
+
+/* Controller recipes must reject invalid values, rather than silently turning
+ * a string/fraction/overflow into a different input during qualification. */
+static int json_controller_uint(const char* s,const char* key,u32 limit,u32* out,int required) {
+    const char* p=json_find_value(s,key);
+    if (!p) return !required;
+    if (*p<'0' || *p>'9') return 0;
+    char* end;
+    unsigned long long value=strtoull(p,&end,0);
+    if (end==p || value>limit) return 0;
+    while (*end==' ' || *end=='\t' || *end=='\r' || *end=='\n') end++;
+    if (*end!=',' && *end!='}') return 0;
+    *out=(u32)value;return 1;
 }
 
 /* Copy a string field into out (without quotes). Returns 1 if found. */
@@ -765,7 +801,7 @@ static void handle_line(Client* c, const char* line) {
         n = snprintf(s_resp, GCN_DBG_RESP_CAP,
             "{\"ok\":true,\"interpreter_instructions\":%llu,"
             "\"unique_native_misses\":%llu,\"invalid_native_pages\":%u,"
-            "\"cpu_cycles\":%llu,\"pc\":%u,\"host_thread_cpu_available\":%s,"
+            "\"cpu_cycles\":%llu,\"pc\":%u,\"halted\":%s,\"halt_reason\":%d,\"host_thread_cpu_available\":%s,"
             "\"host_thread_cpu_ns\":%llu,\"services\":%s,"
             "\"dsp_backend\":\"%s\",\"dsp_native_instructions\":%llu,"
             "\"dsp_interpreter_instructions\":%llu,\"dsp_native_misses\":%llu}\n",
@@ -773,6 +809,7 @@ static void handle_line(Client* c, const char* line) {
             (unsigned long long)gcn_interpreter_unique_miss_count(),
             gcn_native_code_invalid_page_count(),
             (unsigned long long)(cpu ? cpu->cycles : 0), cpu ? cpu->pc : 0,
+            cpu && cpu->halted ? "true":"false",cpu ? cpu->halt_reason:0,
             host_time_available ? "true" : "false",(unsigned long long)host_cpu_ns,gcn_service_identity(),
             dsp_execution.aot ? "aot":"lle",(unsigned long long)dsp_execution.native_instructions,
             (unsigned long long)dsp_execution.interpreter_instructions,(unsigned long long)dsp_execution.unique_misses);
@@ -820,7 +857,7 @@ static void handle_line(Client* c, const char* line) {
             "\"aid_source\":%u,\"aid_cur_addr\":%u,"
             "\"aid_blocks_left\":%u,\"aid_ctrl\":%u,"
             "\"capture_frames\":%llu,\"capture_signal_frames\":%llu,"
-            "\"capture_peak\":%u,\"capture_failed\":%s,\"output_muted\":%s}\n",
+            "\"capture_peak\":%u,\"capture_failed\":%s,\"output_muted\":%s,\"emulated_frames\":%llu}\n",
             a.enabled ? "true" : "false", a.device_open ? "true" : "false",
             a.sample_rate, a.peak, a.buffered_frames,
             (unsigned long long)a.frames_received,
@@ -831,7 +868,8 @@ static void handle_line(Client* c, const char* line) {
             (unsigned long long)a.dropped_frames,
             aid_source, aid_cur_addr, aid_blocks_left, aid_ctrl,
             (unsigned long long)a.capture_frames, (unsigned long long)a.capture_signal_frames,
-            a.capture_peak, a.capture_failed ? "true" : "false",a.output_muted ? "true" : "false");
+            a.capture_peak, a.capture_failed ? "true" : "false",a.output_muted ? "true" : "false",
+            (unsigned long long)a.emulated_frames);
     }
     else if (!strcmp(cmd, "present_state")) {
         /* Mirrors audio_state above: a flat JSON dump of the GCN_PRESENT_STATS=1
@@ -941,19 +979,25 @@ static void handle_line(Client* c, const char* line) {
     }
     else if (!strcmp(cmd, "input_schedule_state")) {
         u64 field,applied;u32 pending;
+        GcnSiPadInput input;gcn_si_debug_get_input(&input);
         gcn_si_debug_schedule_state(&field,&pending,&applied);
-        n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"field\":%llu,\"pending\":%u,\"applied\":%llu}\n",
-            (unsigned long long)field,pending,(unsigned long long)applied);
+        n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"schema\":2,\"field\":%llu,\"pending\":%u,\"applied\":%llu,"
+            "\"buttons\":%u,\"stick_x\":%u,\"stick_y\":%u,\"substick_x\":%u,\"substick_y\":%u,\"trigger_l\":%u,\"trigger_r\":%u}\n",
+            (unsigned long long)field,pending,(unsigned long long)applied,
+            input.buttons,input.stick_x,input.stick_y,input.substick_x,input.substick_y,input.trigger_l,input.trigger_r);
     }
     else if (!strcmp(cmd, "input_schedule")) {
-        u32 field=0,buttons=0,x=128,y=128;
+        u32 field=0,buttons=0,x=128,y=128,cx=128,cy=128,left=0,right=0;
         GcnSiPadInput input=GCN_SI_PAD_INPUT_NEUTRAL;
-        if (!json_uint(line,"field",&field) || !json_uint(line,"buttons",&buttons) ||
-            !json_uint(line,"stick_x",&x) || !json_uint(line,"stick_y",&y) ||
-            buttons>65535 || x>255 || y>255) {
-            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"need future field, buttons and both stick axes\"}\n");
+        if (!json_controller_uint(line,"field",0xffffffffu,&field,1) ||
+            !json_controller_uint(line,"buttons",65535,&buttons,1) ||
+            !json_controller_uint(line,"stick_x",255,&x,1) || !json_controller_uint(line,"stick_y",255,&y,1) ||
+            !json_controller_uint(line,"substick_x",255,&cx,0) || !json_controller_uint(line,"substick_y",255,&cy,0) ||
+            !json_controller_uint(line,"trigger_l",255,&left,0) || !json_controller_uint(line,"trigger_r",255,&right,0)) {
+            n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"need integer future field, 16-bit buttons and byte controller axes\"}\n");
         } else {
             input.buttons=(u16)buttons;input.stick_x=(u8)x;input.stick_y=(u8)y;
+            input.substick_x=(u8)cx;input.substick_y=(u8)cy;input.trigger_l=(u8)left;input.trigger_r=(u8)right;
             if (!gcn_si_debug_schedule_input(field,&input))
                 n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":false,\"error\":\"input queue full, field past or out of order\"}\n");
             else n=snprintf(s_resp,GCN_DBG_RESP_CAP,"{\"ok\":true,\"field\":%u}\n",field);

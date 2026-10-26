@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MIT
+"""Exercise the actual local TCP transport; fixture counters are synthetic."""
+import json,os,socket,subprocess,sys,tempfile,time
+from pathlib import Path
+child=subprocess.Popen([sys.argv[1]],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+try:
+    port=int(child.stdout.readline().strip())
+    with socket.create_connection(('127.0.0.1',port),timeout=2) as connection:
+        stream=connection.makefile('rwb');serial=0
+        def raw(text):
+            stream.write(text.encode()+b'\n');stream.flush();return json.loads(stream.readline())
+        def call(cmd,**parameters):
+            global serial
+            serial+=1
+            response=raw(json.dumps(dict(id=serial,cmd=cmd,**parameters)))
+            assert response['id']==serial,response
+            return response
+        assert call('ping')['runtime']=='gcnllr-recompcore'
+        assert not raw('{broken')['ok']
+        assert call('get_registers')['pc']==0x81300000
+        assert call('read_ram',addr=0x80000000,len=4)['data']=='525a52f0'
+        assert not call('read_ram',addr=4095,len=2)['ok']
+        assert not call('set_input',buttons=-1)['ok']
+        assert not call('set_input',stick_x=128.5)['ok']
+        assert call('set_input',buttons=255,stick_x=200,substick_y=20)['input_api']==2
+        assert call('read_ram',addr=32,len=4)['data']=='ffc81401'
+        assert call('set_input',enabled=False)['ok']
+        assert call('read_ram',addr=35,len=1)['data']=='00'
+        assert call('pause')['ok']
+        before=call('execution_state')['cycles'];time.sleep(.02)
+        assert call('execution_state')['cycles']==before
+        assert call('resume')['ok']
+        before=call('execution_state')['fields']
+        assert call('checkpoint_field',field=before+10)['ok']
+        deadline=time.monotonic()+2
+        while True:
+            status=call('execution_state')
+            if status['paused']:break
+            assert time.monotonic()<deadline,status
+            time.sleep(.005)
+        stopped=status['fields'];time.sleep(.01)
+        assert call('execution_state')['fields']==stopped and stopped>=before+10,status
+        with tempfile.TemporaryDirectory(prefix='gcnllr-debug-') as directory:
+            path=Path(directory)/'frame.ppm';capture=call('screenshot',path=str(path))
+            assert capture['ok'] and capture['format']=='PPM',capture
+            data=path.read_bytes();assert data.startswith(b'P6\n2 1\n255\n') and len(data)==17
+            assert data[-6:]==bytes([255,1,0,255,1,0]),data
+            assert not call('screenshot',path=str(path))['ok'] # never overwrite
+        assert call('quit')['ok']
+    assert child.wait(timeout=2)==0
+    print('native debug: TCP/JSON, strict input, actual RAM capture, pause/checkpoint and quit passed')
+finally:
+    if child.poll() is None:child.terminate()
+    child.wait(timeout=2)
