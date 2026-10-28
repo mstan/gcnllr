@@ -2,20 +2,25 @@
 """Build our real-firmware machine against the complete pinned donor services."""
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from aurora_build import compiler_environment
 from common import ROOT, digest, run, work_root, write_json
 from native_services_build import copy_runtime
 from native_memory_ownership import prepare as prepare_memory_ownership
 
 
-def firmware_identity(generated: Path,receipt_name='firmware-native.json') -> dict:
+def firmware_identity(generated: Path,receipt_name='firmware-native.json',_seen=None) -> dict:
     generated = generated.resolve()
     base = generated.parents[1]
+    seen=set() if _seen is None else set(_seen)
+    if base in seen or len(seen)>=8:raise ValueError('Cyclic/overlong firmware source ancestry')
+    seen.add(base)
     receipt = json.loads((base / receipt_name).read_text(encoding='utf-8'))
     outputs = receipt.get('outputs')
     if not isinstance(outputs, dict) or not outputs:
@@ -28,6 +33,28 @@ def firmware_identity(generated: Path,receipt_name='firmware-native.json') -> di
         path.relative_to(base)
         if digest(path) != expected:
             raise ValueError('Firmware source differs from its receipt: ' + name)
+    if receipt.get('caller_services'):
+        services=receipt['caller_services'];parent=Path(services['parent_generated']).resolve()
+        parent_base=parent.parents[1]
+        if digest(parent_base/'firmware-native.json')!=services['policy']['parent_receipt_sha256']:
+            raise ValueError('BIOS SDK parent receipt changed')
+        original=firmware_identity(parent,receipt_name,seen)
+        manifest_name=services['source_manifest']
+        if manifest_name!='native/generated/chunk-sources.json' or manifest_name not in outputs:
+            raise ValueError('Unknown firmware source manifest')
+        rows=json.loads((base/manifest_name).read_text())['sources']
+        expected={name:sha for name,sha in original['outputs'].items()
+                  if Path(name).parent.as_posix()=='native/generated/chunks' and name.endswith('.c')}
+        if len(rows)!=len(expected) or {r['name'] for r in rows}!=set(expected):
+            raise ValueError('Incomplete/duplicate BIOS SDK source manifest')
+        for row in rows:
+            name=row['name'];path=Path(row['path']).resolve()
+            wanted=(base/name).resolve() if name in outputs else (parent_base/name).resolve()
+            sha=outputs[name] if name in outputs else expected[name]
+            if path!=wanted or row['sha256']!=sha or digest(path)!=sha:
+                raise ValueError('BIOS SDK chunk source changed: '+name)
+        if Path(services['header_directory']).resolve()!=parent:
+            raise ValueError('BIOS SDK header directory differs from verified parent')
     return receipt
 
 
@@ -38,8 +65,18 @@ def machine_sources() -> dict:
               ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h']
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
+    files += [ROOT/'include/gcnllr/device_domains.h']
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
-    files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py']
+    files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
+    files += [ROOT/'tools/firmware_services.py',ROOT/'tools/firmware_native_gx.py',ROOT/'include/gcnllr/firmware_services.h']
+    files += [ROOT/'tools/firmware_gx_staged.py']
+    files += [ROOT/'tools/firmware_font_plan.py',ROOT/'tools/aurora_retail.py']
+    files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
+    files += [ROOT/'tools/firmware_module_build.py']
+    files += [ROOT/'tools/bios_module_build.py']
+    files += list((ROOT/'src/firmware_cpu').glob('*'))
+    files += list((ROOT/'src/firmware_services').glob('*'))
+    files += [ROOT/f'src/cpu/{name}.c' for name in ('ipl_math','ipl_gx','ipl_font')]
     files += list((ROOT/'src/native_services').glob('*.cpp'))
     files += list((ROOT/'src/native_services').glob('*.hpp'))
     files += list((ROOT/'src/native_services').glob('*.inc'))
@@ -68,7 +105,7 @@ def machine_sources() -> dict:
             for p in sorted(files) if p.is_file()}
 
 
-def configured_tools(directory: Path, env: dict) -> list[Path]:
+def configured_tools(directory: Path, env: dict,languages=('C','CXX')) -> list[Path]:
     """Use CMake's resolved compilers, including caches storing bare names.
 
     The donor leaves clang/clang++ in CMakeCache even though Ninja uses an
@@ -86,7 +123,7 @@ def configured_tools(directory: Path, env: dict) -> list[Path]:
         version.append(value)
     metadata=directory/'CMakeFiles'/'.'.join(version)
     result=[cache_path]
-    for language in ('C','CXX'):
+    for language in languages:
         source=metadata/('CMake'+language+'Compiler.cmake')
         match=re.search(r'^set\(CMAKE_'+language+r'_COMPILER "([^"\r\n]+)"\)',
                         source.read_text(encoding='utf-8'),re.M)
@@ -190,19 +227,54 @@ def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,f
     return result
 
 
-def scheduler_inputs(dependency:Path,selection:str)->dict:
+def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')->dict:
     """Current host rebuild inputs; never original guest-generation provenance."""
     if selection not in ('immediate','lagged'):raise ValueError('Unknown scheduler provider')
     files=[ROOT/name for name in ('src/recompcore/scheduler.c','include/gcnllr/recompcore_scheduler.h',
         'src/recompcore/clock.c','include/gcnllr/recompcore_clock.h',
         'third_party/bluewake/runtime/host/src/cycle_domain.c','third_party/bluewake/runtime/host/src/cycle_domain.h')]
     files += [dependency/'GXRuntime/include/core/cpu.h',dependency/'GXRuntime/src/core/cpu_exception.c']
-    return {'selection':selection,'identity':('hle-lagged-device-cursor-v1' if selection=='lagged' else 'immediate-device-advance-v1'),
+    if service_stack in ('independent','native-video','native-memory'):
+        files += [ROOT/'src/recompcore/device_domains.c',ROOT/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
+    elif service_stack!='coupled':raise ValueError('Unknown cooperating service stack')
+    if service_stack=='native-memory':files += [ROOT/'src/recompcore/guest_memory_dirty.c',ROOT/'src/firmware_services/bridge.c']
+    return {'selection':selection,'service_stack':service_stack,'identity':('owner-published-native-memory-v1' if service_stack=='native-memory' else 'native-video-register-view-v1' if service_stack=='native-video' else 'bluewake-independent-device-domains-v1' if service_stack=='independent' else
+            'hle-lagged-device-cursor-v1' if selection=='lagged' else 'immediate-device-advance-v1'),
         'build_selected':True,'current_rebuild_inputs':{'scope':'Current scheduler host inputs, not original guest-generation provenance',
             'files':{str(path):digest(path) for path in files}}}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked") -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference") -> Path:
+    if firmware_sampler not in ('reference','native'):raise ValueError('Unknown firmware sampler')
+    if firmware_sampler=='native' and firmware_services not in ('native-gx','native-gx-inline'):
+        raise ValueError('Native sampler requires the verified native GX caller provider')
+    if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
+    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' else 'packet'
+    if render_pipeline=='retail':fifo_worker=False
+    else:vertex_preparation='reference'
+    if render_pipeline not in ('packet','retail'):raise ValueError('Unknown render pipeline')
+    if render_pipeline=='retail' and graphics!='aurora':raise ValueError('Native retail pipeline requires Aurora')
+    if firmware_timing not in ('strict','bounded'):raise ValueError('Unknown firmware timing provider')
+    if firmware_timing=='bounded' and firmware_services not in ('sdk','native-gx','native-gx-inline'):raise ValueError('Bounded operation timing requires the host native caller provider')
+    if firmware_gx_group not in ('entries','closures'):raise ValueError('Unknown native GX call-group provider')
+    if firmware_gx_group=='closures' and firmware_services not in ('native-gx','native-gx-inline'):raise ValueError('Native call groups require a host native GX provider')
+    if service_stack not in ('coupled','independent','native-video','native-memory'):raise ValueError('Unknown cooperating service stack')
+    if gx_completion not in ('physical','owned'):raise ValueError('Unknown graphics completion provider')
+    if gx_completion=='owned' and not composed_scanout:raise ValueError('Owned completion requires composed graphics')
+    if gx_submission not in ('segmented','batched','queued'):raise ValueError('Unknown graphics submission provider')
+    if gx_submission!='segmented' and not composed_scanout:raise ValueError('Batched/queued submission requires composed graphics')
+    if firmware_access not in ('checked','spans'):raise ValueError('Unknown firmware access provider')
+    if firmware_access=='spans' and firmware_services not in ('sdk','native-gx','native-gx-inline','module-native'):raise ValueError('Firmware spans require native SDK services')
+    if copy_owner not in ('auto','whole','sliced'):raise ValueError('Unknown copy ownership provider')
+    if copy_owner=='auto':copy_owner='sliced' if composed_scanout else 'whole'
+    if copy_owner=='sliced' and not composed_scanout:raise ValueError('Sliced ownership requires composed graphics')
+    if composed_scanout:
+        streamed_copies=True;fifo_worker=False
+    if service_stack=='native-memory' and fifo_worker:raise ValueError('Native memory publisher requires machine-thread FIFO translation')
+    if native_pipeline and fifo_worker:raise ValueError('Native memory/FIFO ingress requires machine-thread translation')
+    if streamed_copies:
+        if graphics!='aurora':raise ValueError('Streamed copies require Aurora')
+        resident_xfb=True;cooperative_vi=True
     if native_rel not in ('checked','observed'):raise ValueError('Unknown native REL provider')
     if native_rel=='observed' and memory_watch:raise ValueError('Observed REL and GPU write watch cannot each own MEM1')
     if scheduler not in ('immediate','lagged'):raise ValueError('Unknown scheduler provider')
@@ -212,15 +284,47 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         fifo_worker=False;cooperative_vi=False
     if not 1<=cycle_cap<=65536:raise ValueError('CPU window must be 1..65536 cycles')
     if fifo_worker and memory_watch:raise ValueError('Concurrent FIFO translation requires content hashing; write-watch queries require stopped writers')
-    if cooperative_vi and not fifo_worker:raise ValueError('Cooperating VI requires the FIFO translation worker')
+    if cooperative_vi and not fifo_worker and not (streamed_copies or resident_xfb):raise ValueError('Cooperating VI requires threaded translation or an observed owner-copy group')
+    if firmware_blocks not in ('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'):raise ValueError('Unknown firmware native-block provider')
+    if firmware_services not in ('original','sdk','native-gx','native-gx-inline','module-native'):raise ValueError('Unknown firmware caller-service provider')
+    if firmware_services in ('native-gx','native-gx-inline') and firmware_cpu!='module':raise ValueError('Native GX services require the native CPU module')
+    if firmware_services=='module-native' and firmware_cpu!='module':raise ValueError('Local firmware services require the native CPU module')
+    if firmware_cpu not in ('reference','module'):raise ValueError('Unknown firmware CPU provider')
+    if firmware_blocks in ('lean','lean-memory','behaviour','behaviour-memory') and firmware_cpu!='module':raise ValueError('Lean blocks require the native CPU module')
     before = firmware_identity(generated)
+    if before.get('caller_services') or before.get('identity',{}).get('block_preparation'):
+        raise ValueError('Pass the original firmware generation; build selections prepare derived sources')
+    native_gx_before=None;native_gx_dir=None
+    if firmware_services in ('native-gx','native-gx-inline'):
+        from firmware_native_gx import prepare as prepare_gx
+        donor_sources=ROOT/'third_party/bluewake'
+        keys=[ROOT/'tools/firmware_native_gx.py',ROOT/'tools/firmware_module.py',ROOT/'tools/firmware_blocks.py',
+              generated.parents[1]/'firmware-native.json']
+        keys += [donor_sources/'scripts/windows'/name for name in ('native_gx_gen.py','fast_blocks.py','lean_memory.py')]
+        keys += [donor_sources/'cmake/composite'/name for name in ('native_gx_run.h','native_replay.h','inline_fp.h')]
+        if firmware_services=='native-gx-inline':
+            from firmware_gx_staged import prepare as prepare_gx
+            keys += [ROOT/'tools/firmware_gx_staged.py',ROOT/'src/firmware_services/native_gx_staged.h']
+        key=hashlib.sha256((firmware_gx_group+''.join(digest(p) for p in keys)).encode()).hexdigest()[:16]
+        native_gx_dir=work/'recompcore-system'/('native-gx-'+key)
+        native_gx_before=prepare_gx(generated,native_gx_dir,closures=firmware_gx_group=='closures')
+    if firmware_blocks=='prepared':
+        from firmware_blocks import prepare
+        generated=prepare(work,generated,before)
+        before=firmware_identity(generated)
+    if firmware_services in ('sdk','native-gx','native-gx-inline','module-native'):
+        from firmware_services import prepare_firmware
+        generated=prepare_firmware(work,generated,before)
+        before=firmware_identity(generated)
+    if bool(before.get('caller_services'))!=(firmware_services in ('sdk','native-gx','native-gx-inline','module-native')):
+        raise ValueError('Firmware caller-service input differs from build selection')
     app_before=firmware_identity(apploader,'apploader-native.json') if apploader else None
     own_sources = machine_sources()
     donor = ROOT / 'third_party/bluewake'
     pins = json.loads((donor / 'config/dependencies.lock.json').read_text(encoding='utf-8'))
     dependency = work / 'dependencies/recompcore'
     audio=audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)
-    scheduler_before=scheduler_inputs(dependency,scheduler)
+    scheduler_before=scheduler_inputs(dependency,scheduler,service_stack)
     memory=prepare_memory_ownership(dependency/'GXRuntime/include/core/cpu.h',
         donor/'cmake/composite',work/'recompcore-system/memory-ownership')
     expected = next(d['sha'] for d in pins['dependencies'] if d['id'] == 'recompcore')
@@ -237,6 +341,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DBLUEWAKE_RECOMPCORE='+str(dependency),
         '-DGCNLLR_RECOMPCORE='+str(dependency),
         '-DGCNLLR_GRAPHICS_PROVIDER='+graphics,
+        '-DGCNLLR_RENDER_PIPELINE='+render_pipeline,
+        '-DGCNLLR_VERTEX_PREPARATION='+vertex_preparation,
         '-DGCNLLR_DSP_PROVIDER='+dsp,
         '-DGCNLLR_DSP_AOT_DIR='+(str(dsp_aot_dir.resolve()) if dsp_aot_dir else ''),
         '-DGCNLLR_DSP_BIOS_DIR='+(str(bios.resolve()) if bios else ''),
@@ -245,16 +351,33 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DFETCHCONTENT_BASE_DIR='+str(directory/'_deps'),
         '-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES='+str(ROOT/'src/recompcore/attach.cmake'),
         '-DGCNLLR_FIRMWARE_NATIVE_DIR='+str(generated.resolve()),
+        '-DGCNLLR_FIRMWARE_HEADER_DIR='+str(Path(before.get('caller_services',{}).get('header_directory',generated)).resolve()),
+        '-DGCNLLR_FIRMWARE_CHUNK_MANIFEST='+(str((generated/'chunk-sources.json').resolve()) if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else ''),
+        '-DGCNLLR_FIRMWARE_SERVICES='+('ON' if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else 'OFF'),
+        '-DGCNLLR_FIRMWARE_NATIVE_GX='+('ON' if firmware_services in ('native-gx','native-gx-inline') else 'OFF'),
+        '-DGCNLLR_FIRMWARE_INLINE_GX='+('ON' if firmware_services=='native-gx-inline' else 'OFF'),
+        '-DGCNLLR_LOCAL_FIRMWARE_SERVICES='+('ON' if firmware_services=='module-native' else 'OFF'),
+        '-DGCNLLR_FIRMWARE_NATIVE_GX_DIR='+(str(native_gx_dir) if native_gx_dir else ''),
+        '-DGCNLLR_FIRMWARE_ACCESS='+firmware_access,
+        '-DGCNLLR_FIRMWARE_TIMING='+firmware_timing,
+        '-DGCNLLR_FIRMWARE_SAMPLER='+firmware_sampler,
+        '-DGCNLLR_FIRMWARE_CPU_MODULE='+('ON' if firmware_cpu=='module' else 'OFF'),
+        '-DGCNLLR_PYTHON_EXECUTABLE='+sys.executable,
         '-DGCNLLR_APPLOADER_NATIVE_DIR='+(str(apploader.resolve()) if apploader else ''),
         '-DGCNLLR_NATIVE_CYCLE_CAP='+str(cycle_cap),
         '-DGCNLLR_SCHEDULER_PROVIDER='+scheduler,
+        '-DGCNLLR_SERVICE_STACK='+service_stack,
+        '-DGCNLLR_ASYNC_COPIES='+('ON' if streamed_copies else 'OFF'),
+        '-DGCNLLR_COMPOSED_SCANOUT='+('ON' if composed_scanout else 'OFF'),
         '-DGCNLLR_REL_NATIVE_VIEW='+('ON' if native_rel=='observed' else 'OFF'),
         '-DGCNLLR_NATIVE_SDK='+('ON' if sdk_hle else 'OFF'),
         '-DGCNLLR_TITLE_MATH_HLE='+('ON' if title_math else 'OFF'),
         '-DGCNLLR_MEMORY_WATCH='+('ON' if memory_watch else 'OFF'),
         '-DGCNLLR_GX_FIFO_WORKER='+('ON' if fifo_worker else 'OFF'),
         '-DGCNLLR_GX_COOPERATIVE_VI='+('ON' if cooperative_vi else 'OFF'),
-        '-DGCNLLR_GPU_VISIBLE_CACHE='+('ON' if gpu_visible_cache else 'OFF')]
+        '-DGCNLLR_GPU_VISIBLE_CACHE='+('ON' if gpu_visible_cache else 'OFF'),
+        '-DGCNLLR_COPY_OWNER='+copy_owner,
+        '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
     if not (directory/'CMakeCache.txt').is_file():
         configure += ['-DCMAKE_C_COMPILER=clang','-DCMAKE_CXX_COMPILER=clang++',
             '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_FLAGS=-march=x86-64',
@@ -274,36 +397,68 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise RuntimeError('Apploader identity changed during compilation')
     if machine_sources() != own_sources:
         raise RuntimeError('Machine sources changed during compilation; rerun the build to verify the current candidate')
-    if scheduler_inputs(dependency,scheduler)!=scheduler_before:
+    if scheduler_inputs(dependency,scheduler,service_stack)!=scheduler_before:
         raise RuntimeError('Scheduler source inputs changed during compilation')
     if audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)!=audio or any(digest(Path(path))!=sha for path,sha in derived_audio.items()):
         raise RuntimeError('Audio engine/catalog/input identity changed during compilation')
+    if native_gx_before:
+        for name,sha in {**native_gx_before['inputs'],**native_gx_before['outputs']}.items():
+            if digest(Path(name))!=sha:raise RuntimeError('Native GX source changed during compilation: '+name)
     executable = directory/'gcnllr-system/gcnllr-native-reset.exe'
     if not executable.is_file(): raise FileNotFoundError(executable)
     runtime = copy_runtime(directory,executable.parent,graphics)
     write_json(work/'recompcore-system/native-build.json',{
         'executable':str(executable),'sha256':digest(executable),'firmware':before,
-        'apploader':app_before,
+        'apploader':app_before,'firmware_native_gx':native_gx_before,
         'runtime_libraries':runtime,
         'bluewake':bluewake,'recompcore':head,
-        'machine_sources':own_sources,
+        'machine_sources':own_sources,'native_pipeline':native_pipeline,
         'memory_ownership':memory,
         'audio':audio,
         'audio_derived_inputs':{'files':derived_audio,'verified_after_build':True},
         'scheduler':scheduler_before,
-        'configuration':{'graphics':graphics,'gpu_copies':'resident' if resident_xfb else 'eager',
+        'configuration':{'graphics':graphics,'gpu_copies':'composed' if composed_scanout else 'streamed' if streamed_copies else 'resident' if resident_xfb else 'eager',
+            'copy_owner':copy_owner,
+            'render_pipeline':render_pipeline,
+            'vertex_preparation':vertex_preparation,
+            'firmware_sampler':firmware_sampler,
+            'gx_submission':gx_submission,
+            'gx_completion':gx_completion,
+            'service_stack':service_stack,
+            'gx_worker':'threaded' if fifo_worker else 'synchronous',
+            'firmware_blocks':firmware_blocks,
+            'firmware_services':firmware_services,
+            'firmware_gx_group':firmware_gx_group,
+            'firmware_access':firmware_access,
+            'firmware_timing':firmware_timing,
+            'firmware_preparation':'owned-layout' if firmware_timing=='bounded' else 'repeated-layout',
+            'firmware_cpu':firmware_cpu,
             'scheduler':scheduler,'native_rel':native_rel,'dsp':dsp,'sdk':'hle' if sdk_hle else 'lle',
             'title_math':title_math,'memory_cache':'watch' if memory_watch else 'visible' if gpu_visible_cache else 'hash'},
         'native_cycle_cap':cycle_cap,'native_device_deadlines':True,'native_boot_chassis':True,'native_inline_boundary':True,
         'providers':{'cpu':'RecompCore native ABI6','clock':'BlueWake cycle_domain',
+            'firmware_cpu':'shared fixed CPU/MEM1 native module' if firmware_cpu=='module' else 'reference native bodies',
             'native_rel':'observed-native-v1' if native_rel=='observed' else 'checked-host',
             'firmware':'real ROM/EXI','audio':'common AI/ARAM/AID; DSP='+dsp,
+            'firmware_execution':('native block-budget timing, observed lean RAM/deadlines, return ranges and coalesced coverage' if firmware_blocks=='behaviour-memory' else
+                'native block-budget timing, return ranges and coalesced coverage' if firmware_blocks=='behaviour' else
+                'native prepaid blocks with observed lean RAM/deadlines' if firmware_blocks=='lean-memory' else
+                'native prepaid blocks with observation/exit PC' if firmware_blocks=='lean' else
+                'PC-preserving prepaid native blocks' if firmware_blocks=='prepared' else 'original static native bodies'),
+            'firmware_services':'native SDK/GX group inside fixed CPU/MEM1 module' if firmware_services=='module-native' else 'verified whole-function local-register GX plus native BIOS caller group' if firmware_services in ('native-gx','native-gx-inline') else 'guarded native BIOS font/GX/math caller group' if firmware_services in ('sdk','native-gx','native-gx-inline') else 'original native BIOS bodies',
+            'firmware_access':'observed direct MEM1 spans and native stores' if firmware_access=='spans' else 'checked general memory access',
             'graphics':('native GX/Aurora with device GP/CP/PE and VI scanout' if graphics=='aurora' else
-                        'software-gx-abi8-serial-eager-v1 with sdl3-display2-owner-yuy2-v1 and machine CP/PE/VI'),
+                        'software-gx-abi10-serial-eager-v1 with sdl3-display2-owner-yuy2-v1 and machine CP/PE/VI'),
             'graphics_translation':'cooperating FIFO worker' if fifo_worker else 'synchronous FIFO',
             'graphics_synchronization':('synchronous software completion' if graphics=='software' else
+                'ordered streamed GPU completion; demand RAM publication; native VI composition' if composed_scanout else
+                'ordered streamed batches at earned GPU boundaries' if streamed_copies else
                 'nonblocking PE completion + completed scanout/recording ownership' if cooperative_vi else 'full observation barriers'),
             'xfb_memory':'immutable GPU generations with CPU/DMA observations' if resident_xfb else 'eager MEM1 materialization',
+            'xfb_ownership':'bounded GPU slices with masked observation' if copy_owner=='sliced' else 'whole-copy materialization floor',
+            'graphics_completion':('ordered immutable generation; physical wait on observation' if gx_completion=='owned' else 'physical host GPU completion'),
+            'graphics_submission':('ordered copy encoding and queued in-packet VI' if gx_submission=='queued' else
+                'ordered in-packet GPU encoding with observation submission' if gx_submission=='batched' else 'segmented copy submission floor'),
             'texture_copy_memory':('immutable GPU tile rows; exact I4/I8/RGB565/RGBA8 and Z16-to-IA8 views before RAM observation'
                 if resident_xfb else 'eager MEM1 materialization'),
             'sdk':'native matrix/vector/J3D' if sdk_hle else 'original native guest bodies',
@@ -329,14 +484,28 @@ def main():
     parser.add_argument('--memory-cache',choices=('watch','hash','visible'),default='hash')
     parser.add_argument('--gx-worker',choices=('threaded','synchronous'),default='threaded')
     parser.add_argument('--gx-sync',choices=('barrier','cooperative'),default='barrier')
-    parser.add_argument('--gx-copies',choices=('eager','resident'),default='eager')
+    parser.add_argument('--gx-copies',choices=('eager','resident','streamed','composed'),default='eager')
+    parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
+    parser.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented',help='Build-time graphics packet and resource publication provider')
+    parser.add_argument('--gx-completion',choices=('physical','owned'),default='physical',help='Build-time PE completion provider; owned retains physical waits on actual observations')
+    parser.add_argument('--service-stack',choices=('coupled','independent','native-video','native-memory'),default='coupled')
+    parser.add_argument('--firmware-blocks',choices=('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'),default='reference')
+    parser.add_argument('--firmware-services',choices=('original','sdk','native-gx','native-gx-inline','module-native'),default='original')
+    parser.add_argument('--firmware-gx-group',choices=('entries','closures'),default='entries',help='Experimental complete native GX call groups, including verified helper bodies')
+    parser.add_argument('--firmware-access',choices=('checked','spans'),default='checked')
+    parser.add_argument('--firmware-sampler',choices=('reference','native'),default='reference')
+    parser.add_argument('--firmware-timing',choices=('strict','bounded'),default='strict',help='Experimental bounded native operations, with full guest-cycle charge and deferred interior events')
+    parser.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
+    parser.add_argument('--render-pipeline',choices=('auto','retail','packet'),default='auto',help='Native Aurora command/batch owner by default; packet is a legacy comparison')
+    parser.add_argument('--firmware-cpu',choices=('reference','module'),default='reference')
     parser.add_argument('--graphics',choices=('aurora','software'),default='aurora',help='Build-selected graphics provider; software selects its synchronous eager group')
     parser.add_argument('--dsp',choices=('hle','aot','interpreter-development'),default='hle')
     parser.add_argument('--dsp-aot-dir',type=Path,help='Private catalog with original parent preparation.json; required for AOT')
     parser.add_argument('--bios',type=Path,help='Original BIOS directory; required by floor DSP engines')
+    parser.add_argument('--native-pipeline',action='store_true',help='Experimental consolidated draw and FIFO ingress provider')
     args = parser.parse_args()
     if args.jobs < 1: parser.error('jobs must be positive')
-    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies=='resident',args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel))
+    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler))
 
 
 if __name__ == '__main__': main()

@@ -52,6 +52,17 @@ int main(int argc,char** argv) {
     assert(gcn_native_graphics_gather_bytes(&g,request,sizeof(request)));
     const unsigned before=drains;
     u64 value=~0ull;
+    if(cooperative) {
+        /* Command consumption is complete while raster work is still queued.
+         * CP control/status and a same-value control write must not complete
+         * that work, publish its RAM, or signal its future PE interrupt. */
+        assert(gcn_native_graphics_read(&g,GCN_CP_BASE+GCN_CP_CTRL,2,&value));
+        assert(value==0x11 && queued && copies==0 && finishes==0 && drains==before);
+        assert(gcn_native_graphics_read(&g,GCN_CP_BASE+GCN_CP_STATUS,2,&value));
+        assert((value&GCN_CP_STATUS_READ_IDLE) && gcn_cp_fifo_rw_distance(&g.cp)==0);
+        assert(gcn_native_graphics_write(&g,GCN_CP_BASE+GCN_CP_CTRL,2,0x11));
+        assert(queued && copies==0 && finishes==0 && drains==before && cpu.ram[0x2000]==0xA5);
+    }
     assert(gcn_native_graphics_read(&g,GCN_PE_BASE+GCN_PE_TOKEN,2,&value));
     if(cooperative) {
         assert(value==0 && queued && copies==0 && finishes==0);

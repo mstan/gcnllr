@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/native_firmware.h"
+#if !GCNLLR_FIRMWARE_CPU_MODULE
 #include "generated.h"
+#endif
 #include "firmware_identity.h"
 
 u32 gcn_firmware_crc32(const u8* bytes, u32 size) {
@@ -19,6 +21,11 @@ bool gcn_native_firmware_identity(const GcnRecompcoreFirmware* firmware) {
 }
 
 int gcn_native_firmware_dispatch(CPUState* cpu) {
+#if GCNLLR_FIRMWARE_CPU_MODULE
+    /* This build requires the selected module. A miss must reach the owner's
+     * terminal native-miss path; it must not silently select another CPU. */
+    (void)cpu;return 0;
+#else
     /* The capture used as compiler input spans the later apploader arena,
      * but those pre-load bytes are not its executable image. Its real disc
      * payload needs its own verified native module; never execute the stale
@@ -28,6 +35,7 @@ int gcn_native_firmware_dispatch(CPUState* cpu) {
      * enter physical low-memory vectors; raw original-only lookup would miss
      * those despite the installed vector having a compiled cached alias. */
     return dolrecomp_call(cpu, cpu->pc);
+#endif
 }
 
 const char* gcn_native_firmware_ipl_hash(void) {

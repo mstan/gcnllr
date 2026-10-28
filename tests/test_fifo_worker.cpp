@@ -35,9 +35,10 @@ int main() {
     });
     active=&worker;
     std::array<uint8_t,1> transient{42};worker.append(transient);
-    entered.get_future().wait();transient[0]=99;release.set_value();
+    entered.get_future().wait();assert(worker.pending());transient[0]=99;release.set_value();
     const std::array<uint8_t,3> rest{0,43,1};worker.append(rest);
     worker.wait(true);
+    assert(!worker.pending());
     assert(memory==std::vector<uint8_t>({42,43}) && finished==2 && flushes==1);
     for(unsigned i=2;i<90;i++) {
         const std::array<uint8_t,2> packet{uint8_t(i+42),uint8_t(i)};
@@ -47,6 +48,12 @@ int main() {
     worker.wait(true);assert(finished==90 && memory.size()==90 && flushes==2);
     const auto stats=worker.stats();assert(stats.bytes==180 && stats.owner_calls==90 && stats.barriers==2);
     worker.stop();worker.stop();
+
+    unsigned empty_polls=0;
+    FifoWorker idle([&](std::span<const uint8_t> bytes,bool flush){
+        assert(bytes.empty() && !flush);++empty_polls;
+    });
+    idle.poke();idle.wait();assert(empty_polls==1);idle.stop();
 
     FifoWorker bad_worker([](std::span<const uint8_t>,bool){throw std::runtime_error("parser failure");});
     bad_worker.append(rest);bool caught=false;

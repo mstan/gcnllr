@@ -1,0 +1,28 @@
+# Original native operations, compiled in the fixed CPU/MEM1 owner.
+file(READ "${GCNLLR_LOCAL_SERVICES_DIR}/local-services.json" _local_manifest)
+string(JSON _local_count LENGTH "${_local_manifest}" sources)
+math(EXPR _local_last "${_local_count}-1")
+set(_local_sources)
+foreach(_index RANGE 0 ${_local_last})
+  string(JSON _source GET "${_local_manifest}" sources ${_index})
+  list(APPEND _local_sources "${_source}")
+endforeach()
+add_library(gcnllr_local_firmware_services STATIC ${_local_sources})
+set_target_properties(gcnllr_local_firmware_services PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_features(gcnllr_local_firmware_services PRIVATE c_std_11)
+get_target_property(_owner_includes gGCNIPL_recomp INCLUDE_DIRECTORIES)
+target_include_directories(gcnllr_local_firmware_services PRIVATE ${_owner_includes})
+target_compile_definitions(gcnllr_local_firmware_services PRIVATE GCNLLR_MEMORY_FIXED=1 GCNLLR_MEMORY_EAGER=0)
+target_link_libraries(gGCNIPL_recomp PRIVATE gcnllr_local_firmware_services)
+set(_local_includes "${GCNLLR_LOCAL_SERVICES_DIR}/sdk;${GCNLLR_LOCAL_SERVICES_DIR}/gx;${GCNLLR_FIRMWARE_GENERATED}")
+set_source_files_properties(${_local_sources} PROPERTIES INCLUDE_DIRECTORIES "${_local_includes}"
+  COMPILE_DEFINITIONS "BW_GUEST_MEM1=bw_guest_mem1;BW_GUEST_MEM1_SIZE=0x01800000u;GCNLLR_FIRMWARE_SPANS=1;GCNLLR_FIRMWARE_INLINE_GX=1;DOLRECOMP_CPU_HEADER=\"gcnllr/recompcore_cpu.h\"")
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set_property(SOURCE ${_local_sources} APPEND PROPERTY COMPILE_OPTIONS -O3 -ffp-contract=off)
+endif()
+# ThinLTO is optional compiler work, not an OS-specific runtime requirement.
+# Other supported hosts keep the same native provider without this option.
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
+  set_property(SOURCE ${_local_sources} APPEND PROPERTY COMPILE_OPTIONS -flto=thin)
+  target_link_options(gGCNIPL_recomp PRIVATE -flto=thin)
+endif()

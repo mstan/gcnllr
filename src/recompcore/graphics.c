@@ -5,6 +5,7 @@
  */
 #include "gcnllr/recompcore_graphics.h"
 #include "gxruntime/guest_memory_dirty.h"
+#include "gcnllr/memory_access.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,11 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
     GcnNativeGraphics* g=user;
     const bool display=(flags&GCNLLR_NATIVE_GX_COPY_DISPLAY)!=0;
     const bool materializing=(flags&GCNLLR_NATIVE_GX_COPY_MATERIALIZING)!=0;
+#if GCNLLR_RESIDENT_SLICES
+    const bool sliced=materializing && (g->renderer->capabilities&GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT);
+#else
+    const bool sliced=false;
+#endif
     u32 offset=address&0x1FFFFFFFu;
     if (!bytes || offset>g->cpu->ram_size || size>g->cpu->ram_size-offset) return fail(g);
     const u32 row_bytes=display ? width*2u:size;
@@ -68,13 +74,21 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
         const u32 at=offset+row*stride;
         if(!materializing && !gcn_native_graphics_prepare_memory(g,at,row_bytes,true))return 0;
         if(materializing && !g->materializing)return fail(g);
-        if(!gcn_memory_watch_prepare_write(g->memory_watch,at,row_bytes))return fail(g);
-        if(!materializing && g->written)g->written(g->written_user,at,row_bytes);
-        if(g_mem_write_journal)g_mem_write_journal(at,row_bytes,g_mem_write_journal_user);
         /* The GPU writes active pixels, not the unused row pitch. Preserve
-         * the same DMA memory effects as the maintained graphics caller. */
-        memcpy(g->cpu->ram+at,bytes+(size_t)row*stride,row_bytes);
-        dol_guest_memory_dirty_mark(at,row_bytes);
+         * stride padding and newer owners inside a partially replaced copy.
+         * Only surviving slices of the observed immutable generation become
+         * RAM; holes already contain newer GPU or actual CPU bytes. */
+        u32 cursor=at,last=at+row_bytes;
+        while(cursor<last) {
+            u32 first=cursor,length=last-cursor;
+            if(sliced && !gcn_resident_memory_next_span(g->resident,g->materializing_token,
+                    cursor,last-cursor,&first,&length))break;
+            if(!gcn_memory_watch_prepare_write(g->memory_watch,first,length))return fail(g);
+            if(!materializing && g->written)g->written(g->written_user,first,length);
+            if(g_mem_write_journal)g_mem_write_journal(first,length,g_mem_write_journal_user);
+            memcpy(g->cpu->ram+first,bytes+(size_t)row*stride+first-at,length);
+            dol_guest_memory_dirty_mark(first,length);cursor=first+length;
+        }
     }
     if(!materializing) {g->copies++;if (display) g->xfb_generation++;}
     return 1;
@@ -82,6 +96,19 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
 bool gcn_native_graphics_prepare_memory(GcnNativeGraphics* g,u32 offset,u32 size,bool writing) {
     if(g->failed)return false;
     if(!g->resident)return true;
+#if GCNLLR_NATIVE_PIPELINE
+    /* The native CPU and this owner share exact fixed-size page flags. Avoid
+     * the concurrent manager query for clear RAM, including FIFO bursts and
+     * device buffers. A hit still performs the original exact observation. */
+    if(offset>g->cpu->ram_size || size>g->cpu->ram_size-offset)return fail(g);
+    if(!size)return true;
+    if(g->resident_pages) {
+        const u32 first=offset>>12,last=(offset+size-1u)>>12;
+        u32 page=first;
+        while(page<=last && !g->resident_pages[page])++page;
+        if(page>last)return true;
+    }
+#endif
     if(!gcn_resident_memory_pending(g->resident,offset,size))return true;
     const u32 before=gcn_resident_memory_stats(g->resident).owned;
     const bool ok=writing ? gcn_resident_memory_prepare_write(g->resident,offset,size,false) :
@@ -94,9 +121,9 @@ bool gcn_native_graphics_prepare_memory(GcnNativeGraphics* g,u32 offset,u32 size
 static bool materialize(void* user,const GcnResidentCopy* copy) {
     GcnNativeGraphics* g=user;
     if(g->materializing || !g->renderer || !g->renderer->materialize_copy)return fail(g);
-    g->materializing=true;
+    g->materializing=true;g->materializing_token=copy->token;
     const bool ok=g->renderer->materialize_copy(copy->token)!=0;
-    g->materializing=false;
+    g->materializing=false;g->materializing_token=0;
     return ok || fail(g);
 }
 static void release(void* user,const GcnResidentCopy* copy) {
@@ -107,6 +134,7 @@ bool gcn_native_graphics_residency(GcnNativeGraphics* g,u8* pages,u32 count) {
     if(!g || g->resident || g->renderer || !pages || count<g->cpu->ram_size/4096u)return false;
     const GcnResidentMemoryConfig config={g->cpu->ram_size,4096u,32u,pages,count,materialize,release,g};
     g->resident=gcn_resident_memory_create(&config);
+    if(g->resident)g->resident_pages=pages;
     return g->resident!=NULL;
 }
 static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
@@ -123,7 +151,10 @@ static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
         if(g_mem_write_journal)g_mem_write_journal(at,copy->row_bytes,g_mem_write_journal_user);
     }
     const GcnResidentRows rows={copy->address,copy->row_bytes,copy->rows,copy->stride};
-    if(!gcn_resident_memory_publish(g->resident,copy->token,&rows,NULL))return fail(g);
+    const bool sliced=(copy->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) && g->renderer &&
+        (g->renderer->capabilities&GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT);
+    if(!(sliced ? gcn_resident_memory_publish_slices(g->resident,copy->token,&rows,NULL) :
+                 gcn_resident_memory_publish(g->resident,copy->token,&rows,NULL)))return fail(g);
     for(u32 row=0;row<copy->rows;row++)
         dol_guest_memory_dirty_mark(copy->address+row*copy->stride,copy->row_bytes);
     ++g->copies;
@@ -136,6 +167,10 @@ static int pending_read(void* user,u32 address,u32 size) {
 }
 static int prepare_read(void* user,u32 address,u32 size) {
     return gcn_native_graphics_prepare_memory(user,address&0x1fffffffu,size,false);
+}
+static int retire_copy(void* user,u64 token) {
+    GcnNativeGraphics* g=user;
+    return (g->resident && gcn_resident_memory_complete(g->resident,token)) || fail(g);
 }
 void gcn_native_graphics_init(GcnNativeGraphics* g,CPUState* cpu,u32* pi) {
     memset(g,0,sizeof(*g));g->cpu=cpu;g->pi=pi;
@@ -165,7 +200,9 @@ bool gcn_native_graphics_start(GcnNativeGraphics* g,const GcnllrNativeGxApi* ren
         if(!(renderer->capabilities&GCNLLR_NATIVE_GX_RESIDENT_COPY) || !renderer->materialize_copy ||
            !renderer->release_copy || !renderer->present_copy)return fail(g);
         config.own_copy=own_copy;config.pending_read=pending_read;config.prepare_read=prepare_read;
+        config.retire_copy=retire_copy;
     }
+    if((renderer->capabilities&GCNLLR_NATIVE_GX_STREAMED_COPY) && !g->resident)return fail(g);
     /* A host page-write watch observes every actual store, including generated
      * raw stores and device DMA. Without it, compare actual texture bytes. */
     if(g->memory_watch)config.memory_epoch=memory_epoch;
@@ -209,6 +246,38 @@ static bool burst(GcnNativeGraphics* g) {
     gcn_cp_gather_pipe_bursted(&g->cp,next);
     return consume(g);
 }
+#if GCNLLR_NATIVE_PIPELINE
+static u32 fifo_register(const GcnCp* cp,u32 low) {
+    return (u32)cp->reg[low/2] | (u32)cp->reg[low/2+1]<<16;
+}
+/* A linked, empty FIFO can preserve its real RAM bytes and CP transitions
+ * while handing the producer bytes directly to native draw preparation.
+ * Unlinked FIFOs, breakpoints, malformed rings and queued reads use the floor. */
+static u32 native_ingress(GcnNativeGraphics* g,const u8* bytes,u32 size) {
+    const u32 at=g->pi[PI_FIFO_WPTR],base=g->pi[PI_FIFO_BASE],end=g->pi[PI_FIFO_END];
+    if(size<32 || g->gather_size || !g->cp.gp_link_enable || !g->cp.gp_read_enable ||
+       g->cp.bp_enable || gcn_cp_fifo_rw_distance(&g->cp) || (at|base|end)&31u ||
+       base>end || at<base || at>end || end>=g->cpu->ram_size || 32u>g->cpu->ram_size-end ||
+       gcn_cp_fifo_read_pointer(&g->cp)!=at || fifo_register(&g->cp,GCN_CP_FIFO_BASE_LO)!=base ||
+       fifo_register(&g->cp,GCN_CP_FIFO_END_LO)!=end)return 0;
+    if(g->batch_size==sizeof(g->batch) && !submit_batch(g))return 0;
+    u32 count=size&~31u;
+    if(count>end-at+32u)count=end-at+32u;
+    if(count>sizeof(g->batch)-g->batch_size)count=(u32)sizeof(g->batch)-g->batch_size;
+    const uintptr_t src=(uintptr_t)bytes,dst=(uintptr_t)(g->cpu->ram+at);
+    if(src<dst+count && dst<src+count)return 0;
+    if(gcn_native_memory_pending_range(at,count) && !gcn_native_graphics_prepare_memory(g,at,count,true))return 0;
+    if(g_mem_write_journal)g_mem_write_journal(at,count,g_mem_write_journal_user);
+    memcpy(g->cpu->ram+at,bytes,count);dol_guest_memory_dirty_mark(at,count);
+    memcpy(g->batch+g->batch_size,bytes,count);g->batch_size+=count;
+    u32 pointer=at;
+    for(u32 n=0;n<count;n+=32) {
+        pointer=pointer==end?base:pointer+32;g->pi[PI_FIFO_WPTR]=pointer;++g->bursts;
+        gcn_cp_gather_pipe_bursted(&g->cp,pointer);gcn_cp_gpu_consume_chunk(&g->cp);
+    }
+    return count;
+}
+#endif
 static bool drain_reason(GcnNativeGraphics* g,u32 reason) {
     const u64 begin=g->profile?profile_now():0;
     bool ok=consume(g) && submit_batch(g);
@@ -234,6 +303,21 @@ static bool observe_pe(GcnNativeGraphics* g,u32 reason) {
 #endif
     return drain_reason(g,reason);
 }
+/* The native command processor consumes the RAM ring on the machine owner.
+ * Its controls, watermarks, IRQs and pointers do not depend on rasterization
+ * or readback. Submit preceding bytes in order, but leave rendering completion
+ * to earned GPU service, PE observations, EFB reads and explicit fences.
+ * The build-selected blocking implementation remains the reference path. */
+static bool observe_cp(GcnNativeGraphics* g,u32 reason) {
+#if GCNLLR_GX_COOPERATIVE_VI
+    const u64 begin=g->profile?profile_now():0;
+    const bool ok=consume(g) && submit_batch(g);
+    if(g->profile){++g->drain_calls[reason];g->drain_ns[reason]+=profile_now()-begin;}
+    return ok && !g->failed;
+#else
+    return drain_reason(g,reason);
+#endif
+}
 bool gcn_native_graphics_drain(GcnNativeGraphics* g) {
     return drain_reason(g,DRAIN_EXTERNAL);
 }
@@ -242,6 +326,11 @@ bool gcn_native_graphics_gather_bytes(GcnNativeGraphics* g,const u8* bytes,u32 s
     if((!bytes && size) || !g->renderer)return fail(g);
     const u32 original=size;
     while(size) {
+#if GCNLLR_NATIVE_PIPELINE
+        const u32 native=native_ingress(g,bytes,size);
+        if(g->failed)return false;
+        if(native){bytes+=native;size-=native;continue;}
+#endif
         const u32 available=32u-g->gather_size;
         const u32 part=size<available?size:available;
         memcpy(g->gather+g->gather_size,bytes,part);g->gather_size+=part;bytes+=part;size-=part;
@@ -262,7 +351,7 @@ bool gcn_native_graphics_read(GcnNativeGraphics* g,u32 address,u8 size,u64* valu
         *value=g->pi[(address-0xCC003000u)/4];return true;
     }
     if (address>=GCN_CP_BASE && (u64)address+size<=GCN_CP_BASE+GCN_CP_SIZE) {
-        drain_reason(g,DRAIN_CP_READ);*value=gcn_cp_read(&g->cp,g->cpu,address,size);return true;
+        *value=observe_cp(g,DRAIN_CP_READ)?gcn_cp_read(&g->cp,g->cpu,address,size):0;return true;
     }
     if (address>=GCN_PE_BASE && (u64)address+size<=GCN_PE_BASE+GCN_PE_SIZE) {
         *value=observe_pe(g,DRAIN_PE_READ)?gcn_pe_read(&g->pe,g->cpu,address,size):0;return true;
@@ -285,8 +374,11 @@ bool gcn_native_graphics_write(GcnNativeGraphics* g,u32 address,u8 size,u64 valu
         g->pi[(address-0xCC003000u)/4]=(u32)value&0x03FFFFE0u;return true;
     }
     if (address>=GCN_CP_BASE && (u64)address+size<=GCN_CP_BASE+GCN_CP_SIZE) {
-        drain_reason(g,DRAIN_CP_WRITE);gcn_cp_write(&g->cp,g->cpu,address,(u32)value,size);
-        consume(g);return true;
+        if(observe_cp(g,DRAIN_CP_WRITE)) {
+            gcn_cp_write(&g->cp,g->cpu,address,(u32)value,size);
+            consume(g);
+        }
+        return true;
     }
     if (address>=GCN_PE_BASE && (u64)address+size<=GCN_PE_BASE+GCN_PE_SIZE) {
         if(trace && address==GCN_PE_BASE+GCN_PE_CTRL)fprintf(stderr,"[native-pe] control pc=%08X msr=%08X value=%04X finish=%llu bytes=%llu\n",
@@ -312,6 +404,48 @@ static bool presented(GcnNativeGraphics* g,u32 address,u32 width,u32 height,u32 
     g->presented_generation=generation;g->presented_address=address;
     g->presented_width=width;g->presented_height=height;g->presented_stride=stride;return true;
 }
+static bool owns_rows(GcnNativeGraphics* g,u64 token,u32 offset,u32 row_bytes,u32 rows,u32 stride) {
+#if !GCNLLR_RESIDENT_SLICES
+    (void)g;(void)token;(void)offset;(void)row_bytes;(void)rows;(void)stride;return true;
+#else
+    if(!(g->renderer->capabilities&GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT))return true;
+    if(stride==row_bytes) {row_bytes*=rows;rows=1;}
+    for(u32 row=0;row<rows;row++) {
+        u32 first,length;const u32 at=offset+row*stride;
+        if(!gcn_resident_memory_next_span(g->resident,token,at,row_bytes,&first,&length) ||
+           first!=at || length!=row_bytes)return false;
+    }
+    return true;
+#endif
+}
+static int present_owned_rows(GcnNativeGraphics* g,u32 offset,u32 width,u32 height,u32 stride) {
+    if(!g->resident || !g->renderer->present_spans ||
+       !(g->renderer->capabilities&GCNLLR_NATIVE_GX_COMPOSED_SCANOUT) ||
+       height>576 || (width&1u))return 0;
+    GcnllrNativeGxScanoutSpan spans[576];u32 count=0;bool gpu=false;
+    const u32 row_bytes=width*2;
+    for(u32 row=0;row<height;row++) {
+        const u32 at=offset+row*stride;GcnResidentCopy copy;
+        u64 token=0;u32 source=at;
+        if(gcn_resident_memory_find(g->resident,at,&copy)) {
+#if GCNLLR_RESIDENT_SLICES
+            u32 first,length;
+            if(!gcn_resident_memory_next_span(g->resident,copy.token,at,row_bytes,&first,&length) ||
+               first!=at || length!=row_bytes)return 0;
+#endif
+            const u32 delta=at-copy.destination.offset;
+            const u32 column=delta%copy.destination.stride;
+            if(column>copy.destination.row_bytes || row_bytes>copy.destination.row_bytes-column)return 0;
+            token=copy.token;source=(delta/copy.destination.stride)*copy.destination.row_bytes+column;gpu=true;
+        } else if(gcn_resident_memory_owned_range(g->resident,at,row_bytes))return 0;
+        const u32 destination=row*row_bytes;
+        if((source|destination|row_bytes)&3u)return 0;
+        if(count && spans[count-1].token==token &&
+           spans[count-1].source_offset+spans[count-1].size==source)spans[count-1].size+=row_bytes;
+        else spans[count++]=(GcnllrNativeGxScanoutSpan){token,source,destination,row_bytes};
+    }
+    return gpu?g->renderer->present_spans(spans,count,width,height):0;
+}
 bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 height,u32 stride) {
     if (!g->renderer) return false;
     if(g->renderer->capabilities&GCNLLR_NATIVE_GX_COMPLETED_SCANOUT) {
@@ -327,7 +461,8 @@ bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 
     GcnResidentCopy copy;
     if(g->resident && gcn_resident_memory_find(g->resident,offset,&copy) &&
        copy.destination.offset==offset && copy.destination.row_bytes==(u64)width*2 &&
-       copy.destination.rows==height && copy.destination.stride==stride) {
+       copy.destination.rows==height && copy.destination.stride==stride &&
+       owns_rows(g,copy.token,offset,width*2,height,stride)) {
         if(same && g->presented_token==copy.token)return true;
         const u64 generation=g->xfb_generation;
         const int shown=g->renderer->present_copy(copy.token,width,height,stride);
@@ -336,6 +471,12 @@ bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 
             g->presented_token=copy.token;g->scanout_valid=false;
             return presented(g,address,width,height,stride,generation);
         }
+    }
+    const int composed=present_owned_rows(g,offset,width,height,stride);
+    if(composed<0)return fail(g);
+    if(composed>0) {
+        g->presented_token=0;g->scanout_valid=false;
+        return presented(g,address,width,height,stride,g->xfb_generation);
     }
     if(!gcn_native_graphics_prepare_memory(g,offset,stride*height,false))return false;
     const size_t row_bytes=(size_t)width*2,packed=row_bytes*height;

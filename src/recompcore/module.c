@@ -44,6 +44,8 @@ struct GcnNativeModule {
     void* boundary_user;
     GcnNativeModuleStats stats;
     bool initialized;
+    const GcnFirmwareModuleApi* firmware;
+    bool firmware_active;
     GcnNativeRel* rel;
     void (*set_rel_resolver)(GcnNativeRelResolver,void*);
     void (*set_rel_view)(const GcnNativeRelView*,bool);
@@ -74,7 +76,7 @@ static int chunk(const GcnNativeModule* m,u32 address) {
 static bool verified(GcnNativeModule* m,u32 address) {
     if(address&3)return false;
     const int index=chunk(m,address);
-    if(index<0) {u32 canonical,bias;return gcn_native_rel_resolve(m->rel,m->cpu,address,&canonical,&bias);}
+    if(index<0) {u32 canonical,bias;return m->rel && gcn_native_rel_resolve(m->rel,m->cpu,address,&canonical,&bias);}
     u8* state=m->chunk_states+index;
     if(*state)return *state==1;
     const StaticRecompRange* r=m->descriptor->chunk_ranges+index;
@@ -149,21 +151,44 @@ static bool title_ready(void* user,const CPUState* view,u32 address) {
     if(view!=m->cpu && !m->stats.inline_boundary)return false;
     return sdk_ready(m,m->cpu,address);
 }
-GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) {
+static bool firmware_valid(const GcnFirmwareModuleApi* a,const char* hash) {
+    if(!a || a->abi!=GCN_FIRMWARE_MODULE_ABI || a->size!=sizeof(*a) ||
+       a->cpu_abi!=GXRUNTIME_CPU_ABI_VERSION || a->cpu_size!=sizeof(CPUState) ||
+       !a->ipl_sha256 || strlen(a->ipl_sha256)!=64 || (hash && strcmp(hash,a->ipl_sha256)) ||
+       a->physical_mem1_bytes!=0x1800000u || !a->range_count || a->range_count>1000000u ||
+       !a->ranges || !a->dispatch || !a->bind_context || !a->calls || !a->turns)return false;
+    u64 end=0;
+    for(u32 i=0;i<a->range_count;i++) {
+        const GcnFirmwareModuleRange* r=a->ranges+i;
+        if((r->first&3u) || !r->size || (r->size&3u) || r->first<end ||
+           (u64)r->first+r->size>0x100000000ull)return false;
+        end=(u64)r->first+r->size;
+    }
+    return true;
+}
+static GcnNativeModule* module_open(const char* path,const char* game_id,const char* ipl) {
     GcnNativeModule* m=calloc(1,sizeof(*m));
     if(!m)return NULL;
     const char* error="could not load native library";
-    if(!path || !game_id || !(m->library=library_open(path)))goto failed;
+    if(!path || (!game_id && !ipl) || !(m->library=library_open(path)))goto failed;
     StaticRecompGetModuleFn get=(StaticRecompGetModuleFn)symbol(m->library,STATICRECOMP_GET_MODULE_SYMBOL);
     if(!get){error="missing descriptor export";goto failed;}
     m->descriptor=get();
     const StaticRecompModuleDesc* d=m->descriptor;
     if(!d || d->abi_version!=MODULE_FIXED_STORAGE_ABI ||
        d->cpu_abi_version!=GXRUNTIME_CPU_ABI_VERSION || d->cpu_state_size!=sizeof(CPUState) ||
-       !d->dispatch || memcmp(d->game_id,game_id,6) || d->game_id[6]) {
+       !d->dispatch || (game_id && memcmp(d->game_id,game_id,6)) || d->game_id[6]) {
         error="native module ABI/storage/title identity mismatch";goto failed;
     }
-    if(!d->num_chunk_ranges || d->num_chunk_ranges>1000000 || !d->chunk_ranges || !d->chunk_hashes) {
+    GcnGetFirmwareModuleApi get_firmware=(GcnGetFirmwareModuleApi)symbol(m->library,"gcnllr_firmware_module_v2");
+    if(get_firmware) {
+        m->firmware=get_firmware();
+        if(!firmware_valid(m->firmware,ipl)){error="native firmware ABI/IPL/physical memory mismatch";goto failed;}
+    } else if(ipl){error="BIOS-only launch requires matching native firmware extension";goto failed;}
+    const bool firmware_only=!game_id && m->firmware && !d->num_chunk_ranges;
+    if((!d->num_chunk_ranges && !firmware_only) || d->num_chunk_ranges>1000000 ||
+       (d->num_chunk_ranges && (!d->chunk_ranges || !d->chunk_hashes)) ||
+       (firmware_only && (d->num_code_ranges || d->num_rel_modules))) {
         error="missing native chunk identities";goto failed;
     }
     u64 last=0;
@@ -174,8 +199,10 @@ GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) 
         }
         last=r->end;
     }
-    m->chunk_states=calloc(d->num_chunk_ranges,1);
-    if(!m->chunk_states){error="native code identity allocation failed";goto failed;}
+    if(d->num_chunk_ranges) {
+        m->chunk_states=calloc(d->num_chunk_ranges,1);
+        if(!m->chunk_states){error="native code identity allocation failed";goto failed;}
+    }
     typedef void (*SetEdge)(GcnNativeModuleBoundary,void*);
     SetEdge set_edge=(SetEdge)symbol(m->library,"bluewake_set_edge_service");
     if(!set_edge){error="missing native boundary service export";goto failed;}
@@ -186,7 +213,8 @@ GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) 
     if(!cpu || !mem1){error="required fixed CPU/MEM1 export missing";goto failed;}
     m->cpu=cpu();u32 size=0;m->mem1=mem1(&size);
     const uintptr_t cp=(uintptr_t)m->cpu,ram=(uintptr_t)m->mem1;
-    if(!cp || !ram || cp%_Alignof(CPUState) || ram%16 || size!=MEM1_CAPACITY ||
+    if(!cp || !ram || cp%_Alignof(CPUState) || ram%16 ||
+       (size!=MEM1_CAPACITY && !(firmware_only && size==MEM1_PHYSICAL_SIZE)) ||
        cp>UINTPTR_MAX-sizeof(CPUState) || ram>UINTPTR_MAX-size ||
        (ram<cp+sizeof(CPUState) && cp<ram+size)) {
         error="invalid native CPU/MEM1 storage";goto failed;
@@ -247,7 +275,43 @@ GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) 
 failed:
     fprintf(stderr,"[system-module] %s\n",error);gcn_native_module_close(m);return NULL;
 }
+GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) {
+    return game_id?module_open(path,game_id,NULL):NULL;
+}
+GcnNativeModule* gcn_native_module_open_bios(const char* path,const char* ipl) {
+    return ipl?module_open(path,NULL,ipl):NULL;
+}
+bool gcn_native_module_firmware_bind(GcnNativeModule* m,const char* ipl,GcnFirmwareModuleCaller caller,GcnFirmwareModuleBoundary boundary,void* user) {
+    if(!m || !ipl || !firmware_valid(m->firmware,ipl))return false;
+    m->firmware->bind_context(caller,boundary,user);m->firmware_active=true;return true;
+}
+int gcn_native_module_firmware_call(GcnNativeModule* m) {
+    if(!m || !m->firmware_active)return 0;
+    if(!m->cpu || m->cpu->ram!=m->mem1 || m->cpu->ram_size!=MEM1_PHYSICAL_SIZE || (m->cpu->pc&3u))return -1;
+    const GcnFirmwareModuleApi* a=m->firmware;
+    u32 lo=0,hi=a->range_count;
+    while(lo<hi) {
+        const u32 mid=lo+(hi-lo)/2;const GcnFirmwareModuleRange* r=a->ranges+mid;
+        if(m->cpu->pc<r->first)hi=mid;
+        else if((u64)m->cpu->pc>=(u64)r->first+r->size)lo=mid+1;
+        else return a->dispatch(m->cpu)?1:-1;
+    }
+    return 0;
+}
+u64 gcn_native_module_firmware_calls(const GcnNativeModule* m) {
+    return m && m->firmware_active?m->firmware->calls():0;
+}
+u64 gcn_native_module_firmware_turns(const GcnNativeModule* m) {
+    return m && m->firmware_active?m->firmware->turns():0;
+}
 CPUState* gcn_native_module_cpu(GcnNativeModule* m) {return m ? m->cpu:NULL;}
+const GcnFirmwareServicesApi* gcn_native_module_services(GcnNativeModule* m) {
+    if(!m || !m->firmware)return NULL;
+    GcnGetFirmwareServicesApi get=(GcnGetFirmwareServicesApi)symbol(m->library,"gcnllr_firmware_services_v1");
+    const GcnFirmwareServicesApi* a=get?get():NULL;
+    return a && a->abi==GCN_FIRMWARE_SERVICES_ABI && a->size>=sizeof(*a) &&
+        a->bind && a->call && a->calls && a->failed ? a:NULL;
+}
 u8* gcn_native_module_memory(GcnNativeModule* m,GcnNativeMemoryPrepare prepare,void* user) {
     return m && m->set_memory ? m->set_memory(prepare,user):NULL;
 }
@@ -324,6 +388,11 @@ GcnNativeModuleStats gcn_native_module_stats(const GcnNativeModule* m) {
 }
 void gcn_native_module_close(GcnNativeModule* m) {
     if(!m)return;
+    typedef u64 (*DirectEdges)(void);
+    DirectEdges direct_edges=(DirectEdges)symbol(m->library,"gcnllr_firmware_direct_calls");
+    if(direct_edges)fprintf(stderr,"[system-firmware-native-calls] approved-edges=%llu\n",
+        (unsigned long long)direct_edges());
+    if(m->firmware_active)m->firmware->bind_context(NULL,NULL,NULL);
     fprintf(stderr,"[system-sdk] readiness-queries=%llu approved=%llu provider-mask=%u\n",
         (unsigned long long)m->stats.sdk_queries,(unsigned long long)m->stats.sdk_ready,m->sdk_used);
     for(u32 i=0;i<5;i++)if(m->report_sdk[i] && (m->sdk_used&(1u<<i)))m->report_sdk[i]();

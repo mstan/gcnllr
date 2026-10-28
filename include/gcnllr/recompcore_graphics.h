@@ -19,7 +19,9 @@ typedef struct GcnNativeGraphics {
     const GcnllrNativeGxApi* renderer;
     GcnMemoryWatch* memory_watch;
     GcnResidentMemory* resident;
+    const u8* resident_pages; /* Same owner-only flags bound by native CPU. */
     bool materializing;
+    u64 materializing_token;
     void (*written)(void* user,u32 address,u32 size);
     void* written_user;
     u8 gather[32], batch[16384];

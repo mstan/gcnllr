@@ -20,7 +20,8 @@ import time
 TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_rels.py',
          'native_module_system.py', 'native_system.py', 'native_memory_ownership.py',
          'reference_build.py', 'prepare_vectors.py', 'recompcore_firmware.py',
-         'recompcore_apploader.py', 'recompcore_build.py', 'common.py')
+         'recompcore_apploader.py', 'recompcore_build.py', 'common.py',
+         'firmware_module.py','firmware_module_build.py','firmware_blocks.py','firmware_services.py','firmware_native_gx.py')
 
 
 def sha(path):
@@ -253,12 +254,53 @@ def provider_selection(a):
                      gpu_copies=a.gx_copies, scheduler=a.scheduler, dsp=a.dsp,
                      memory_cache=a.memory_cache, sdk=a.sdk, title_math=a.title_math,
                      native_rel=getattr(a,'native_rel','checked'))
-    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident') or \
+    selection['service_stack']=getattr(a,'service_stack','coupled')
+    selection['gx_worker']=getattr(a,'gx_worker','synchronous')
+    pipeline=getattr(a,'render_pipeline','auto')
+    selection['render_pipeline']=('retail' if a.graphics=='aurora' else 'packet') if pipeline=='auto' else pipeline
+    if selection['render_pipeline'] not in ('retail','packet') or (selection['render_pipeline']=='retail' and a.graphics!='aurora'):
+        raise ValueError('Unknown or incompatible render pipeline')
+    if selection['render_pipeline']=='retail':selection['gx_worker']='synchronous'
+    preparation=getattr(a,'vertex_preparation','planned')
+    if preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
+    selection['vertex_preparation']=preparation if selection['render_pipeline']=='retail' else 'reference'
+    selection['firmware_blocks']=getattr(a,'firmware_blocks','reference')
+    selection['firmware_services']=getattr(a,'firmware_services','original')
+    selection['firmware_sampler']=getattr(a,'firmware_sampler','reference')
+    if selection['firmware_sampler'] not in ('reference','native'):raise ValueError('Unknown firmware sampler')
+    if selection['firmware_sampler']=='native' and selection['firmware_services'] not in ('native-gx','native-gx-inline'):
+        raise ValueError('Native sampler requires the verified native GX caller provider')
+    selection['firmware_access']=getattr(a,'firmware_access','checked')
+    if selection['firmware_access'] not in ('checked','spans'):raise ValueError('Unknown firmware access provider')
+    if selection['firmware_access']=='spans' and selection['firmware_services'] not in ('sdk','native-gx','native-gx-inline'):raise ValueError('Firmware spans require native SDK services')
+    selection['firmware_timing']=getattr(a,'firmware_timing','strict')
+    if selection['firmware_timing'] not in ('strict','bounded'):raise ValueError('Unknown firmware timing provider')
+    if selection['firmware_timing']=='bounded' and selection['firmware_services']=='original':raise ValueError('Bounded timing requires native SDK services')
+    selection['firmware_cpu']=getattr(a,'firmware_cpu','reference')
+    if selection['firmware_services'] in ('native-gx','native-gx-inline') and selection['firmware_cpu']!='module':raise ValueError('Native GX services require the native CPU module')
+    owner=getattr(a,'copy_owner','auto')
+    submission=getattr(a,'gx_submission','segmented')
+    if submission not in ('segmented','batched','queued'):raise ValueError('Unknown graphics submission provider')
+    if submission!='segmented' and a.gx_copies!='composed':raise ValueError('Batched/queued submission requires composed graphics')
+    selection['gx_submission']=submission
+    selection['gx_completion']=getattr(a,'gx_completion','physical')
+    if selection['gx_completion'] not in ('physical','owned'):raise ValueError('Unknown graphics completion provider')
+    if selection['gx_completion']=='owned' and a.gx_copies!='composed':raise ValueError('Owned completion requires composed graphics')
+    if owner not in ('auto','whole','sliced'):raise ValueError('Unknown copy ownership provider')
+    selection['copy_owner']=('sliced' if a.gx_copies=='composed' else 'whole') if owner=='auto' else owner
+    if selection['copy_owner']=='sliced' and a.gx_copies!='composed':raise ValueError('Sliced ownership requires composed graphics')
+    if a.gx_copies=='composed':selection['gx_worker']='synchronous'
+    if a.graphics=='software':selection['gx_worker']='synchronous'
+    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident','streamed','composed') or \
             a.scheduler not in ('immediate', 'lagged') or a.memory_cache not in ('hash', 'visible') or \
             a.sdk not in ('hle', 'lle') or type(a.title_math) is not bool or \
-            selection['native_rel'] not in ('checked','observed'):
+            selection['native_rel'] not in ('checked','observed') or selection['service_stack'] not in ('coupled','independent','native-video','native-memory') or \
+            selection['gx_worker'] not in ('threaded','synchronous') or selection['firmware_blocks'] not in ('reference','prepared','lean','lean-memory','behaviour','behaviour-memory') or \
+            selection['firmware_services'] not in ('original','sdk','native-gx','native-gx-inline') or selection['firmware_cpu'] not in ('reference','module'):
         raise ValueError('Unknown build-time provider selection')
-    if a.gx_copies == 'resident' and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
+    if selection['firmware_blocks'] in ('lean','lean-memory','behaviour','behaviour-memory') and selection['firmware_cpu']!='module':
+        raise ValueError('Lean blocks require the native CPU module')
+    if a.gx_copies in ('resident','streamed','composed') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
         raise ValueError('Resident graphics requires guarded CPU memory and Aurora; no unobserved deferred copies')
     return selection
 
@@ -328,15 +370,22 @@ def build(a, boundary_type=Boundary):
         b.tool('native_dol.py', ['--composite', composite, '--out', dol_out,
                                '--producer-receipt', producer['path']], 'adapt-dol')
         step('adapted-dol', dol_out / 'module-system.json')
-        b.tool('native_rels.py', ['--composite', composite, '--files', game, '--out', rel_out,
-               '--work-root', work, '--dol-adaptation', dol_out / 'module-system.json',
-               '--game-id', profile['disc_id'], '--build-directory', work / 'native/module', '--jobs', a.jobs,
-               '--memory-mode', a.memory_mode], 'build-module')
-        module_path = rel_out / 'built.json'
-        verified_binary(read(module_path), 'module')
-        if read(module_path).get('rel_adaptation', {}).get('module_memory', {}).get('mode') != a.memory_mode:
-            raise ValueError('Built CPU memory policy differs from requested provider group')
-        step('built-module', module_path)
+        rel_args=['--composite',composite,'--files',game,'--out',rel_out,
+                  '--work-root',work,'--dol-adaptation',dol_out/'module-system.json',
+                  '--game-id',profile['disc_id'],'--jobs',a.jobs,'--memory-mode',a.memory_mode]
+        if providers['firmware_cpu']=='reference':
+            rel_args+=['--build-directory',work/'native/module']
+        b.tool('native_rels.py',rel_args,'build-module' if providers['firmware_cpu']=='reference' else 'prepare-module')
+        module_path=None
+        if providers['firmware_cpu']=='reference':
+            module_path=rel_out/'built.json';verified_binary(read(module_path),'module')
+            if read(module_path).get('rel_adaptation',{}).get('module_memory',{}).get('mode')!=a.memory_mode:
+                raise ValueError('Built CPU memory policy differs from requested provider group')
+            step('built-module',module_path)
+        else:
+            if read(rel_out/'native-rels.json').get('module_memory',{}).get('mode')!=a.memory_mode:
+                raise ValueError('Prepared CPU memory policy differs from requested provider group')
+            step('prepared-module',rel_out/'native-rels.json')
         old_compiler, descrambler = b.bootstrap(bios)
         proof_path = work / 'reference/ipl.json'
         proof = read(proof_path)
@@ -360,6 +409,18 @@ def build(a, boundary_type=Boundary):
                '--vectors', captured / 'lowmem.bin', '--bootstrap-receipt', proof_path, '--jobs', a.jobs], 'native-firmware')
         firmware = Path(read(work / 'recompcore-system/firmware.json')['generated']).resolve()
         step('native-firmware', work / 'recompcore-system/firmware.json')
+        if providers['firmware_cpu']=='module':
+            output_module=work/'recompcore-system/firmware-module'
+            b.tool('firmware_module_build.py',['--work-root',work,'--composite',composite,
+                   '--rels',rel_out,'--firmware-native',firmware,'--out',output_module,
+                   '--build-directory',work/'native/firmware-module','--game-id',profile['disc_id'],
+                   '--jobs',a.jobs,'--blocks',providers['firmware_blocks']], 'build-firmware-module')
+            module_path=output_module/'built.json'
+            built_module=read(module_path);verified_binary(built_module,'module')
+            expected={'cpu_memory':a.memory_mode,'firmware_cpu':'module','firmware_blocks':providers['firmware_blocks']}
+            if built_module.get('configuration')!=expected:
+                raise ValueError('Built firmware module differs from requested CPU providers')
+            step('built-firmware-module',module_path)
         captures, regions = [], []
         for number in range(a.max_regions + 1):
             stable()
@@ -377,6 +438,19 @@ def build(a, boundary_type=Boundary):
                     '--scheduler', a.scheduler, '--dsp', a.dsp, '--bios', bios,
                     '--memory-cache', a.memory_cache, '--sdk', a.sdk,
                     '--native-rel', providers['native_rel']]
+            argv += ['--service-stack',providers['service_stack']]
+            argv += ['--gx-worker',providers['gx_worker']]
+            argv += ['--render-pipeline',providers['render_pipeline']]
+            argv += ['--vertex-preparation',providers['vertex_preparation']]
+            argv += ['--firmware-blocks',providers['firmware_blocks']]
+            argv += ['--firmware-services',providers['firmware_services']]
+            argv += ['--firmware-timing',providers['firmware_timing']]
+            argv += ['--firmware-access',providers['firmware_access']]
+            argv += ['--firmware-sampler',providers['firmware_sampler']]
+            argv += ['--firmware-cpu',providers['firmware_cpu']]
+            argv += ['--copy-owner',providers['copy_owner']]
+            argv += ['--gx-submission',providers['gx_submission']]
+            argv += ['--gx-completion',providers['gx_completion']]
             if a.title_math:
                 argv += ['--title-math']
             if a.dsp_aot_dir:
@@ -416,8 +490,21 @@ def main():
     p.add_argument('--bios', type=Path, required=True)
     p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--graphics', choices=('aurora', 'software'), default='aurora')
+    p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
+    p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')
     p.add_argument('--memory-mode', choices=('guarded', 'eager'), default='guarded')
-    p.add_argument('--gx-copies', choices=('eager', 'resident'), default='eager')
+    p.add_argument('--gx-copies', choices=('eager', 'resident','streamed','composed'), default='eager')
+    p.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto')
+    p.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented')
+    p.add_argument('--gx-completion',choices=('physical','owned'),default='physical')
+    p.add_argument('--gx-worker',choices=('threaded','synchronous'),default='synchronous')
+    p.add_argument('--firmware-blocks',choices=('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'),default='reference')
+    p.add_argument('--firmware-services',choices=('original','sdk','native-gx','native-gx-inline'),default='original')
+    p.add_argument('--firmware-timing',choices=('strict','bounded'),default='strict')
+    p.add_argument('--firmware-sampler',choices=('reference','native'),default='reference')
+    p.add_argument('--firmware-access',choices=('checked','spans'),default='checked')
+    p.add_argument('--firmware-cpu',choices=('reference','module'),default='reference')
+    p.add_argument('--service-stack',choices=('coupled','independent','native-video','native-memory'),default='coupled')
     p.add_argument('--scheduler', choices=('immediate', 'lagged'), default='immediate')
     p.add_argument('--native-rel', choices=('checked','observed'), default='checked')
     p.add_argument('--memory-cache', choices=('hash', 'visible'), default='visible')

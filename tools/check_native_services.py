@@ -24,11 +24,12 @@ class OwnedCopy(c.Structure):
               ('rows',c.c_uint32),('stride',c.c_uint32),('flags',c.c_uint32)]
 OWN=c.CFUNCTYPE(c.c_int,c.c_void_p,c.POINTER(OwnedCopy))
 ACCESS=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint32,c.c_uint32)
+RETIRE=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint64)
 class Config(c.Structure):
     _fields_=[("abi",c.c_uint32),("title",c.c_char_p),("data",c.c_char_p),("cache",c.c_char_p),
               ("hidden",c.c_uint32),("mem1",c.POINTER(c.c_uint8)),("mem1_size",c.c_uint32),
               ("user",c.c_void_p),("bp",BP),("write",WRITE),("epoch",EPOCH),("texture_epoch",EPOCH),
-              ('own',OWN),('pending_read',ACCESS),('prepare_read',ACCESS)]
+              ('own',OWN),('pending_read',ACCESS),('prepare_read',ACCESS),('retire_copy',RETIRE)]
 class Status(c.Structure):
     _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
               ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
@@ -49,11 +50,14 @@ PRESENT=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32,c.c_uint32,c.c_uint3
 MATERIALIZE=c.CFUNCTYPE(c.c_int,c.c_uint64)
 RELEASE=c.CFUNCTYPE(None,c.c_uint64)
 PRESENT_COPY=c.CFUNCTYPE(c.c_int,c.c_uint64,c.c_uint32,c.c_uint32,c.c_uint32)
+class ScanoutSpan(c.Structure):
+    _fields_=[('token',c.c_uint64),('source_offset',c.c_uint32),('destination_offset',c.c_uint32),('size',c.c_uint32)]
+PRESENT_SPANS=c.CFUNCTYPE(c.c_int,c.POINTER(ScanoutSpan),c.c_uint32,c.c_uint32,c.c_uint32)
 class Api(c.Structure):
     _fields_=[("abi",c.c_uint32),("start",START),("fifo",FIFO),("drain",DRAIN),
               ("status",STATUS),("peek",PEEK),("stop",STOP),("present",PRESENT),
               ("service",DRAIN),("capabilities",c.c_uint32),
-              ('materialize',MATERIALIZE),('release',RELEASE),('present_copy',PRESENT_COPY)]
+              ('materialize',MATERIALIZE),('release',RELEASE),('present_copy',PRESENT_COPY),('present_spans',PRESENT_SPANS)]
 
 def resident_contract(api,abi,mem,data,cache,threaded):
     """Real GPU generations, without pretending unmaterialized RAM is current."""

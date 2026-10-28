@@ -16,7 +16,7 @@ import struct
 import subprocess
 import sys
 from common import ROOT,digest,environment,write_json
-from check_native_services import Api,Config,Status,OwnedCopy,BP,WRITE,EPOCH,OWN,ACCESS
+from check_native_services import Api,Config,Status,OwnedCopy,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE
 
 
 class Rows(c.Structure):
@@ -38,6 +38,7 @@ def manager_api(path):
         'create':(c.c_void_p,[c.POINTER(ManagerConfig)]),
         'publish':(c.c_bool,[c.c_void_p,c.c_uint64,c.POINTER(Rows),c.POINTER(c.c_uint64)]),
         'prepare_read':(c.c_bool,[c.c_void_p,c.c_uint32,c.c_uint32]),
+        'complete':(c.c_bool,[c.c_void_p,c.c_uint64]),
         'prepare_write':(c.c_bool,[c.c_void_p,c.c_uint32,c.c_uint32,c.c_bool]),
         'pending':(c.c_bool,[c.c_void_p,c.c_uint32,c.c_uint32]),
         'flush':(c.c_bool,[c.c_void_p]),'destroy':(c.c_bool,[c.c_void_p]),
@@ -45,6 +46,12 @@ def manager_api(path):
     for name,(result,args) in signatures.items():
         fn=getattr(dll,'gcn_resident_memory_'+name);fn.restype=result;fn.argtypes=args
         setattr(dll,name,fn)
+    optional={
+        'publish_slices':(c.c_bool,[c.c_void_p,c.c_uint64,c.POINTER(Rows),c.POINTER(c.c_uint64)]),
+        'next_span':(c.c_bool,[c.c_void_p,c.c_uint64,c.c_uint32,c.c_uint32,c.POINTER(c.c_uint32),c.POINTER(c.c_uint32)])}
+    for name,(result,args) in optional.items():
+        if hasattr(dll,'gcn_resident_memory_'+name):
+            fn=getattr(dll,'gcn_resident_memory_'+name);fn.restype=result;fn.argtypes=args;setattr(dll,name,fn)
     return dll
 
 
@@ -171,8 +178,10 @@ def worker(library,manager_path,out):
     def pending(user,address,size):return mapi.pending(manager,address&0x1fffffff,size)
     @ACCESS
     def prepare(user,address,size):return mapi.prepare_read(manager,address&0x1fffffff,size)
+    @RETIRE
+    def retire(user,token):return mapi.complete(manager,token)
     config=Config(abi,b'GameCube owned texture contract',str(out/'data').encode(),str(out/'cache').encode(),
-        1,mem,len(mem),None,bp,write,EPOCH(),EPOCH(),own,pending,prepare)
+        1,mem,len(mem),None,bp,write,EPOCH(),EPOCH(),own,pending,prepare,retire)
     assert api.start(c.byref(config))
     def send(raw):
         raw+=bytes((-len(raw))%32);stream.append(raw)
@@ -233,6 +242,15 @@ def worker(library,manager_path,out):
             (0x40,0),(0x41,0x18),(0x43,0),(0xf3,0x3f0000),(0xf6,4),(0xf7,14),
             (0x80,0),(0x84,0),(0x30,7),(0x31,3)])
         colors=[(255,0,0,255),(0,255,0,255),(0,0,255,255),(255,255,255,255)]
+        # An RGB8 EFB reports opaque alpha while still using fragment alpha
+        # for transparency. Dst-alpha writes are ineffective in this format.
+        solid((0,0,255,255));regs([(0x42,0x120),(0x41,0x19|(5<<5)|(4<<8))])
+        solid((255,0,0,128))
+        assert pixel(4,2)==0xff80007f,('RGB8 source-alpha blend',hex(pixel(4,2)))
+        regs([(0x41,0x19|(6<<8))]);solid((255,0,0,128))
+        assert pixel(4,2)==0xffff0000,('RGB8 destination alpha must be one',hex(pixel(4,2)))
+        regs([(0x42,0),(0x41,0x18)])
+        report['rgb8_source_and_destination_alpha']=True
         def pattern():
             untextured()
             send(b''.join(quad(*bounds,color) for bounds,color in zip(

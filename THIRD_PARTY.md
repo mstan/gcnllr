@@ -1,5 +1,47 @@
 # Licensing and provenance
 
+`tools/firmware_direct_calls.py` and its generated runtime adapt the generic
+call/return preparation from BlueWake `scripts/windows/direct_calls.py` and
+`cmake/composite/direct_calls.h` at
+`99ac007bd73477aa617f237c695cc27759135d9f` (GPL-3.0-or-later).
+The adapter derives actual firmware ranges, uses the existing machine boundary
+predicate and statically names its generated functions. It does not use the
+upstream Wind Waker native-address tables, eligibility ranges or watch-list
+scanner. Original dispatch remains selectable. Inputs/outputs and source hashes
+are retained privately in CPU build receipts; no firmware bytes are committed.
+
+
+`tools/firmware_blocks.py` adapts the native block preparation in BlueWake
+`scripts/windows/fast_blocks.py` at
+`99ac007bd73477aa617f237c695cc27759135d9f` (GPL-3.0-or-later).
+It reuses that pinned parser and label construction, with a GPL-marked
+PC-preserving refund-copy builder. The `prepared` mode retains every PC store;
+`lean` uses the pinned donor's observation/exit-PC copies. `lean-memory` also
+uses that commit's `lean_memory.py` and `lean_deadlines.py` to omit redundant
+RAM-only PC/suffix stores and deadline tests. The guarded gather header keeps
+GPU-owned RAM, aliases, journals and reservations on their observing paths.
+These three retain the original instruction path after a deadline refund.
+The separately selectable `behaviour` candidate also adapts that pin's
+`behaviour_timing.py` and `return_ranges.py` for block-boundary event delivery
+and native return dispatch; precise timing remains a build-time choice.
+These passes use no
+title-specific reserved addresses. The build records the original firmware
+source receipt, parser/helper/generator hashes and every derived source hash.
+Original and prepared private firmware outputs stay separate; no firmware or
+generated guest code is committed. This does not relicense the donor or other
+original MIT files.
+
+`tools/firmware_native_gx.py` (GPL-3.0-or-later) adapts the same BlueWake pin's
+`native_gx_gen.py`, `native_gx_run.h`, `native_replay.h` and `inline_fp.h`.
+Its build-time `native-gx` firmware provider uses verified BIOS function
+ranges and the BIOS chunk layout, without importing Wind Waker addresses.
+It compiles whole functions onto local registers and batches their FIFO
+bytes, retaining observed RAM access, undo on conservative rejection and
+the original AOT implementation. Private generated files preserve GPL
+provenance and stay outside the checkout. Input and output identities are
+included in the build receipt. This candidate requires native contract and
+real BIOS validation; generation alone establishes no correctness or speed.
+
 The FIFO translation handoff design in `src/native_services/fifo_worker.hpp`
 is adapted from RecompCore `GXRuntime/backends/aurora/aurora_graphics.cpp`
 at `338a3dbcdd384142f0fe40db44e0cd1d1b0c61e4` (GPL-3.0-or-later).
@@ -181,7 +223,20 @@ retain GPL notices. New portable device/platform and presentation bindings
 do not relicense that renderer. The standalone provider has no legacy CPU
 executor or title startup data; integrated boot qualification remains separate.
 
+`src/firmware_services/texture_sampler.c` adapts sampler field computation from
+pinned Aurora `GXTexture.cpp` (`GXInitTexObjLOD`), copyright (c)2022 Luke Street,
+MIT. It retains that attribution; Aurora's MIT license is preserved with the
+dependency. The surrounding firmware code-identity, guest ABI, ownership and
+timing adapters are original gcnllr code. It does not import a title's addresses
+or data. Original native instruction bodies remain a build-time alternative.
+
 ## Research-only sources
+
+`src/native_services/retail_copy.hpp` adapts the copy-trigger format mapping
+from pinned RecompCore `338a3dbc` `graphics/frontend/src/retail_gx_frontend.cpp`,
+with the existing gcnllr Z16 alias and intensity-control corrections. It retains
+GPL-3.0-or-later licensing. Useful GPU copy kernels remain donor-derived; the
+first-class Aurora renderer does not reinstate the old packet/state frontend.
 
 docs/DONORS.md distinguishes candidates from incorporated code. No SA2B,
 Luigi's Mansion, lunchbox, Pureikyubu or other research-only implementation is

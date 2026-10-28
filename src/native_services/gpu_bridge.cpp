@@ -20,7 +20,9 @@
 #include <cstring>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #ifdef _WIN32
@@ -32,6 +34,8 @@
 
 namespace aurora::gfx {
 void machine_copy_clear(const wgpu::RenderPipeline&,ClipRect,wgpu::Color,float);
+void machine_encode_after_resolve(std::function<void(wgpu::CommandEncoder&)>);
+void machine_encode_tail(std::function<void(wgpu::CommandEncoder&)>);
 }
 
 namespace gcnllr::gpu_bridge {
@@ -43,6 +47,12 @@ struct EncodedImage {
     wgpu::Buffer buffer;
 };
 static gpu::TextureWithSampler scanout;
+#if GCNLLR_QUEUED_PRESENT
+// Aurora also borrows the override on the caller while preparing a viewport.
+// Keep one stable object per geometry until a resize/shutdown drain, rather
+// than letting a worker clear destroy it concurrently with that caller read.
+static std::shared_ptr<gpu::TextureWithSampler> queued_scanout;
+#endif
 static std::array<wgpu::RenderPipeline,8> clear_pipelines;
 static std::vector<uint8_t> pixels;
 static wgpu::Buffer readback_buffer;
@@ -57,8 +67,31 @@ struct DisplayBand {
     gfx::TextureHandle texture;
     uint32_t width{},height{},first_row{};
     std::array<uint32_t,3> weights{};
+    EncodedImageHandle encoded;
 };
 static std::vector<DisplayBand> display_bands;
+static bool recorded_copies{};
+static uint64_t recorded_encodes{},observation_submissions{},publication_joins{};
+static uint64_t scanout_frames{},scanout_joins{};
+static std::mutex submission_mutex;
+static std::exception_ptr submission_error;
+void validate_submission() {
+    std::lock_guard lock(submission_mutex);
+    if(submission_error)std::rethrow_exception(submission_error);
+}
+void acknowledge_submission() {
+    worker::synchronize();
+    validate_submission();
+}
+void submit_copies() {
+#if GCNLLR_BATCHED_SUBMISSION
+    validate_submission();
+    if(recorded_copies) {
+        if(!gfx::segment_frame())throw std::runtime_error("Observed GPU packet submission failed");
+        recorded_copies=false;++observation_submissions;
+    }
+#endif
+}
 static wgpu::Buffer display_parameters(const DisplayBand& band) {
     const std::array<uint32_t,8> values{band.weights[0],band.weights[1],band.weights[2],band.first_row,
         band.width,band.height,0,0};
@@ -127,6 +160,9 @@ static HANDLE main_schedule{},render_schedule{};
 #endif
 
 void initialize() {
+    recorded_copies=false;recorded_encodes=observation_submissions=publication_joins=0;
+    scanout_frames=scanout_joins=0;
+    {std::lock_guard lock(submission_mutex);submission_error={};}
     wgpu::ShaderSourceWGSL source{};source.code=display_encode_shader;
     const wgpu::ShaderModuleDescriptor module_descriptor{.nextInChain=&source,.label="GameCube exact YUY2 encode"};
     const auto module=gpu::g_device.CreateShaderModule(&module_descriptor);
@@ -205,11 +241,42 @@ void record_display_copy(const gxruntime::gxcore::EfbCopyCommand& copy,const Dis
     }
     // The GPU snapshot and filter metadata are immutable before publication.
     // Encoding may happen later; it never samples the mutable EFB again.
+#if GCNLLR_BATCHED_SUBMISSION
+    auto image=std::make_shared<EncodedImage>();
+    image->width=band.width;image->height=band.height;
+    const uint64_t bytes=uint64_t(image->width)*image->height*2;
+    const wgpu::BufferDescriptor descriptor{.label="Immutable GameCube XFB generation",
+        .usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopySrc,.size=bytes};
+    image->buffer=gpu::g_device.CreateBuffer(&descriptor);
+    band.encoded=image;
+    gfx::machine_encode_after_resolve([band,image,bytes](wgpu::CommandEncoder& encoder) {
+      try {
+        const auto parameters=display_parameters(band);
+        const std::array entries{
+            wgpu::BindGroupEntry{.binding=0,.textureView=band.texture->texture.CreateView()},
+            wgpu::BindGroupEntry{.binding=1,.buffer=image->buffer,.size=bytes},
+            wgpu::BindGroupEntry{.binding=2,.buffer=parameters,.size=32}};
+        const wgpu::BindGroupDescriptor binding{.layout=display_encoder.GetBindGroupLayout(0),
+            .entryCount=entries.size(),.entries=entries.data()};
+        auto pass=encoder.BeginComputePass();pass.SetPipeline(display_encoder);
+        pass.SetBindGroup(0,gpu::g_device.CreateBindGroup(&binding));
+        pass.DispatchWorkgroups((image->width/2+15)/16,(image->height+7)/8);pass.End();
+      }catch(...) {std::lock_guard lock(submission_mutex);if(!submission_error)submission_error=std::current_exception();}
+    });
+    recorded_copies=true;++recorded_encodes;
+#else
     if (!gfx::segment_frame()) throw std::runtime_error("Display band submission failed");
+#endif
 }
 
 std::vector<CopiedImage> take_display_copies() {
     if (!pending_displays) return {};
+#if GCNLLR_BATCHED_SUBMISSION
+    auto encoded=retain_display_copies();std::vector<CopiedImage> images;
+    images.reserve(encoded.size());
+    for(const auto& image:encoded)images.push_back(materialize_display_copy(image));
+    return images;
+#endif
     if (!gfx::segment_frame()) throw std::runtime_error("Display fence submission failed");
     struct Result {std::vector<CopiedImage> images;};
     auto result=std::make_shared<Result>();
@@ -272,6 +339,11 @@ std::vector<CopiedImage> take_display_copies() {
 
 std::vector<EncodedImageHandle> retain_display_copies() {
     if(!pending_displays)return {};
+#if GCNLLR_BATCHED_SUBMISSION
+    validate_submission();std::vector<EncodedImageHandle> images;images.reserve(pending_displays);
+    for(size_t i=0;i<pending_displays;i++)images.push_back(display_bands[i].encoded);
+    pending_displays=0;return images;
+#endif
     if(!gfx::segment_frame())throw std::runtime_error("Resident display submission failed");
     struct Result {std::vector<EncodedImageHandle> images;std::exception_ptr error;};
     auto result=std::make_shared<Result>();
@@ -304,12 +376,21 @@ std::vector<EncodedImageHandle> retain_display_copies() {
     // This waits for command submission, not GPU completion or mapping. Each
     // buffer is distinct: a later copy cannot overwrite a retained generation.
     worker::synchronize();
+    ++publication_joins;
     if(result->error)std::rethrow_exception(result->error);
     if(result->images.size()!=pending_displays)throw std::runtime_error("Resident display encoding failed");
     pending_displays=0;return std::move(result->images);
 }
 
+#if GCNLLR_ASYNC_COPIES
+gfx::AsyncReadback queue_display_readback(const EncodedImageHandle& image) {
+    submit_copies();
+    if(!image || !image->buffer)throw std::runtime_error("Unknown streamed XFB generation");
+    return gfx::queue_buffer_readback(image->buffer,uint64_t(image->width)*image->height*2u);
+}
+#endif
 CopiedImage materialize_display_copy(const EncodedImageHandle& image) {
+    submit_copies();
     if(!image || !image->buffer)throw std::runtime_error("Unknown resident XFB generation");
     struct Result {CopiedImage image;std::exception_ptr error;bool done{};};
     auto result=std::make_shared<Result>();
@@ -349,6 +430,7 @@ CopiedImage materialize_display_copy(const EncodedImageHandle& image) {
       }catch(...) {result->error=std::current_exception();readback_buffer={};readback_capacity=0;}
     });
     worker::synchronize();
+    validate_submission();
     if(result->error)std::rethrow_exception(result->error);
     if(!result->done || result->image.yuy2.size()!=size_t(image->width)*image->height*2)
         throw std::runtime_error("Resident XFB materialization failed");
@@ -436,42 +518,137 @@ void clear_efb(const gxruntime::gxcore::EfbCopyCommand& copy) {
     });
 }
 static void prepare_scanout(uint32_t width,uint32_t height) {
+    validate_submission();
+#if !GCNLLR_QUEUED_PRESENT
+    submit_copies();
+#endif
     if (!width || !height || width>640 || height>576 || (width&1))
         throw std::runtime_error("Invalid VI scanout");
     // The previous present must be submitted before its texture is updated.
     // Queue ordering then protects the previous frame without a GPU idle wait.
-    worker::synchronize();
+#if !GCNLLR_QUEUED_PRESENT
+    worker::synchronize();++scanout_joins;
+#endif
     if (!scanout.texture || scanout.size.width!=width || scanout.size.height!=height) {
+#if GCNLLR_QUEUED_PRESENT
+        if(scanout.texture){worker::synchronize();++scanout_joins;}
+#endif
         scanout.size={width,height,1};scanout.format=wgpu::TextureFormat::RGBA8Unorm;
         const wgpu::TextureDescriptor descriptor{.label="GameCube VI scanout",.usage=wgpu::TextureUsage::StorageBinding|
             wgpu::TextureUsage::TextureBinding|wgpu::TextureUsage::CopySrc,.size=scanout.size,.format=scanout.format};
         scanout.texture=gpu::g_device.CreateTexture(&descriptor);scanout.view=scanout.texture.CreateView();
         const wgpu::SamplerDescriptor sampler{.magFilter=wgpu::FilterMode::Linear,.minFilter=wgpu::FilterMode::Linear};
         scanout.sampler=gpu::g_device.CreateSampler(&sampler);
+#if GCNLLR_QUEUED_PRESENT
+        queued_scanout=std::make_shared<gpu::TextureWithSampler>(scanout);
+#endif
     }
 }
-static bool show_encoded_buffer(const wgpu::Buffer& buffer,uint32_t width,uint32_t height) {
+static void decode_scanout(wgpu::CommandEncoder& encoder,const wgpu::Buffer& buffer,
+        const gpu::TextureWithSampler& target,uint32_t width,uint32_t height) {
     const uint64_t bytes=uint64_t(width)*height*2;
     const std::array entries{wgpu::BindGroupEntry{.binding=0,.buffer=buffer,.size=bytes},
-        wgpu::BindGroupEntry{.binding=1,.textureView=scanout.view}};
+        wgpu::BindGroupEntry{.binding=1,.textureView=target.view}};
     const wgpu::BindGroupDescriptor descriptor{.layout=scanout_decoder.GetBindGroupLayout(0),
         .entryCount=entries.size(),.entries=entries.data()};
-    auto encoder=gpu::g_device.CreateCommandEncoder();auto pass=encoder.BeginComputePass();
+    auto pass=encoder.BeginComputePass();
     pass.SetPipeline(scanout_decoder);pass.SetBindGroup(0,gpu::g_device.CreateBindGroup(&descriptor));
     pass.DispatchWorkgroups((width/2+15)/16,(height+7)/8);pass.End();
+}
+#if GCNLLR_QUEUED_PRESENT
+static bool queue_scanout(const wgpu::Buffer& buffer,uint32_t width,uint32_t height,
+        std::vector<DisplaySpan> spans={},std::vector<uint8_t> cpu={}) {
+    // The override API borrows a pointer. Retain the exact texture generation
+    // through the queued clear, even if the caller changes geometry meanwhile.
+    const auto target=queued_scanout;++scanout_frames;
+    gfx::machine_encode_tail([buffer,target,width,height,spans=std::move(spans),cpu=std::move(cpu)]
+            (wgpu::CommandEncoder& encoder) {
+        try {
+            // Upload on this same FIFO worker. A later caller must not update a
+            // reusable input buffer before the previous frame has been submitted.
+            if(!cpu.empty())gpu::g_queue.WriteBuffer(buffer,0,cpu.data(),cpu.size());
+            for(const auto& span:spans)if(span.image)
+                encoder.CopyBufferToBuffer(span.image->buffer,span.source,buffer,span.destination,span.size);
+            decode_scanout(encoder,buffer,*target,width,height);
+        }catch(...) {
+            std::lock_guard lock(submission_mutex);
+            if(!submission_error)submission_error=std::current_exception();
+        }
+    });
+    worker::enqueue_work([target] {gpu::set_present_source_override(target.get());});
+    aurora_end_frame();
+    worker::enqueue_work([target] {gpu::set_present_source_override(nullptr);});
+    recorded_copies=false;
+    aurora::imgui::new_frame(aurora::window::get_window_size());
+    // Aurora's bounded frame packets provide backpressure. Real CPU/PE reads,
+    // screenshot observations and shutdown still wait for their required data.
+    return gfx::begin_frame(true);
+}
+#endif
+static bool show_encoded_buffer(const wgpu::Buffer& buffer,uint32_t width,uint32_t height) {
+#if GCNLLR_QUEUED_PRESENT
+    return queue_scanout(buffer,width,height);
+#else
+    ++scanout_frames;
+    auto encoder=gpu::g_device.CreateCommandEncoder();
+    decode_scanout(encoder,buffer,scanout,width,height);
     const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
     worker::enqueue_work([] {gpu::set_present_source_override(&scanout);});
     aurora_end_frame();
     worker::enqueue_work([] {gpu::set_present_source_override(nullptr);});
     aurora::imgui::new_frame(aurora::window::get_window_size());
     const bool ok=gfx::begin_frame(true);
-    worker::synchronize();
+    worker::synchronize();++scanout_joins;
     return ok;
+#endif
 }
 bool present_display_copy(const EncodedImageHandle& image,uint32_t width,uint32_t height) {
     if(!image || image->width!=width || image->height!=height)return false;
     prepare_scanout(width,height);
     return show_encoded_buffer(image->buffer,width,height);
+}
+bool present_display_spans(const std::vector<DisplaySpan>& spans,uint32_t width,uint32_t height) {
+    const uint64_t bytes=uint64_t(width)*height*2;
+    uint64_t end=0;
+    for(const auto& span:spans) {
+        if(!span.size ||
+           ((span.source|span.destination|span.size)&3u) || span.destination!=end ||
+           uint64_t(span.destination)+span.size>bytes)return false;
+        if(span.image) {
+            if(!span.image->buffer || uint64_t(span.source)+span.size>
+                uint64_t(span.image->width)*span.image->height*2)return false;
+        } else if(span.cpu.size()!=span.size)return false;
+        end+=span.size;
+    }
+    if(end!=bytes)return false;
+    prepare_scanout(width,height);
+    if(!scanout_input || scanout_input_capacity<bytes) {
+        const wgpu::BufferDescriptor descriptor{.label="GameCube native VI composition",
+            .usage=wgpu::BufferUsage::Storage|wgpu::BufferUsage::CopyDst,.size=bytes};
+        scanout_input=gpu::g_device.CreateBuffer(&descriptor);scanout_input_capacity=bytes;
+    }
+    // Immutable encoded generations stay on the GPU. Queue order preserves
+    // their earlier rendering and the previous scanout without a RAM round trip.
+    std::vector<uint8_t> cpu;
+    if(std::any_of(spans.begin(),spans.end(),[](const DisplaySpan& s){return !s.image;})) {
+        cpu.resize(bytes);
+        for(const auto& span:spans)if(!span.image)
+            std::memcpy(cpu.data()+span.destination,span.cpu.data(),span.size);
+        // One upload for all CPU-owned regions; GPU regions overwrite the
+        // zero-filled holes below. Never inspect GPU-owned guest RAM.
+#if !GCNLLR_QUEUED_PRESENT
+        gpu::g_queue.WriteBuffer(scanout_input,0,cpu.data(),bytes);
+#endif
+    }
+#if GCNLLR_QUEUED_PRESENT
+    return queue_scanout(scanout_input,width,height,spans,std::move(cpu));
+#else
+    auto encoder=gpu::g_device.CreateCommandEncoder();
+    for(const auto& span:spans)if(span.image)
+        encoder.CopyBufferToBuffer(span.image->buffer,span.source,scanout_input,span.destination,span.size);
+    const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);
+    return show_encoded_buffer(scanout_input,width,height);
+#endif
 }
 bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) {
     if(!yuy2 || stride<width*2)throw std::runtime_error("Invalid VI scanout bytes");
@@ -487,8 +664,12 @@ bool present(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride)
         for (uint32_t y=0;y<height;y++) std::memcpy(pixels.data()+size_t(y)*width*2,yuy2+size_t(y)*stride,width*2);
         yuy2=pixels.data();
     }
+#if GCNLLR_QUEUED_PRESENT
+    return queue_scanout(scanout_input,width,height,{},std::vector<uint8_t>(yuy2,yuy2+bytes));
+#else
     gpu::g_queue.WriteBuffer(scanout_input,0,yuy2,bytes);
     return show_encoded_buffer(scanout_input,width,height);
+#endif
 }
 void finish() {
     gfx::finish();
@@ -496,10 +677,13 @@ void finish() {
         const auto commands=encoder.Finish();gpu::g_queue.Submit(1,&commands);gfx::after_submit();
     });
     worker::synchronize();
+    recorded_copies=false;
+    validate_submission();
 }
 bool peek_scanout(uint16_t x,uint16_t y,uint32_t* value) {
     if (!value || !scanout.texture || x>=scanout.size.width || y>=scanout.size.height) return false;
     worker::synchronize();
+    validate_submission();
     const auto rgba=gfx::read_texture_rgba8(scanout.texture,scanout.size,scanout.format);
     if (rgba.size()!=size_t(scanout.size.width)*scanout.size.height*4) return false;
     const auto* p=rgba.data()+(size_t(y)*scanout.size.width+x)*4;
@@ -507,8 +691,16 @@ bool peek_scanout(uint16_t x,uint16_t y,uint32_t* value) {
     return true;
 }
 void release() {
+    std::fprintf(stderr,"[native-vi-submission] queued=%u frames=%llu worker_joins=%llu\n",
+        unsigned(GCNLLR_QUEUED_PRESENT),(unsigned long long)scanout_frames,(unsigned long long)scanout_joins);
+    std::fprintf(stderr,"[native-gx-submission] batched=%u encodes=%llu observation_submissions=%llu publication_joins=%llu\n",
+        unsigned(GCNLLR_BATCHED_SUBMISSION),(unsigned long long)recorded_encodes,
+        (unsigned long long)observation_submissions,(unsigned long long)publication_joins);
     worker::synchronize();release_depth();
     worker::synchronize();scanout={};clear_pipelines={};pixels.clear();readback_buffer={};readback_capacity=0;
+#if GCNLLR_QUEUED_PRESENT
+    queued_scanout.reset();
+#endif
     display_encoded={};display_encoded_capacity=0;display_encoder={};
     scanout_input={};scanout_input_capacity=0;scanout_decoder={};
     display_bands.clear();pending_displays=0;

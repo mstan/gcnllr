@@ -46,6 +46,7 @@ bool gcn_recompcore_firmware_write(GcnRecompcoreFirmware* firmware,
 GcnFirmwareStats gcn_recompcore_firmware_stats(const GcnRecompcoreFirmware* firmware);
 /* Periodic coalesced file flush; force on normal/diagnostic shutdown. */
 bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware*,u64 core_cycles,bool force);
+u64 gcn_recompcore_firmware_deadline(const GcnRecompcoreFirmware*,u64 core_cycles);
 /* Read-only backing for native-code identity checks and boot validation.
  * This never installs bytes in guest memory. */
 bool gcn_recompcore_firmware_rom(const GcnRecompcoreFirmware* firmware,

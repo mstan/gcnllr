@@ -221,7 +221,7 @@ void gcn_gx_xfb_dump_feed(const u8*,u32,u32,u32);
 void gcn_gx_xfb_hash_publish_done(void);
 '''}
     out.mkdir(parents=True, exist_ok=True)
-    manifest = {'provider': 'software-gx-abi8-serial-eager-v1', 'sources': inputs, 'outputs': {},
+    manifest = {'provider': 'software-gx-abi10-serial-eager-v1', 'sources': inputs, 'outputs': {},
         'adaptation_sources': {str(p): sha(p.read_bytes()) for p in sorted(HERE.glob('*')) if p.is_file()},
         'qualification': 'private source adaptation; compile and observable contracts must be checked'}
     for leaf, text in outputs.items():

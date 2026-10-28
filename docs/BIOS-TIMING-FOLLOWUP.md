@@ -2,6 +2,16 @@
 
 Tracking: [gcnllr#1](https://github.com/mstan/gcnllr/issues/1).
 
+Current central follow-up: `beads-dvy.1.3`, deferred under the gcnllr epic and
+related to optimization campaign `beads-2wy8.1`. On2026-10-27 the owner accepted
+the latest BIOS handoff as good enough for now and redirected work to actual
+games, starting with Wind Waker. Automated BIOS tests were stopped. This does
+not establish pristine cadence/audio or indefinite resize correctness.
+Current measured results, correction of startup-versus-Card attribution and
+the latest native memory experiment are in [BIOS-LOAD-RESULTS.md](BIOS-LOAD-RESULTS.md)
+and the updated GitHub issue. The older measurements below use a different
+runtime composition and must not be presented as the latest candidate.
+
 Owner decision, 2026-10-24: retain this defect for follow-up and proceed with
 Wind Waker integration. The pristine BIOS gate is still open.
 

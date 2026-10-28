@@ -34,9 +34,18 @@ contracts. Neither the prototype nor donor APIs impose preservation or backward
 compatibility requirements. ModernGekko is replaceable and not prescribed.
 
 Mute automated runs; owner handoffs use a normal window and normal audio.
+Place the whole decorated owner window inside the monitor's usable work area,
+including when the Windows taskbar is at the top. Never default its title bar
+under the taskbar. Do not move or restart an active owner playtest to fix this.
 Capture screenshots AND execution/framebuffer liveness before claiming visible
 progress. Separate native game cadence from host presents and interpolation.
 Record passed, failed and unverified behavior explicitly.
+
+Owner checkpoint, 2026-10-28: BIOS passes the owner's visual/audio/control
+validation. Preserve the accepted Aurora baseline and move on to Wind Waker.
+Further BIOS-only tuning and broad qualification are deferred in
+docs/DEFERRED-QUALIFICATION.md; do not make them prerequisites for game work.
+Retain functioning build-time LLE alternatives and fix concrete regressions.
 
 Keep the old repositories untouched. Do not publish upstream issues, messages,
 pull requests or releases as part of this bootstrap without owner direction.

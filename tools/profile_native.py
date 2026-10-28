@@ -21,8 +21,8 @@ import time
 from common import digest
 
 
-def linker_map(path, image):
-    """Resolve executable symbols from this PE's local MSVC/LLD map.
+def linker_map(path, image, functions_only=True):
+    """Resolve executable symbols (or requested data) from this PE's local map.
 
     Addresses are RVAs, so ASLR is handled by the loaded module base. This is
     nearest-symbol attribution, not a source line or an instruction profile.
@@ -58,7 +58,7 @@ def linker_map(path, image):
         rva, size, executable = sections[section - 1]
         if offset >= size or absolute != preferred + rva + offset:
             raise ValueError('Native map symbol differs from its PE section')
-        if executable:
+        if executable or not functions_only:
             result.append((rva + offset, name))
     if not result:
         raise ValueError('Native map has no executable symbols')
@@ -164,6 +164,8 @@ def main():
                         help='Required for the integrated native-reset host; verifies its runtime closure')
     parser.add_argument('--module-receipt',type=Path,help='Built native CPU module receipt')
     parser.add_argument('--native-map',type=Path,help='Local linker map for that exact CPU module')
+    parser.add_argument('--native-cpu',action='store_true',
+                        help='Sample the verified ABI-6 module bw_guest_cpu PC/LR alongside host RIP')
     parser.add_argument('--thread-id',type=int,help='Owned thread ID; defaults to the oldest process thread')
     parser.add_argument('--symbol-dir',type=Path,help='Explicit local directory containing matching host/GPU PDBs')
     args=parser.parse_args()
@@ -172,6 +174,10 @@ def main():
     if not 1<=args.seconds<=60:raise ValueError('Use a bounded 1–60 second diagnostic')
     if bool(args.native_map) != bool(args.module_receipt):
         parser.error('--native-map and --module-receipt are required together')
+    if args.native_cpu and (not args.native_map or not args.host_receipt):
+        parser.error('--native-cpu requires native-map, module-receipt and host-receipt')
+    if args.native_cpu and json.loads(args.host_receipt.read_text())['firmware']['identity']['cpu_abi'] != 6:
+        raise ValueError('Native CPU sampling requires the checked ABI-6 prefix')
     host_image = verified_receipt(args.host_receipt, 'executable') if args.host_receipt else None
     native_image = verified_receipt(args.module_receipt, 'module') if args.module_receipt else None
     native_symbols = linker_map(args.native_map, native_image) if native_image else []
@@ -224,13 +230,17 @@ def main():
         with executable.open('rb') as stream:
             stream.seek(0x3c);pe=struct.unpack('<I',stream.read(4))[0]
             stream.seek(pe+48);preferred=struct.unpack('<Q',stream.read(8))[0]
-        # The integrated host has another CPU ABI. Never read its state using
-        # the old BIOS CPUState offsets; use its debug interface separately.
+        # The integrated host has no legacy s_ctx. Its optional ABI-6 module
+        # storage is resolved independently below, from a verified local map.
         contexts=[] if integrated else [a for a,n in symbols(executable,False) if n=='s_ctx' or n.startswith('s_ctx.lto_priv.')]
         cpu_pointer=c.c_uint64();copied=c.c_size_t();cpu_address=0
         if len(contexts)==1 and kernel.ReadProcessMemory(process,modules[0]['base']+contexts[0]-preferred,
                 c.byref(cpu_pointer),8,c.byref(copied)) and copied.value==8:
             cpu_address=cpu_pointer.value
+        if args.native_cpu:
+            states=[a for a,n in linker_map(args.native_map,native_image,False) if n=='bw_guest_cpu']
+            if len(states)!=1:raise ValueError('Expected exactly one native CPU storage symbol')
+            cpu_address=native_module['base']+states[0]
         snap=kernel.CreateToolhelp32Snapshot(4,0);candidates=[]
         if snap==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
         try:

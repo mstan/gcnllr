@@ -27,3 +27,10 @@ std::vector<uint8_t> materialize_owned_texture(const OwnedTexture& copy) {
   return gcnllr::encode_native_copy(copy.format,copy.width,copy.height,rgba,
       copy.texture->size.width,copy.texture->size.height);
 }
+void publish_owned_copy_memory(const OwnedTexture& copy,uint32_t address,const std::vector<uint8_t>& bytes) {
+  const auto it=g_efbCopyTextures.find(address);
+  /* A delayed predecessor must not bless a replacement GPU image with the
+   * predecessor's RAM hash. Exact immutable handle identity is required. */
+  if(it!=g_efbCopyTextures.end() && it->second.handle==copy.texture)
+    publish_efb_copy_memory(address,bytes.data(),uint32_t(bytes.size()),copy.width,copy.height,copy.format);
+}

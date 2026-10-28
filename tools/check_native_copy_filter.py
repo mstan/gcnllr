@@ -8,7 +8,7 @@ import argparse,ctypes as c,_ctypes,hashlib,json,os,pathlib,struct,sys
 sys.dont_write_bytecode=True
 P=pathlib.Path;ROOT=P(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from check_native_services import Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS,OwnedCopy
+from check_native_services import Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE,OwnedCopy,ScanoutSpan
 from common import environment,digest
 BASE=(0,0,21,22,21,0,0);TAPS=(4,8,10,12,10,12,8)
 W,STRIDE=8,32
@@ -32,8 +32,8 @@ def run(library,out):
     os.environ.update(SDL_AUDIO_DRIVER='dummy',SDL_VIDEO_WINDOW_ACTIVATE_WHEN_SHOWN='0',GCNLLR_GPU_VALIDATE='1')
     directory=os.add_dll_directory(str(library.parent));dll=c.CDLL(str(library))
     dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32];dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
-    api=dll.gcnllr_native_gx_get_api(8).contents;mem=(c.c_uint8*(24*1024*1024))()
-    events=[];owned={};errors=[];copies=[];rows={};stream=[]
+    api=dll.gcnllr_native_gx_get_api(10).contents;mem=(c.c_uint8*(24*1024*1024))()
+    events=[];owned={};errors=[];copies=[];rows={};stream=[];force_pending=[False];prepares=[]
     @BP
     def notify(user,reg,value):
         if reg==0x45:events.append('finish')
@@ -48,13 +48,18 @@ def run(library,out):
     def own(user,pointer):
         item=OwnedCopy.from_buffer_copy(pointer.contents);owned[item.token]=item;events.append('owned');return 1
     @ACCESS
-    def pending(user,address,size):return 0
+    def pending(user,address,size):return int(force_pending[0])
     @ACCESS
-    def prepare(user,address,size):return 1
+    def prepare(user,address,size):prepares.append((address,size));return 1
+    @RETIRE
+    def retire(user,token):
+        # This fixture's retained cases need deferred ownership. The eager
+        # streamed group is covered by the real memory-owner/PE fixture.
+        return 1
     for name in ('data','cache'):(out/name).mkdir(exist_ok=True)
     def config(resident):
-        return Config(8,b'GameCube filter boundary contract',str(out/'data').encode(),str(out/'cache').encode(),
-            1,mem,len(mem),None,notify,write,EPOCH(),EPOCH(),own if resident else OWN(),pending if resident else ACCESS(),prepare if resident else ACCESS())
+        return Config(10,b'GameCube filter boundary contract',str(out/'data').encode(),str(out/'cache').encode(),
+            1,mem,len(mem),None,notify,write,EPOCH(),EPOCH(),own if resident else OWN(),pending if resident else ACCESS(),prepare if resident else ACCESS(),retire)
     def send(items,drain=True):
         raw=fifo(items);stream.append(raw)
         for offset in range(0,len(raw),32):
@@ -88,26 +93,30 @@ def run(library,out):
         return {'name':name,'sha256':hashlib.sha256(active).hexdigest(),'pairs':[list(active[y*W*2:y*W*2+4]) for y in range(height)],'padding':True}
     report={'library':str(library),'sha256':digest(library),'eager_cases':[],'resident':None};active=False
     try:
-        cfg=config(False);assert api.start(c.byref(cfg));active=True;setup()
-        # Untouched reset filter and an explicit all-zero filter both produce
-        # black, despite independently verified colorful EFB source rows.
-        cases=[('reset-zero',2,2,0,None),('written-zero',2,2,0,(0,)*7)]
-        cases += [('crop-clamp-'+str(bits),2,2,bits,TAPS) for bits in range(4)]
-        cases += [('physical-top',0,2,0,TAPS)]
-        for index,(name,top,height,clamps,taps) in enumerate(cases):
-            address=0x50000+index*0x1000;source=peeks(range(max(0,top-1),top+height+1))
-            c.memset(c.addressof(mem)+address,0xa5,height*STRIDE);begin=len(events)
-            send((set_filter(taps) if taps is not None else [])+[(0x49,top<<10),(0x4a,((height-1)<<10)|(W-1)),
-                (0x4b,address>>5),(0x52,(1<<14)|clamps),(0x45,2)])
-            assert events[begin:]==['copy','finish'],events[begin:]
-            item=check_memory(name,address,height,expected(rows,top,height,clamps,taps or (0,)*7))
-            item.update(source_peeks=source,clamps=clamps,taps=list(taps or (0,)*7));report['eager_cases'].append(item)
-        send(set_filter(BASE));clear(477,1,(255,0,0));clear(478,1,(0,255,0));clear(479,1,(0,0,255))
-        source=peeks((477,478,479));address=0x58000;c.memset(c.addressof(mem)+address,0xa5,2*STRIDE)
-        send(set_filter(TAPS)+[(0x49,478<<10),(0x4a,(1<<10)|(W-1)),(0x4b,address>>5),(0x52,1<<14),(0x45,2)])
-        item=check_memory('physical-bottom',address,2,expected(rows,478,2,0,TAPS));item['source_peeks']=source;report['eager_cases'].append(item)
-        assert not status().failed and not errors
-        api.stop();active=False;events.clear();rows.clear()
+        if not api.capabilities&4:
+            cfg=config(False);assert api.start(c.byref(cfg));active=True;setup()
+            # Untouched reset filter and an explicit all-zero filter both produce
+            # black, despite independently verified colorful EFB source rows.
+            cases=[('reset-zero',2,2,0,None),('written-zero',2,2,0,(0,)*7)]
+            cases += [('crop-clamp-'+str(bits),2,2,bits,TAPS) for bits in range(4)]
+            cases += [('physical-top',0,2,0,TAPS)]
+            for index,(name,top,height,clamps,taps) in enumerate(cases):
+                address=0x50000+index*0x1000;source=peeks(range(max(0,top-1),top+height+1))
+                c.memset(c.addressof(mem)+address,0xa5,height*STRIDE);begin=len(events)
+                send((set_filter(taps) if taps is not None else [])+[(0x49,top<<10),(0x4a,((height-1)<<10)|(W-1)),
+                    (0x4b,address>>5),(0x52,(1<<14)|clamps),(0x45,2)])
+                assert events[begin:]==['copy','finish'],events[begin:]
+                item=check_memory(name,address,height,expected(rows,top,height,clamps,taps or (0,)*7))
+                item.update(source_peeks=source,clamps=clamps,taps=list(taps or (0,)*7));report['eager_cases'].append(item)
+            send(set_filter(BASE));clear(477,1,(255,0,0));clear(478,1,(0,255,0));clear(479,1,(0,0,255))
+            source=peeks((477,478,479));address=0x58000;c.memset(c.addressof(mem)+address,0xa5,2*STRIDE)
+            send(set_filter(TAPS)+[(0x49,478<<10),(0x4a,(1<<10)|(W-1)),(0x4b,address>>5),(0x52,1<<14),(0x45,2)])
+            item=check_memory('physical-bottom',address,2,expected(rows,478,2,0,TAPS));item['source_peeks']=source;report['eager_cases'].append(item)
+            assert not status().failed and not errors
+            api.stop();active=False;events.clear();rows.clear()
+        else:
+            assert api.capabilities&16, "Retained fixture requires composed async mode"
+            report["eager_cases_skipped"]="Build-selected observed-copy group; eager cases belong to eager-provider run"
         cfg=config(True);assert api.start(c.byref(cfg));active=True
         send(set_filter(BASE));setup()
         for token in list(owned):assert api.materialize(token);api.release(token);del owned[token]
@@ -132,6 +141,56 @@ def run(library,out):
         assert api.present_copy(tokens[0],W,2,STRIDE)
         assert status().resident_materializations==initial_materializations
         assert bytes(mem[address_a:address_a+2*STRIDE])==bytes([0xa5])*(2*STRIDE)
+        if api.capabilities&8:
+            # Compare the real GPU composition against the same packed bytes
+            # uploaded through the ordinary VI path. Sources are immutable
+            # generations in reversed order, with no guest-RAM publication.
+            packed=target_b+target_a
+            data=(c.c_uint8*len(packed)).from_buffer_copy(packed)
+            assert api.present(data,W,4,W*2)
+            def scanout():
+                out=[]
+                for y in range(4):
+                    value=c.c_uint32();assert api.peek(2,2,y,c.byref(value));out.append(value.value)
+                return out
+            reference=scanout()
+            plan=(ScanoutSpan*2)(ScanoutSpan(tokens[1],0,0,len(target_b)),
+                                 ScanoutSpan(tokens[0],0,len(target_b),len(target_a)))
+            assert api.present_spans(plan,2,W,4)==1
+            assert scanout()==reference
+            cpu_address=0x63000;cpu_row=target_b[:W*2]
+            c.memmove(c.addressof(mem)+cpu_address,cpu_row,len(cpu_row))
+            mixed_bytes=cpu_row+target_a+target_b[W*2:]
+            data=(c.c_uint8*len(mixed_bytes)).from_buffer_copy(mixed_bytes)
+            assert api.present(data,W,4,W*2);mixed_reference=scanout()
+            mixed=(ScanoutSpan*3)(ScanoutSpan(0,cpu_address,0,W*2),
+                ScanoutSpan(tokens[0],0,W*2,len(target_a)),
+                ScanoutSpan(tokens[1],W*2,W*6,W*2))
+            force_pending[0]=True
+            assert api.present_spans(mixed,3,W,4)==1 and scanout()==mixed_reference
+            force_pending[0]=False
+            assert (cpu_address,W*2) in prepares
+            # Return before the queued worker consumes transient caller bytes,
+            # and reuse the same scanout buffer across several pending frames.
+            # The last GPU scanout must still match the immutable final input.
+            for index in range(6):
+                transient=(c.c_uint8*len(mixed_bytes)).from_buffer_copy(mixed_bytes if index&1 else packed)
+                assert api.present(transient,W,4,W*2)
+                c.memset(transient,0,len(transient))
+            assert scanout()==mixed_reference
+            # Replace geometry while old work may remain queued, then reuse it.
+            short=(c.c_uint8*len(target_a)).from_buffer_copy(target_a)
+            assert api.present(short,W,2,W*2)
+            transient=(c.c_uint8*len(mixed_bytes)).from_buffer_copy(mixed_bytes)
+            assert api.present(transient,W,4,W*2) and scanout()==mixed_reference
+            plan[1].destination_offset+=4
+            assert api.present_spans(plan,2,W,4)==0
+            plan[1].destination_offset-=4;plan[0].source_offset=1
+            assert api.present_spans(plan,2,W,4)==0
+            assert status().resident_materializations==initial_materializations
+            report['composed_scanout']={'reversed_generations':True,'gpu_pixels_match_uploaded_reference':True,
+                'mixed_cpu_gpu_rows':True,'queued_transient_inputs':True,'queued_geometry_changes':True,
+                'no_materialization':True,'malformed_layouts_declined':True,'rgba_samples':reference}
         assert api.materialize(tokens[1]);item_b=check_memory('resident-zero-generation',address_b,2,target_b)
         assert api.materialize(tokens[0]);item_a=check_memory('resident-filter-generation',address_a,2,target_a)
         report['resident']={'generation_a':item_a,'generation_b':item_b,'source_before':source,'source_after_clears':clear_peeks,

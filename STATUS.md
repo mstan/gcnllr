@@ -1,5 +1,365 @@
 # Implementation status
 
+Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is
+next.** Preserve the accepted direct Aurora BIOS baseline and stop further
+BIOS-only tuning. Remaining broad qualification and experimental CPU work are
+recorded in [the deferral list](docs/DEFERRED-QUALIFICATION.md); they do not block
+game integration. Maintain the LLE/HLE contract and fix concrete regressions.
+
+Direct Aurora texture-copy integration now passes focused real-GPU502 checks:
+GPU-native sampling, CPU overwrite, overlaps/eviction, tiled bytes and padding,
+I4/I8, Z16/IA8, incompatible-view materialization and terminal-error propagation.
+RGB8 alpha observations/destination factors preserve ordinary source-alpha
+blending. Native pointer resolution no longer forces a download before checking
+for a live GPU producer. The next step is the reproducible integrated title
+build and actual reset/IPL -> disc/apploader -> DOL/REL -> controllable Wind
+Waker owner validation with normal window/audio and preserved saves. The cached
+eager-memory title CPU is incompatible with deferred copies; rebuild the guarded
+shared CPU/firmware module through the normal producer. No new game performance
+or visual result is claimed.
+
+The BIOS implementation and retained evidence follow:
+
+- Native Aurora command processing, compatible geometry/resource batches and
+  shader/render submission are now the normal default. The old packet frontend
+  and GXCore state/vertex preparation owner are excluded from the fast native
+  translation unit. Shared GPU copy and presentation kernels remain.
+- Machine, standalone-service and title producers select the native renderer.
+  The title flow records and forwards the renderer identity. Packet rendering
+  remains an explicit comparison build; the software-GX LLE floor remains
+  separate and buildable. Current mixed-provider qualification is still owed.
+- Cold native shader compilation previously dropped draws; blocking compilation
+  fixes that correctness issue. Repeated LOAD_TLUT1 transfers must execute even
+  if their control word repeats; the source or source address may have changed.
+  The current default contains both fixes.
+- Default466 passes focused GPU467 (cold draw, copy/depth ordering, eight frames
+  of14-byte direct vertices, changed C8 palette loads). All33 title workflow
+  checks pass. Real Card468 completes A-B-B-A with normal guest clocks and
+  native DSP HLE audio: packet46145.81/46.26 versus Aurora46660.63/62.77 VIHz.
+  Mean throughput improves about34%; CPU cost falls from22.53?22.79 to
+  16.93?17.14ms/field. CPU/DSP interpreter and miss counters stay zero; source
+  cards are unchanged. Captured menu text and animated Link icon are present.
+- Follow-up native vertex preparation caches the CP/VCD/VAT layout, bypasses
+  scans for direct geometry and accumulates only actual indexed fields. Portable
+  tests and hardware473 pass (including descriptor, index-width, format, array
+  base and stride changes). Real Card474 images match the reference exactly at
+  all three captured checkpoints. Throughput is mixed/neutral (means54.76 vs
+  55.32VIHz); lower processCPU cost is not a proven user-visible speed win.
+- Fresh Aurora profile470 identifies native firmware/services as the larger
+  remaining group. Experimental `bios_module_build.py --native-calls` adopts
+  the donor direct native call/return transformation for actual firmware ranges,
+  preserving existing HLE hooks and owner boundaries. Compiled reference cases
+  for return values/state, budgets, owner boundaries and depth pass. CPU476
+  completes real boot/Card478 with89,196,384 approved native edges, zero CPU/DSP
+  interpreter/misses and three byte-identical framebuffer checkpoints. A75.30/
+  70.67 versus B75.30/72.00VIHz is neutral/inconclusive; no default promotion.
+  A subsequent source guard rejects interposed host callbacks; its compiled
+  contract passes but that guard is not part of the measured476 binary.
+- CPU execution is already static/AOT with low-level CPU semantics. Native
+  SDK/font/layout/GX services are HLE; native code and HLE are not synonyms.
+  Owner authorization permits replacing any HLE aggregate, including its ABI
+  adapters, while retaining functioning build-time LLE counterparts. Existing
+  implementations and their internal representations impose no preservation
+  requirement. Current route evidence is not exhaustive CPU correctness proof.
+- Experimental `--firmware-sampler native` replaces the whole GXInitTexObjLOD
+  instruction replay with Aurora-derived native field computation and batched
+  memory outputs. Oracle486 compares55 sampler cases against original AOT CPU361,
+  matching architectural state, full RAM, FIFO and charged cycles. Real Card484
+  executes670,481 calls with zero interpreter/misses and three exact framebuffer
+  matches. A48.81/50.86 versus B48.71/49.76VIHz establishes no win; CPU cost is
+  mixed. The sampler remains `reference` by default. Correctness evidence alone
+  does not qualify it as an HLE performance adoption.
+- This is a short BIOS performance result. The1.30x execution-headroom target,
+  paced/endurance audio, native save/reload and current mixed-LLE substitutions
+  remain deferred. Direct texture-copy integration now passes focused GPU502;
+  the new renderer is not yet qualified on the actual title route.
+- `tools/playtest_native_bios.py` prepares a normal-window, real-audio owner
+  handoff from verified receipts and an isolated card copy. It releases injected
+  input and leaves the process running. Owner reports "Looks and sounds right" and "This is flawless." Calendar
+  navigation is also visible in their screenshot. This passes broad owner
+  rendering/audio review, not endurance/headroom. Their title-bar placement
+  complaint is fixed in source for future builds (OS placement plus decorated
+  frame clamping to monitor work area); current owner window is untouched.
+
+Evidence: `G:/Temp/Codex/gcnllr/diagnostics/services356-critical-path`, especially
+`pipeline-468-results.json`, `interleaved468`, `fixture467-aurora` and frozen
+`recompcore-system/bios-native-aurora466-host/native-build.json`. Changes remain
+uncommitted. Earlier unsuccessful experiments below are historical evidence.
+
+## Earlier checkpoints (superseded by the current work order)
+
+2026-10-27 preceding active goal superseded the deferral below: execute
+[the BIOS native-pipeline goal](docs/GOAL-BIOS-NATIVE-PIPELINE.md), with short
+performance gates before broader correctness qualification; Wind Waker parked.
+`beads-dvy.1.3` is in progress. Neither the replacement draw sink (379/381)
+nor the later owner-page/FIFO bundle (388) has a qualified performance win.
+The original renderer and its direct-vertex fusion are retained. The separate
+experimental `native-gx-inline` provider now runs whole GX calls inside the
+AOT turn with staged memory effects; its 386 apparent gains are confounded
+by substantially different host load and are not proven improvements.
+Fresh382 profiling points to native BIOS execution and memory services.
+The combined389 CPU build now composes the pinned donor's lean-memory and
+deadline passes with behaviour/return-range execution, previously separated
+only for measurement. It retains guarded GPU memory observations and the
+existing buildable providers. No candidate is promoted; normal-speed,
+headroom, sustained audio and correctness acceptance remain open. Raw evidence:
+`G:/Temp/Codex/gcnllr/diagnostics/services356-critical-path`.
+
+2026-10-27 owner checkpoint: BIOS accepted as good enough for now; return to
+Wind Waker. Remaining Card slowdown, pacing/audio underruns and resize
+qualification are deferred in [gcnllr#1](https://github.com/mstan/gcnllr/issues/1)
+and central `beads-dvy.1.3`. Do not resume BIOS tuning unless directed or it
+demonstrably blocks a title. This is a scope decision, not a full-speed/audio
+gate pass. Latest normal-audio handoff is private `bios-owner376`; it includes
+experimental owner-published memory/batched native writes and the640x480 EFB
+aspect-fit resize correction. N38 Card fixed-work pairs show modest/variable
+changes, not a qualified game gain; paced candidate testing was stopped for
+the owner. Preserve raw evidence and validate game performance before adoption.
+
+2026-10-27 latest checkpoint: Card-page speed/audio remain unfixed. The optional
+`native-gx` whole-function provider adapts the pinned donor's native register
+replay to 14 verified BIOS ranges. An original AOT oracle matches 11 captured
+functions exactly; three conservatively decline unchanged. Short deadlines,
+actual reset/controller boot and zero CPU/DSP interpreter/miss checks pass.
+Same-turn continuation keeps deadline queries free of execution effects.
+Matched Card results are mixed/inconclusive and paced tests still underrun
+under heavy load; the candidate is not promoted and is not a smooth-playtest
+handoff. N35 native RAM also has no qualified gain. N05 native block-budget
+and return-dispatch work gives modest/load-sensitive changes; its Card sample
+is54.85 fields/s with underruns, Options59.66 without. Reassess a larger
+demonstrated runtime cost before more local tuning. WW remains parked.
+See [current measurements](docs/BIOS-LOAD-RESULTS.md).
+
+2026-10-27 Card-page follow-up: Exact GX helper admission
+costs replace the overly conservative2048-cycle gate. The fixed native BIOS
+module now supports actual donor `lean` blocks and `lean-memory` RAM/deadline
+passes; original/prepared paths remain selectable. Lean's matched Card CPU
+samples improve5.7/7.3%, but paced Card43.78VIHz/490 underruns still fails.
+Build-selected `--gx-completion owned` retains immutable observed generations
+and host encoding-error acknowledgement, moving the physical GPU execution
+wait to actual observations. The original `physical` provider remains available.
+The tested359 exact-binary GPU contracts pass; later relinked binaries require
+their own qualification. The initial asynchronous completion
+prototype removed a measured1.76ms wait, but did not establish full-speed Card;
+it is superseded by the error-acknowledged provider. The lean-memory kernel
+built but did not establish a runtime gain. No default/pin promotion; WW
+remains parked. Evidence: `diagnostics/services356-critical-path` outside Git.
+
+2026-10-27 native access/queued VI experiment completed. Build-time
+`--firmware-access checked|spans` and `--gx-submission segmented|batched|queued`
+retain independent replacements. All four same-source configurations boot;
+actual GPU and native memory-effect contracts pass, with zero CPU/DSP
+interpreter/misses on16 BIOS routes and preserved source cards. Queued VI
+removes3602 full-route explicit worker joins and reduces its call from roughly
+1 ms to0.07 ms. Card's first combined pairs improve8–11%, but later combined
+and Options samples are mixed under changing load; native spans have no
+convincing isolated gain. No default/pin promotion or broad performance claim.
+Paced Card remains39.2–39.5/59.94 fields/s with513/510 underrun requests;
+full-speed/normal audio remain open. Endpoint timing now includes actual GPU
+scanout completion. See [N32 results](docs/BIOS-LOAD-RESULTS.md). WW stays parked.
+
+2026-10-27 combined graphics submission bundle implemented: immutable display
+encoding stays in the current Aurora packet; resource publication no longer
+joins the worker; ordered blocking completion uses one handoff. Build-select
+`--gx-submission batched` with composed copies, or retain `segmented` alongside
+the other optimizations. Whole/sliced copy ownership remains independent.
+Both normal current-source builds boot Card, and actual GPU mixed-provider,
+copy-filter/clear/halo, texture, early-read and ordering checks pass. All ten
+BIOS routes retain zero CPU/DSP interpreter execution/native misses and protect
+source cards. Fixed-work Card pairs show +13.68%/+6.77% throughput and
+9.99%/2.61% CPU savings; Options +14.81% throughput/9.60% CPU saving. Changing
+heavy load limits precise attribution. Zero publication joins and zero timed
+downloads are verified. Paced Card improves 29.51 -> 34.92 fields/s but still
+underruns; full-speed/audio acceptance remains open. See
+[the bundle results](docs/BIOS-LOAD-RESULTS.md). Default submission remains
+segmented; no title pin/game qualification. Wind Waker remains parked.
+
+2026-10-27 Card slowdown diagnosis: the current frozen sliced build measures
+36.03 guest fields/s and 25.02 ms process CPU/field in a fresh 720-field rendered
+interval, with mean host busy load 70.47%. Zero timed resident downloads and
+zero CPU/DSP interpreter execution/native misses. Separate diagnostic stacks
+identify Aurora frame/staging recycling sleeps (115/962 samples) and render
+worker handshakes (80/962), alongside substantial native firmware and graphics
+CPU work. Audio frames per guest field are normal, but slow simulation supplies
+only about 19.2k PCM frames/host second against 32k needed. This is diagnosis,
+not a new speedup or quiet-host/full-speed claim. Next target is coarser graphics
+submission/resource publication and native firmware GX/service work, preserving
+observable ordering and buildable replacements. See
+[the measured attribution](docs/BIOS-LOAD-RESULTS.md). No runtime code changed;
+all diagnostics stopped. Wind Waker remains parked.
+
+2026-10-27 sliced-ownership follow-up: tracing found 2,156 of 2,163 BIOS downloads
+were preservation of partially overwritten GPU copies. Dense display copies
+now retain bounded surviving GPU intervals. Late reads write only those
+intervals, preserving newer GPU and CPU bytes. Whole-copy ownership remains
+build-selectable with `--copy-owner whole` while retaining composed VI, native
+CPU/SDK, scheduling and other GPU optimizations. `auto` selects slices only for
+the composed group. Both use the same caller contract; no live switch exists.
+
+The attribution route drops 2,163 maps to 13. All measured sliced steady-state
+intervals have zero materializations. Four earlier Card/Options pairs favor
+slices, but changing heavy load prevents a precise gain claim. A final identical-
+source, copy-owner-only 720-field pair records +3.21% throughput and 0.43% less
+CPU time; treat that small sample as provisional/neutral. Full-speed/audio
+acceptance still fails. Byte-oracle, real GPU, machine masking/VI, whole-copy
+and PE checks pass; native counters and source cards remain clean. See
+[the ownership results](docs/BIOS-LOAD-RESULTS.md). Wind Waker remains parked.
+
+2026-10-27 demand-readback/batching follow-up: composed copies use separate GPU
+completion events and enqueue CPU transfers only when the memory owner demands
+bytes. Small FIFO/device quanta no longer wait unless a PE notification needs
+ordered retirement. Explicit drains, observations and bounded backpressure
+remain. Actual GPU/owner/filter/texture/failure checks pass; the eager streamed
+replacement rebuilds and passes its ordering/byte contract.
+
+Twenty-two additional real-reset routes ran. Full-route maps fall from 4,327 to
+2,883; retirement barriers fall from roughly 4,348 to 1,441. Demand-readback alone
+is neutral on Card and mixed on Options. Combined batching records small paired
+CPU savings (Card 3.44%/3.06%, Options 9.73%/0.22%), with mixed wall throughput and
+changing machine load. No large qualified speedup, full-speed/audio acceptance,
+default or title pin is claimed. Native counters, original cards and static menu
+captures pass. Evidence: private diagnostics/services348-demand-readback and
+services349-copy-batching; [results](docs/BIOS-LOAD-RESULTS.md). Wind Waker parked.
+
+2026-10-27 immediate BIOS load batch complete:28 real-reset routes executed
+without the CPU-load cutoff, including8 paired throughput comparisons and4
+paced audio checks. Native counters and source cards pass throughout. N15
+composed scanout establishes no speed gain;6of8 paired CPU samples favor the
+streamed control amid substantial variation. All paced audio checks underrun.
+The composed group removes about one third of RAM materializations but still
+queues/maps every GPU readback. No promotion; no retry remains active. See
+[the load results](docs/BIOS-LOAD-RESULTS.md). Wind Waker remains parked.
+
+2026-10-27 load testing resumed by owner. A current-source ABI10 streamed
+control is built and frozen; its runtime sources, firmware and apploader match
+the composed candidate, with only the copy-provider selection changed. The
+first reservation attempt encountered a genuinely held shared benchmark file
+(Windows error32), so no timing samples ran. The BIOS-only hidden/muted N15
+comparison is queued for30-minute reservation/load checks. Wind Waker remains
+parked. Live queue/evidence: private diagnostics/services347-load-testing.
+
+2026-10-27 owner checkpoint: runtime/load testing is deferred. The queued
+benchmark controller was cancelled before any attempts; no automatic retries
+remain. [The prepared optimization matrix](docs/OPTIMIZATION-MATRIX.md) audits
+30 opportunities, including11 existing build-time A/B recipes, explicit missing
+implementation/fixture scenarios, mixed LLE checks and parked title gates.
+Plans do not build or launch. Fixed-work BIOS measurement is now a supported
+tool option with synthetic validation; no new runtime gain is established.
+
+Latest native candidate, 2026-10-27: the normal `--gx-copies composed` group
+combines retained GPU generations and mixed VI composition with asynchronous
+readback. Real BIOS/Card route344, actual GPU/owner/PE checks and22 framework
+workflow checks pass; no CPU-module source input changed. The software/original-
+SDK/coupled/eager opt-out also boots Card (338). Original saves are unchanged.
+The preceding synchronous VI comparison339/340 did not establish a gain and
+exceeded the load limit. Revised throughput/audio remains unmeasured; the
+30-minute resource gate was cancelled at the owner checkpoint above. No
+default, pin or Wind Waker qualification is promoted.
+
+2026-10-27 native-service exploration: a CP observation provider removes
+unnecessary raster fences, and a larger ABI10 VI provider composes cropped
+GPU generations with CPU-owned rows without first downloading those GPU rows.
+Actual GPU comparisons and focused ownership/order tests pass. Real BIOS/Card
+route337 executes1081 native scanouts with zero CPU/DSP interpreter execution
+or native misses; the root/Card captures match prior output and the source
+card is unchanged. Two other materializations per field remain. CP comparisons
+favor the candidate but are load-confounded; native-VI throughput/audio remains
+unmeasured. Software/original-SDK opt-out qualification is in progress. No
+default, framework pin or Wind Waker performance claim is promoted. See
+[the native BIOS pipeline](docs/BIOS-NATIVE-PIPELINE.md).
+
+Current source integration, 2026-10-26: normal builds now produce a BIOS-only
+fixed CPU/guarded physical24-MiB MEM1 module and separate eager/streamed hosts.
+The module includes no title code or seeded RAM. Firmware contracts and21
+workflow checks pass in the main checkout. Real execution/audio qualification
+of these normal builds is pending a resource-gated comparison. The latest
+private complete CPU route measured47.7 VI Hz and still underruns; no default
+or title pin is promoted. Prepared hot blocks established no gain; older305
+was retired unmeasured. See [the native BIOS pipeline](docs/BIOS-NATIVE-PIPELINE.md)
+for current build choices, limits and evidence. Older pending-build notes below
+are superseded by this checkpoint.
+
+Latest BIOS checkpoint, 2026-10-26: full BIOS font/GX/math substitution312/315
+reaches Memory Card at38.65/37.90 VI Hz, versus30.42 for the intervening original
+control314. Native counters and source-card preservation pass, but every paced
+interval still fails normal cadence and audio delivery. The normal build-selected
+SDK wiring and its current-ABI caller checks pass; a cold full host is unqualified.
+
+The next CPU adoption shares the existing module CPU/MEM1 and uses BlueWake's
+fixed-storage, inline floating-point and gather pipeline. It does not seed guest
+code/data or bypass reset. Partial candidate316/route317 reaches44.05 VI Hz,
+0.736x guest-clock throughput, with240 underrun requests in6 seconds. Actual
+reset/BS1 bytes, BIOS/controller captures, zero CPU/DSP interpreter execution and
+zero native misses pass. This remains a failed cadence/audio check. Complete
+candidate318 is building all firmware chunks and a native owner-boundary loop;
+its retail apploader arena is deliberately excluded from cached firmware dispatch.
+No default, title pin or owner handoff has been promoted. These BIOS results do
+not establish a Wind Waker speed improvement.
+
+Checkpoint, 2026-10-26: the build-selected independent device domains and
+streamed GPU-copy group now build through the normal workflow. Actual GPU
+byte/stride/PE/overlap contracts pass. Software graphics with coupled/immediate
+services also builds, passes its contracts and boots the real BIOS route.
+All checked routes have zero CPU/DSP interpreter execution and native misses;
+the original card is unchanged. The software mixed floor shares DSP HLE.
+
+Actual captures exposed a timing defect in the first asynchronous candidate:
+the BIOS remained in its intro while the floor had reached the menu at the
+same VI field. Waiting for submitted work at the earned GPU boundary fixes
+the observed progression and control route. Candidate292 reaches the menu at
+field600 and Options at1100. It preserves batching without flushing unrelated
+draw assembly at each handoff. These paused functional checks do not measure
+runtime throughput, steady-state audio or endurance. Owner check294 fails:
+audio is slow/crackly across screens, especially Memory Card; intermittent
+Memory Card slowdown is suspected. A brief read-only sample295 confirms
+21.10 VI fields/sec, 0.352x guest-clock throughput and822 audio underrun
+requests over10.09 seconds at40--62% system busy. This establishes real
+underproduction, not merely an audio-buffer problem. No default/title pin is
+promoted and no speedup is claimed. Profile296 identifies excessive fine-grained
+CPU/FIFO-worker handoffs. Owner-thread translation297 preserves the GPU worker
+and actual copy/PE contracts. Brief paced checks299/298 reach19.56/26.36 VI Hz;
+both fail cadence and audio. Source/title workflow wiring and GPU contracts
+pass. Owner-path profile302 reduces wait attribution from46.9% to14.2%; native
+firmware chunks now dominate. Coupled/eager control303/304 also fails at28.26
+VI Hz with258 underrun requests in6.015s, confirming a broader firmware cost.
+No repeated owner check is requested for this known failure.
+
+The next coherent adoption is BlueWake's prepared native block pipeline.
+`--firmware-blocks prepared` builds separate source-verified firmware bodies,
+preserving every guest-PC store and exact original deadline-refund paths.
+`reference` retains the original static bodies. Focused executable comparisons
+pass45,486 budget/deadline/refund cases, plus workflow selection checks.
+Candidate305 prepares35,338 blocks and is compiling with one below-normal
+worker; actual BIOS/audio route306 is pending a completed build. This is static
+source specialization, not interpreter/JIT execution. No speedup is claimed.
+Streamed copies still require guarded CPU memory; eager CPU compatibility and
+new title/gameplay qualification remain open.
+
+Follow-up307 finds that the current firmware CPU route does not call the older
+native BIOS font/GX/matrix providers which supported the earlier near60-Hz
+menu results. Those are distinct from the title module's SDK selection.
+An isolated adaptation now compiles the maintained provider algorithms against
+the current CPU ABI. Their existing ROM-free caller-contract checks pass, and
+all17 entries have uncharged native block boundaries suitable for guarded
+substitution. The original static bodies remain the fallback. A private
+six-chunk candidate is compiling alongside305 without changing that build's
+source inputs. Dispatch-only subset308 executes9.44M provider calls on the real
+BIOS route309 and reaches the menu/card screen with clean native counters and
+an unchanged source card. It still fails at27.02 VI Hz with258 underrun requests
+in6.032s; no gain is established. Profile310 still attributes broad native
+firmware work. The principal BIOS idle loop already has a stable-RAM/deadline
+fast-forward in the current generated code; repeated idle polling has not been
+demonstrated as the dominant remaining cost. Full entry coverage, normal build
+integration, BIOS timing/audio and comparative gain remain unverified.
+See [cooperating services](docs/COOPERATING-SERVICES.md).
+
+The later alternating comparison280--283 stopped at the owner's check-in.
+Completed controls281/282 measured31.395/30.345 actual updates/sec, with0/141
+timed underruns and36.4/38.2% system busy. Observed280 measured28.095 at55.8%
+busy. Observed283 never ran. This incomplete/load-mismatched sequence proves no
+comparative gain; the previous271--274 sequence was also incomplete. The
+queued controller and idle resource gate were terminated at the owner's stop.
+
 Latest checkpoint, 2026-10-26: the private write-observed REL candidate255
 completes real BIOS/apploader/DOL/live-REL boot and controller gameplay, then
 measures36.875 actual updates/sec over25.46 seconds with zero timed audio
@@ -20,9 +380,9 @@ underruns; remaining intervals are resource-held. No comparative gain is claimed
 Existing frozen candidates remain available. See the latest evidence in
 [the performance burndown](docs/PERFORMANCE-BURNDOWN.md).
 
-Owner resource policy: check before heavy jobs and every30 minutes; when busy,
-hold new builds/game tests and recheck after30 minutes. Do not interpret
-load-confounded experiments as qualified speedups.
+Owner resource clarification: builds are allowed at any time; use responsible
+storage and bounded worker concurrency. Runtime measurements remain sensitive
+to competing load. Do not interpret load-confounded intervals as speedups.
 
 Normal source checkpoint, 2026-10-26: standalone Windows Clang/CMake passes
 17 machine contracts, including checked/observed REL epochs, portable write

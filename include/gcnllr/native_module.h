@@ -3,6 +3,8 @@
 #define GCNLLR_NATIVE_MODULE_H
 #include "core/cpu.h"
 #include "gcnllr/memory_access.h"
+#include "gcnllr/firmware_module.h"
+#include "gcnllr/firmware_services.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,6 +33,16 @@ typedef struct GcnNativeModuleFastConfig {
 /* Select and initialize the donor's fixed CPU/MEM1 storage BEFORE reset.
  * Loads native code only. Never installs guest DOL/REL bytes or boot globals. */
 GcnNativeModule* gcn_native_module_open(const char* absolute_path,const char game_id[6]);
+/* No mounted title is required for a firmware-bearing module. Its exact IPL,
+ * CPU ABI and physical memory contract must match before reset. */
+GcnNativeModule* gcn_native_module_open_bios(const char*,const char* ipl_sha256);
+bool gcn_native_module_firmware_bind(GcnNativeModule*,const char* ipl_sha256,GcnFirmwareModuleCaller,GcnFirmwareModuleBoundary,void*);
+/* 0 = original static body handles this address, 1 = native work retired,
+ * -1 = terminal selected-provider failure. Never interprets instructions. */
+int gcn_native_module_firmware_call(GcnNativeModule*);
+u64 gcn_native_module_firmware_calls(const GcnNativeModule*);
+u64 gcn_native_module_firmware_turns(const GcnNativeModule*);
+const GcnFirmwareServicesApi* gcn_native_module_services(GcnNativeModule*);
 CPUState* gcn_native_module_cpu(GcnNativeModule*);
 /* Returns module-owned page bytes after installing its separate callback.
  * NULL means this compiled module cannot participate in deferred memory. */

@@ -30,7 +30,7 @@ bounded carry. Nested display lists must parse completely and have bounded
 recursion. There is no worker or pending-copy lifetime to transfer.
 
 The exported `gcnllr_native_gx_get_api(8)` is the normal machine entry point.
-`gcnllr_software_gx_identity_v1()` reports `software-gx-abi8-serial-eager-v1`.
+`gcnllr_software_gx_identity_v1()` reports `software-gx-abi10-serial-eager-v1`.
 Before visible start, bind a borrowed display ABI2 with
 `gcnllr_software_gx_bind_display_v1()`. That API must outlive provider stop.
 Hidden contract tests may omit the presenter; visible start without one fails.
@@ -48,7 +48,7 @@ ctest --test-dir <scratch>/build --output-on-failure
 
 Parent integration still needs a fixed CMake provider choice, eager-copy
 selection, presenter binding, effective identity/source hashes in build
-receipts, and a real reset→IPL→apploader boot check. The standalone fixture
+receipts, and a real resetâ†’IPLâ†’apploader boot check. The standalone fixture
 does not establish title coverage, integrated timing, visual handoff or speed.
 
 An optional SDL3-only host presenter is available as

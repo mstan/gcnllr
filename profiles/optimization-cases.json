@@ -1,0 +1,2158 @@
+{
+  "schema": 1,
+  "owner_issue": "beads-dvy.1.1",
+  "campaign": "beads-2wy8.1",
+  "scope": "Current native GameCube architecture; BIOS first. A finite audited inventory, not a claim to enumerate every possible algorithm.",
+  "defaults": {
+    "firmware_cpu": "module",
+    "firmware_blocks": "reference",
+    "firmware_services": "sdk",
+    "firmware_access": "checked",
+    "graphics": "aurora",
+    "dsp": "hle",
+    "sdk": "hle",
+    "title_math": false,
+    "service_stack": "independent",
+    "scheduler": "immediate",
+    "native_rel": "checked",
+    "memory_cache": "visible",
+    "gx_worker": "synchronous",
+    "gx_sync": "cooperative",
+    "gpu_copies": "streamed",
+    "cycle_cap": 16384,
+    "copy_owner": "auto",
+    "gx_submission": "segmented",
+    "gx_completion": "physical"
+  },
+  "workloads": {
+    "bios-card": {
+      "kind": "firmware_menu",
+      "menu": "memory-card",
+      "start_field": 1100,
+      "fields": 360,
+      "live_seconds": 10,
+      "warmup_seconds": 2,
+      "status": "route_available",
+      "purpose": "Real reset and controller-selected card browser; known worst audio/slowdown report. Same copied card on A and B."
+    },
+    "bios-options": {
+      "kind": "firmware_menu",
+      "menu": "options",
+      "start_field": 1100,
+      "fields": 360,
+      "live_seconds": 10,
+      "warmup_seconds": 2,
+      "status": "route_available",
+      "purpose": "Independent animated menu and controller route. Cannot substitute for gameplay."
+    },
+    "gpu-formats": {
+      "kind": "contract",
+      "status": "fixtures_available",
+      "purpose": "Same FIFO and independent byte expectations: copy filter, color/depth, tiled texture views, mixed scanout and ownership/PE ordering."
+    },
+    "ww-outset": {
+      "kind": "game",
+      "status": "parked",
+      "purpose": "Later: own-build reset/IPL/apploader/DOL/REL, copied native save, fixed movement and camera route; record guest updates separately from VI/presents."
+    },
+    "ww-transitions": {
+      "kind": "game",
+      "status": "parked",
+      "purpose": "Later: real loading, REL replacement, area/camera transitions and save/fresh-process reload. Loading costs separate."
+    },
+    "additional-title": {
+      "kind": "game",
+      "status": "missing_fixture",
+      "purpose": "Generalization gate: another SDK/microcode/title revision when a permitted fixture exists. Donor source audit alone is insufficient."
+    }
+  },
+  "contract_suites": {
+    "cpu": {
+      "files": [
+        "tests/test_bios_module.c",
+        "tests/test_native_direct.c",
+        "tests/test_native_boundary.c",
+        "tests/test_firmware_module_build.py"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{reference_tests}",
+          "-R",
+          "^(native_direct_transfer_contract|native_live_boundary_contract)$",
+          "--output-on-failure"
+        ],
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_firmware_module_build.py"
+        ]
+      ]
+    },
+    "sdk": {
+      "files": [
+        "tests/test_ipl_math.c",
+        "tests/test_ipl_font.c",
+        "tests/test_ipl_gx.c",
+        "tests/test_firmware_services.py",
+        "tests/test_firmware_services_bridge.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{reference_tests}",
+          "-R",
+          "^native_ipl_(matrix|font|gx)_contract$",
+          "--output-on-failure"
+        ],
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_firmware_services.py"
+        ]
+      ]
+    },
+    "blocks": {
+      "files": [
+        "tests/test_firmware_blocks.py"
+      ],
+      "commands": [
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_firmware_blocks.py"
+        ]
+      ]
+    },
+    "memory": {
+      "files": [
+        "tests/test_resident_memory.c",
+        "tests/test_native_access.c",
+        "tests/test_memory_watch.c",
+        "tests/test_gpu_visibility.cpp",
+        "tests/test_resident_slices.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(native_resident_memory_contract|native_gpu_visibility_contract|native_memory_watch_contract|portable_memory_watch_contract)$",
+          "--output-on-failure"
+        ],
+        [
+          "{ctest}",
+          "--test-dir",
+          "{reference_tests}",
+          "-R",
+          "^native_memory_access_contract$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "rel": {
+      "files": [
+        "tests/test_native_rel_epoch.c",
+        "tests/test_native_rels.py",
+        "tests/test_native_direct.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^native_rel_(contract|epoch_floor|epoch_observed)$",
+          "--output-on-failure"
+        ],
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_native_rels.py"
+        ]
+      ]
+    },
+    "scheduler": {
+      "files": [
+        "tests/test_device_domains.c",
+        "tests/test_recompcore_scheduler.c",
+        "tests/test_recompcore_clock.c",
+        "tests/test_si_schedule.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(independent_device_domains_contract|native_scheduler_contract|recompcore_clock_contract)$",
+          "--output-on-failure"
+        ],
+        [
+          "{ctest}",
+          "--test-dir",
+          "{reference_tests}",
+          "-R",
+          "^bios_scheduled_input$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "fifo": {
+      "files": [
+        "tests/test_fifo_worker.cpp",
+        "tests/test_ordered_effects.cpp",
+        "tests/test_recompcore_async_pe.c",
+        "tests/test_native_fifo.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(native_fifo_worker_contract|native_ordered_effects_contract|recompcore_async_pe_contract)$",
+          "--output-on-failure"
+        ],
+        [
+          "{ctest}",
+          "--test-dir",
+          "{reference_tests}",
+          "-R",
+          "^native_fifo_batch_contract$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "gpu": {
+      "files": [
+        "tools/check_native_services.py",
+        "tools/check_native_copy_filter.py",
+        "tools/check_native_owned_textures.py",
+        "tools/check_native_intensity.py",
+        "tests/test_native_scanout.c",
+        "tests/test_native_scanout_slices.c"
+      ],
+      "commands": [
+        [
+          "{python}",
+          "-B",
+          "tools/check_native_services.py",
+          "--library",
+          "{gx_library}",
+          "--work-root",
+          "{case_output}/gpu"
+        ],
+        [
+          "{python}",
+          "-B",
+          "tools/check_native_copy_filter.py",
+          "--library",
+          "{gx_library}",
+          "--out",
+          "{case_output}/filter"
+        ],
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(native_scanout_contract|recompcore_graphics_contract)$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "streamed": {
+      "files": [
+        "tools/check_streamed_services.py",
+        "tests/test_resident_memory.c",
+        "tests/test_recompcore_async_pe.c"
+      ],
+      "commands": [
+        [
+          "{python}",
+          "-B",
+          "tools/check_streamed_services.py",
+          "--library",
+          "{gx_library}",
+          "--owner-library",
+          "{owner_library}",
+          "--out",
+          "{case_output}/streamed"
+        ]
+      ]
+    },
+    "software": {
+      "files": [
+        "src/software_gx/test_provider.py",
+        "src/software_gx/test_copy_filter.py",
+        "src/software_gx/test_tev_state.py"
+      ],
+      "commands": [
+        [
+          "{python}",
+          "-B",
+          "src/software_gx/test_provider.py",
+          "--library",
+          "{software_library}",
+          "--out",
+          "{case_output}/software.json"
+        ],
+        [
+          "{python}",
+          "-B",
+          "src/software_gx/test_copy_filter.py",
+          "--software",
+          "{software_library}",
+          "--native",
+          "{gx_library}",
+          "--out",
+          "{case_output}/copy-filter"
+        ]
+      ],
+      "gaps": [
+        "test_tev_state.py currently accepts only ABI7/8; update its fixture before claiming ABI10 coverage"
+      ]
+    },
+    "audio": {
+      "files": [
+        "tests/native_audio/test_audio.c",
+        "tests/native_dsp_transport/test_hle_transport.cpp",
+        "tests/test_native_ai.c",
+        "tests/test_native_audio_host.cpp",
+        "tests/test_audio_delivery.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{audio_tests}",
+          "--output-on-failure"
+        ],
+        [
+          "{ctest}",
+          "--test-dir",
+          "{transport_tests}",
+          "-R",
+          "^hle_transport$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "dsp": {
+      "files": [
+        "tests/test_dsp_aot.cpp",
+        "tests/test_dsp_preparation.py",
+        "tests/native_dsp/test_engine.cpp",
+        "tests/native_dsp/test_dma.cpp"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{dsp_tests}",
+          "--output-on-failure"
+        ],
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_dsp_preparation.py"
+        ]
+      ]
+    },
+    "io": {
+      "files": [
+        "tests/test_native_card.c",
+        "tests/test_recompcore_firmware.c",
+        "tests/test_recompcore_peripherals.c",
+        "tests/test_si_schedule.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(native_card_contract|recompcore_firmware_contract|recompcore_peripherals_contract)$",
+          "--output-on-failure"
+        ]
+      ]
+    },
+    "workflow": {
+      "files": [
+        "tests/test_native_title.py",
+        "tests/test_native_build_receipt.py",
+        "tests/test_service_selection.py"
+      ],
+      "commands": [
+        [
+          "{python}",
+          "-B",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_native_title.py"
+        ]
+      ]
+    },
+    "sliced": {
+      "files": [
+        "tests/test_resident_slices.c",
+        "tests/test_native_scanout_slices.c",
+        "tools/check_streamed_services.py"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "-R",
+          "^(native_resident_slices_contract|native_scanout_slices_contract)$",
+          "--output-on-failure"
+        ],
+        [
+          "{python}",
+          "-B",
+          "tools/check_streamed_services.py",
+          "--library",
+          "{gx_library}",
+          "--owner-library",
+          "{sliced_owner_library}",
+          "--out",
+          "{case_output}/sliced",
+          "--sliced-owner",
+          "--require-demand-readbacks"
+        ]
+      ],
+      "gaps": [
+        "Build sliced_owner_library from resident_memory.c with GCNLLR_RESIDENT_SLICES=1; system_tests must be a composed/sliced CMake test build. No interpreter/title speed qualification follows from these synthetic contracts."
+      ]
+    },
+    "video": {
+      "files": [
+        "tests/test_native_video_reads.c",
+        "tests/test_device_domains.c"
+      ],
+      "commands": [
+        [
+          "{ctest}",
+          "--test-dir",
+          "{system_tests}",
+          "--output-on-failure",
+          "-R",
+          "native_video_reads_contract|independent_device_domains_contract"
+        ]
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "N01",
+      "system": "whole runtime",
+      "priority": 1,
+      "title": "Adopt a complete donor execution/service pipeline",
+      "status": "needs_implementation",
+      "sources": [
+        "docs/DONOR-COMPARISON.md",
+        "docs/COOPERATING-SERVICES.md"
+      ],
+      "evidence": "Fixed CPU, gather, Aurora and independent domains are already borrowed. The larger BlueWake host/context adoption remains unimplemented; SA2B and gcn-recomp offer distinct boundaries.",
+      "ab": {
+        "control": "Current integrated machine",
+        "candidate": "Substantial integrated donor pipeline with real reset and machine-owned observation contracts"
+      },
+      "contracts": [
+        "cpu",
+        "memory",
+        "scheduler",
+        "fifo",
+        "gpu",
+        "audio",
+        "io"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "process_cpu_ms_per_field",
+        "wait attribution",
+        "owner handoffs",
+        "game updates/sec"
+      ],
+      "scenarios": [
+        "Start reset from real IPL without seeded title RAM; compare menu response and original-card hash",
+        "Native CPU/DSP misses remain zero with original SDK, software GX and coupled-device replacements"
+      ],
+      "missing": [
+        "Implement and freeze the larger provider before A/B; do not rename a standalone donor executable"
+      ]
+    },
+    {
+      "id": "N02",
+      "system": "CPU",
+      "priority": 1,
+      "title": "Fixed native CPU/MEM1, inline FP and gather pipeline",
+      "status": "ab_recipe",
+      "sources": [
+        "src/firmware_cpu/CMakeLists.txt",
+        "tools/bios_module_build.py",
+        "tools/firmware_module.py"
+      ],
+      "evidence": "Complete BIOS module built; route344 uses it with zero fallback. Older partial gains are not a current matched comparison.",
+      "ab": {
+        "control": {
+          "firmware_cpu": "reference"
+        },
+        "candidate": {
+          "firmware_cpu": "module"
+        }
+      },
+      "contracts": [
+        "cpu",
+        "memory",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset"
+      ],
+      "metrics": [
+        "process_cpu_ms_per_field",
+        "vi_fields_per_second",
+        "CPU storage spills",
+        "module size/startup"
+      ],
+      "scenarios": [
+        "Both variants execute reset/BS1 and reach the same menu fields",
+        "Alias, exception, IRQ/deadline and owner handoff preserve guest state"
+      ],
+      "missing": [
+        "WW combined firmware/DOL/REL module is parked and unqualified"
+      ]
+    },
+    {
+      "id": "N03",
+      "system": "native callers",
+      "priority": 1,
+      "title": "Native BIOS font/GX/math service group",
+      "status": "ab_recipe",
+      "sources": [
+        "src/firmware_services/bridge.c",
+        "tools/firmware_services.py"
+      ],
+      "evidence": "17 guarded caller entries replace compiled instruction streams. Original native bodies remain buildable; module storage optimizations stay on in both variants.",
+      "ab": {
+        "control": {
+          "firmware_services": "original"
+        },
+        "candidate": {
+          "firmware_services": "sdk"
+        }
+      },
+      "contracts": [
+        "sdk",
+        "cpu",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options"
+      ],
+      "metrics": [
+        "process_cpu_ms_per_field",
+        "native service calls",
+        "vi_fields_per_second"
+      ],
+      "scenarios": [
+        "Font layout, glyph/quad output, matrix outputs and FIFO order",
+        "Invalid code/input/alias and short budgets decline before writes; terminal FIFO error propagates"
+      ],
+      "missing": []
+    },
+    {
+      "id": "N04",
+      "system": "native callers",
+      "priority": 2,
+      "title": "Validate native-call identity once per code generation",
+      "status": "needs_implementation",
+      "sources": [
+        "src/firmware_services/bridge.c",
+        "src/cpu/ipl_font.c",
+        "src/cpu/write_epoch.c",
+        "src/recompcore/module.c"
+      ],
+      "evidence": "Repeated live-code checks exist; their current cost is not isolated. Code/alias writes can invalidate a cached binding.",
+      "ab": {
+        "control": "Existing per-call hash and exact code checks",
+        "candidate": "Generation-qualified native binding with complete write/alias invalidation"
+      },
+      "contracts": [
+        "sdk",
+        "memory",
+        "rel"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "code hash bytes/call",
+        "validation CPU time",
+        "process_cpu_ms_per_field"
+      ],
+      "scenarios": [
+        "Modify a bound code byte then call; replacement must decline",
+        "Same address new image, alias change, DMA write and page boundary all invalidate"
+      ],
+      "missing": [
+        "Cost attribution and a generation-cache differential fixture"
+      ]
+    },
+    {
+      "id": "N05",
+      "system": "CPU",
+      "priority": 3,
+      "title": "Larger static blocks and optimized semantic emission",
+      "status": "reassess",
+      "sources": [
+        "tools/firmware_blocks.py",
+        "src/recompcore/native_firmware.c"
+      ],
+      "evidence": "Native block-budget/return-range module built and real BIOS routes pass with no interpreter/misses. Paced Card ~54.85 fields/s with underruns; Options ~59.66 without underruns. Interleaved timing samples show modest or load-sensitive improvement, not full-speed qualification.",
+      "ab": {
+        "control": "Original compiled blocks",
+        "candidate": "Prepared blocks or materially broader native superblocks"
+      },
+      "contracts": [
+        "blocks",
+        "cpu"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset"
+      ],
+      "metrics": [
+        "dispatches/field",
+        "CPU time/field",
+        "binary size/build time"
+      ],
+      "scenarios": [
+        "Budget just before/at/after each boundary, conditional returns and refunds",
+        "External/decrementer exception and MMIO observation leave exact continuation"
+      ],
+      "missing": [
+        "New attribution selecting a useful code-generation change; prepared host path requires reference CPU, not the current module"
+      ]
+    },
+    {
+      "id": "N06",
+      "system": "CPU/REL",
+      "priority": 2,
+      "title": "Direct calls, continuation and live REL binding",
+      "status": "parked_title",
+      "sources": [
+        "tools/native_rels.py",
+        "src/recompcore/rel.c",
+        "src/recompcore/module.c"
+      ],
+      "evidence": "Direct calls, operand binding and checked/observed REL implementations exist; prior alternating tests did not establish all proposed wins. BIOS does not exercise REL.",
+      "ab": {
+        "control": "Checked live-REL native module",
+        "candidate": "Observed REL/code-lifetime native module with direct continuations"
+      },
+      "contracts": [
+        "rel",
+        "cpu",
+        "memory"
+      ],
+      "workloads": [
+        "ww-outset",
+        "ww-transitions",
+        "additional-title"
+      ],
+      "metrics": [
+        "native dispatch/verification CPU",
+        "game updates/sec",
+        "REL link/unlink stalls"
+      ],
+      "scenarios": [
+        "Load same REL at changed bases, unlink/relink/overwrite and return into nested equal-LR frames",
+        "Reject stale linked bytes without interpreter fallback"
+      ],
+      "missing": [
+        "Title work is parked; final combined module and fixed scene/transition fixture required"
+      ]
+    },
+    {
+      "id": "N07",
+      "system": "CPU/compiler",
+      "priority": 3,
+      "title": "Compiler profile, LTO/PGO and optional host ISA",
+      "status": "needs_implementation",
+      "sources": [
+        "src/firmware_cpu/CMakeLists.txt",
+        "tools/native_build.py",
+        "tools/native_title.py"
+      ],
+      "evidence": "Donor O2, no SLP and LLVM17 tuning already retained. More code or longer compilation is acceptable only with better built runtime.",
+      "ab": {
+        "control": "Portable current compiler profile",
+        "candidate": "One explicitly identified compiler/LTO/PGO/ISA package"
+      },
+      "contracts": [
+        "cpu",
+        "sdk",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "additional-title"
+      ],
+      "metrics": [
+        "CPU time/work",
+        "startup/RSS/binary size",
+        "generation/build cost"
+      ],
+      "scenarios": [
+        "FP/paired-single edge outputs and exception state",
+        "Universal fallback compiles and runs; unsupported ISA never executes"
+      ],
+      "missing": [
+        "Supported explicit build choice, training provenance and representative other-host validation"
+      ]
+    },
+    {
+      "id": "N08",
+      "system": "memory",
+      "priority": 1,
+      "title": "Observe whole caller spans instead of each scalar access",
+      "status": "needs_implementation",
+      "sources": [
+        "src/recompcore/memory_access.c",
+        "tools/native_memory.py",
+        "tools/firmware_services.py"
+      ],
+      "evidence": "Guarded scalar memory paths remain. Larger native caller spans may remove repeated lookup/guard/endian work without giving CPU readers stale bytes.",
+      "ab": {
+        "control": "Current guarded native accesses",
+        "candidate": "Qualified native span/bulk operation and coarser safe observation boundary"
+      },
+      "contracts": [
+        "memory",
+        "sdk",
+        "gpu",
+        "io"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset"
+      ],
+      "metrics": [
+        "guards and materialized bytes/work",
+        "CPU time/work",
+        "false-positive owner checks"
+      ],
+      "scenarios": [
+        "Unaligned/cross-page/cross-owner spans and cached pointer reuse after GPU overwrite",
+        "CPU, DMA, DSP, debug and partial overwrite see required bytes with reservation/write notifications"
+      ],
+      "missing": [
+        "Implement caller-boundary API and differential scalar/span fixture; never simply disable guards"
+      ]
+    },
+    {
+      "id": "N09",
+      "system": "memory",
+      "priority": 2,
+      "title": "Eager direct native memory versus deferred guarded memory",
+      "status": "parked_title",
+      "sources": [
+        "tools/native_memory.py",
+        "tools/native_rels.py",
+        "docs/PROVIDER-SUBSTITUTION.md"
+      ],
+      "evidence": "Existing title eager module showed a bounded provisional gain on an eager host. Current BIOS module is guarded only; eager CPU cannot use deferred GPU ownership.",
+      "ab": {
+        "control": "Guarded CPU plus eager copies",
+        "candidate": "Eager CPU plus identical eager copies"
+      },
+      "contracts": [
+        "memory",
+        "gpu",
+        "workflow"
+      ],
+      "workloads": [
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "CPU time/update",
+        "game updates/sec",
+        "readback/copy cost"
+      ],
+      "scenarios": [
+        "Reject eager CPU with resident/streamed/composed host",
+        "Both eager-copy variants expose exact bytes to every caller"
+      ],
+      "missing": [
+        "Fresh title preparation and final workflow validation; assess complete eager package against guarded/resident separately"
+      ]
+    },
+    {
+      "id": "N10",
+      "system": "memory/textures",
+      "priority": 2,
+      "title": "Publication generations instead of repeated texture hashing",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/guest_memory_dirty.c",
+        "src/native_services/gx.cpp",
+        "src/recompcore/memory_watch.c"
+      ],
+      "evidence": "Hash and GPU-visible publication choices exist. Host write-watch is another experiment with no established gain; do not conflate it with publication epochs.",
+      "ab": {
+        "control": {
+          "memory_cache": "hash"
+        },
+        "candidate": {
+          "memory_cache": "visible"
+        }
+      },
+      "contracts": [
+        "memory",
+        "gpu"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "texture hashes/bytes",
+        "epoch hits",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "CPU write plus DCBST/DCBF, DMA store and GPU copy invalidate the appropriate view",
+        "TLUT writes and cached pointer reuse cannot return old texture pixels"
+      ],
+      "missing": [
+        "Final dynamic-texture title qualification remains parked"
+      ]
+    },
+    {
+      "id": "N11",
+      "system": "scheduling",
+      "priority": 1,
+      "title": "Independent cached device deadlines and targeted observations",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/device_domains.c",
+        "src/recompcore/scheduler.c",
+        "src/recompcore/machine.c"
+      ],
+      "evidence": "Build-selected coupled and independent implementations function; prior bundles were load-confounded or failed to demonstrate gains.",
+      "ab": {
+        "control": {
+          "service_stack": "coupled"
+        },
+        "candidate": {
+          "service_stack": "independent"
+        }
+      },
+      "contracts": [
+        "scheduler",
+        "audio",
+        "fifo",
+        "io"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "device services/credit",
+        "scheduler CPU",
+        "CPU time/work",
+        "audio underruns"
+      ],
+      "scenarios": [
+        "Zero-distance deadline, masked/unmasked IRQ and dirty deadline refresh",
+        "VI observes actual audio/GPU dependencies; MMIO does not advance unrelated domains"
+      ],
+      "missing": []
+    },
+    {
+      "id": "N12",
+      "system": "scheduling",
+      "priority": 2,
+      "title": "Native idle/poll fast-forward and SDK context scheduling",
+      "status": "needs_implementation",
+      "sources": [
+        "src/cpu/ipl_wait.c",
+        "src/recompcore/machine.c",
+        "docs/DONOR-COMPARISON.md"
+      ],
+      "evidence": "Maintained IPL wait helper exists. SA2B host-thread baton and gcn-recomp context bindings are alternatives, not proof of our hot cost.",
+      "ab": {
+        "control": "Current native guest polling/context routines",
+        "candidate": "Identified idle/context caller provider advancing only to an actual observable event"
+      },
+      "contracts": [
+        "scheduler",
+        "cpu",
+        "io",
+        "audio"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "poll iterations/context saves",
+        "CPU time/work",
+        "input/IRQ latency"
+      ],
+      "scenarios": [
+        "Incoming SI/DI/DSP/PE/decrementer event wakes exactly once",
+        "Modified wait loop, interrupt masking, pending zero-delta event decline safely"
+      ],
+      "missing": [
+        "Identify hot native callers and code variants; create event-by-event polling/provider comparison"
+      ]
+    },
+    {
+      "id": "N13",
+      "system": "FIFO/scheduling",
+      "priority": 1,
+      "title": "Owner translation versus tiny FIFO worker handoffs",
+      "status": "ab_recipe",
+      "sources": [
+        "src/native_services/fifo_worker.hpp",
+        "src/native_services/gx.cpp"
+      ],
+      "evidence": "Owner translation reduced wait attribution in profiles, but prior paced checks still failed. Aurora render worker remains active in both variants.",
+      "ab": {
+        "control": {
+          "gx_worker": "threaded"
+        },
+        "candidate": {
+          "gx_worker": "synchronous"
+        }
+      },
+      "contracts": [
+        "fifo",
+        "gpu",
+        "streamed",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset"
+      ],
+      "metrics": [
+        "handoffs/field",
+        "owner/worker waits",
+        "CPU time/work",
+        "draws/work"
+      ],
+      "scenarios": [
+        "Copies with no following PE command, idle progress and bounded queue backpressure",
+        "Blocked publisher, failure and shutdown never deadlock; snapshot resources before CPU resumes"
+      ],
+      "missing": []
+    },
+    {
+      "id": "N14",
+      "system": "GX observation",
+      "priority": 1,
+      "title": "Cooperative CP/PE/VI observations instead of full barriers",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/graphics.c",
+        "tests/test_recompcore_async_pe.c"
+      ],
+      "evidence": "CP no-raster-fence is implemented. Public gx-sync selects a larger CP/PE/VI group; this recipe must not be described as isolated CP-only measurement.",
+      "ab": {
+        "control": {
+          "gpu_copies": "eager",
+          "gx_sync": "barrier",
+          "gx_worker": "threaded"
+        },
+        "candidate": {
+          "gpu_copies": "eager",
+          "gx_sync": "cooperative",
+          "gx_worker": "threaded"
+        }
+      },
+      "contracts": [
+        "fifo",
+        "gpu",
+        "scheduler"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset"
+      ],
+      "metrics": [
+        "fences by cause",
+        "wait CPU/wall time",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "CP ring/control/status reflect owner progress while raster copy remains pending",
+        "PE read/W1C/finish/token and current EFB peek preserve bytes, IRQs and terminal failures"
+      ],
+      "missing": []
+    },
+    {
+      "id": "N15",
+      "system": "GPU ownership/VI",
+      "priority": 1,
+      "title": "Sliced GPU display ownership with native mixed VI and exact demand reads",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/graphics.c",
+        "src/native_services/gx.cpp",
+        "src/native_services/gpu_bridge.cpp"
+      ],
+      "evidence": "Native sliced display ownership removes partial-publication downloads: real route2156->0, total maps2163->13; every timed candidate interval has zero materializations. Four early pairs favor candidate under variable heavy load, but final same-source copy-owner-only Card pair is +3.21% throughput/0.43% CPU savings (small/provisional). Whole owner builds/boots while retaining composed VI and all other services. Exact byte-oracle, real GPU and machine masking/VI/PE checks pass. Cadence/audio remains failed.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "whole"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced"
+        }
+      },
+      "contracts": [
+        "memory",
+        "fifo",
+        "gpu",
+        "streamed",
+        "sliced"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "CPU time/work",
+        "VI fields/sec",
+        "materializations/bytes",
+        "native scanouts",
+        "audio underruns"
+      ],
+      "scenarios": [
+        "Crop/stride, CPU-owned bands, reversed generations, overlapping writes and unowned fallback",
+        "PE completion leaves bytes deferred until real CPU/DMA/debug read; compare actual final GPU pixels"
+      ],
+      "missing": [
+        "Normal guest cadence/audio and owner endurance acceptance remain open.",
+        "Precise performance attribution under comparable load; final same-source small result is neutral/inconclusive.",
+        "Larger native firmware/GX service and draw/packet pipeline remains a measured target.",
+        "Games remain parked/untested; no game qualification."
+      ],
+      "measurement": {
+        "date": "2026-10-27",
+        "status": "work_removal_verified_runtime_gains_provisional",
+        "kind": "firmware_menu",
+        "report": "docs/BIOS-LOAD-RESULTS.md",
+        "raw": "G:/Temp/Codex/gcnllr/diagnostics/services352-owner-providers/campaign-results.json",
+        "promote": false
+      }
+    },
+    {
+      "id": "N16",
+      "system": "GPU ownership",
+      "priority": 2,
+      "title": "Resident copy/texture group versus eager materialization",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/resident_memory.c",
+        "src/native_services/owned_texture.inc",
+        "src/native_services/owned_texture.hpp"
+      ],
+      "evidence": "Immutable display/tiled generations and observation barriers exist; previous readback reductions did not always improve complete runtime.",
+      "ab": {
+        "control": {
+          "gpu_copies": "eager",
+          "gx_sync": "barrier"
+        },
+        "candidate": {
+          "gpu_copies": "resident",
+          "gx_sync": "barrier"
+        }
+      },
+      "contracts": [
+        "memory",
+        "gpu",
+        "fifo"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "materializations/bytes",
+        "GPU view hits",
+        "CPU time/work",
+        "GPU memory"
+      ],
+      "scenarios": [
+        "Partial overlap, full overwrite, stride padding, eviction, failure and reentrant observation",
+        "Exact supported format views and reinterpretation decline to real bytes"
+      ],
+      "missing": []
+    },
+    {
+      "id": "N17",
+      "system": "GPU textures",
+      "priority": 2,
+      "title": "Generalized native texture/TLUT conversion and immutable views",
+      "status": "needs_implementation",
+      "sources": [
+        "src/native_services/texture_encode.hpp",
+        "src/native_services/texture_readback.cpp",
+        "src/native_services/owned_texture.inc"
+      ],
+      "evidence": "Qualified native tiled views already participate in resident group. Broader conversions and remaining synchronous observations need separate attribution.",
+      "ab": {
+        "control": "Current decode/encode/materialize paths",
+        "candidate": "Additional identity-qualified GPU/host format conversion or retained view"
+      },
+      "contracts": [
+        "gpu",
+        "memory"
+      ],
+      "workloads": [
+        "gpu-formats",
+        "bios-card",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "conversion CPU/GPU time",
+        "texture upload/readback bytes",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Each GX format and TLUT type with odd sizes, mip levels, tiling and quantization",
+        "CPU rewrite, palette rewrite, same-address replacement and unsupported reinterpretation"
+      ],
+      "missing": [
+        "Separate candidate selector and per-format independent expectations beyond existing qualified views"
+      ]
+    },
+    {
+      "id": "N18",
+      "system": "GX preparation",
+      "priority": 1,
+      "title": "Immutable draw/shader/uniform plans instead of repeated preparation",
+      "status": "needs_implementation",
+      "sources": [
+        "src/native_services/gx.cpp",
+        "src/native_services/adapt_window.cmake"
+      ],
+      "evidence": "DrawPlan translation is native already; repeated preparation/state checks remain possible costs. Whole-plan reuse is a stronger boundary than local flag tuning.",
+      "ab": {
+        "control": "Current per-draw preparation",
+        "candidate": "Generation-keyed immutable pipeline/state plans with explicit dirty causes"
+      },
+      "contracts": [
+        "gpu",
+        "fifo"
+      ],
+      "workloads": [
+        "gpu-formats",
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "additional-title"
+      ],
+      "metrics": [
+        "draw preparation CPU",
+        "plans reused",
+        "pipeline/uniform creations",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Change one BP/XF/CP field and texture/TLUT generation at a time; required plan parts update",
+        "Lighting/TEV/fog/depth/blend changes and state-only commands preserve same output"
+      ],
+      "missing": [
+        "Current cost attribution, candidate provider and state-mutation differential fixture"
+      ]
+    },
+    {
+      "id": "N19",
+      "system": "GX geometry",
+      "priority": 2,
+      "title": "Native vertex/index decoding and topology batches",
+      "status": "needs_implementation",
+      "sources": [
+        "src/native_services/gx.cpp",
+        "src/native_services/fifo.c"
+      ],
+      "evidence": "GXCore prepares geometry for Aurora. A larger reusable decoder/batch may avoid repeated per-vertex interpretation; no current gain is established.",
+      "ab": {
+        "control": "Current GXCore geometry path",
+        "candidate": "Prepared vertex-format decoder/index jobs with portable fallback"
+      },
+      "contracts": [
+        "gpu",
+        "memory",
+        "fifo"
+      ],
+      "workloads": [
+        "gpu-formats",
+        "bios-card",
+        "ww-outset",
+        "additional-title"
+      ],
+      "metrics": [
+        "decode CPU/vertex",
+        "indices/allocations",
+        "draw calls/work",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Direct/index8/index16 attributes, normals/colors/texcoords, matrix indices and array strides",
+        "Display-list mutation, primitive restart/degenerate topology, draw order and vertex-array DMA writes"
+      ],
+      "missing": [
+        "Representative vertex-format corpus and selectable candidate; any title PCs stay in title package"
+      ]
+    },
+    {
+      "id": "N20",
+      "system": "FIFO",
+      "priority": 2,
+      "title": "Larger gather/ring/packet handoffs without redundant parsing",
+      "status": "needs_implementation",
+      "sources": [
+        "src/cpu/fifo_submit.c",
+        "src/recompcore/graphics.c",
+        "src/native_services/fifo_worker.hpp"
+      ],
+      "evidence": "Gather batching and incremental trace drain already exist. Further full-pipeline fusion should target actual remaining copies/parses rather than repeat earlier unproven microchanges.",
+      "ab": {
+        "control": "Current FIFO quantum and translation handoff",
+        "candidate": "Larger immutable FIFO entry/packet batch and reusable storage"
+      },
+      "contracts": [
+        "fifo",
+        "memory",
+        "gpu"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset"
+      ],
+      "metrics": [
+        "FIFO bytes copied",
+        "parses/handoffs",
+        "allocations/work",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Ring wrap, split command operands, partial gathers, display lists and no following PE token",
+        "20,000 ordered tokens cannot be dropped/reordered by incremental draining"
+      ],
+      "missing": [
+        "Distinct candidate and a fixed-stream scalar/batched comparison of all observable commands"
+      ]
+    },
+    {
+      "id": "N21",
+      "system": "GPU cache/startup",
+      "priority": 3,
+      "title": "Shader/pipeline/texture cache and asynchronous preparation",
+      "status": "needs_fixture",
+      "sources": [
+        "src/native_services/gx.cpp",
+        "tools/native_services_build.py"
+      ],
+      "evidence": "Per-session caches are currently isolated. Functional route elapsed time includes shader startup and must not be reported as steady throughput.",
+      "ab": {
+        "control": "Current identified cold and warm cache paths",
+        "candidate": "Identified precompile/cache/preparation policy with same shader work"
+      },
+      "contracts": [
+        "gpu",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-options",
+        "ww-transitions",
+        "additional-title"
+      ],
+      "metrics": [
+        "cold/warm startup",
+        "compile stalls",
+        "p95/p99 frame intervals",
+        "cache/RSS size"
+      ],
+      "scenarios": [
+        "Cache empty, warm, stale identity and corrupt entry",
+        "First use of unseen TEV/vertex/material state produces correct pixels without dropped work"
+      ],
+      "missing": [
+        "Explicit reproducible cold/warm cache fixture and candidate policy"
+      ]
+    },
+    {
+      "id": "N22",
+      "system": "graphics substitution",
+      "priority": 1,
+      "title": "Software LLE graphics replacement with other optimizations retained",
+      "status": "ab_recipe",
+      "sources": [
+        "src/software_gx/provider.c",
+        "src/software_gx/sdl_display.cpp",
+        "docs/PROVIDER-SUBSTITUTION.md"
+      ],
+      "evidence": "Software/original-SDK/coupled/eager route338 boots real Card; this recipe changes only graphics service group and holds SDK/CPU/scheduler fixed.",
+      "ab": {
+        "control": {
+          "graphics": "software",
+          "gpu_copies": "eager",
+          "gx_sync": "barrier",
+          "memory_cache": "hash"
+        },
+        "candidate": {
+          "graphics": "aurora",
+          "gpu_copies": "eager",
+          "gx_sync": "barrier",
+          "memory_cache": "hash"
+        }
+      },
+      "contracts": [
+        "software",
+        "gpu",
+        "fifo",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset"
+      ],
+      "metrics": [
+        "observable copy/peek/IRQ results",
+        "actual image differences",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Same FIFO through independent software and native graphics; separate known chroma/filter policy differences",
+        "Keep fixed native CPU, SDK and DSP HLE; no double FIFO consumption or foreign CPU"
+      ],
+      "missing": [
+        "Representative format coverage and final actual visual/audio check; slower LLE is allowed"
+      ]
+    },
+    {
+      "id": "N23",
+      "system": "audio/DSP",
+      "priority": 1,
+      "title": "DSP HLE versus static-native DSP correctness floor",
+      "status": "ab_recipe",
+      "sources": [
+        "src/native_dsp/hle_engine.cpp",
+        "src/native_dsp/lle_engine.cpp",
+        "src/native_audio/audio.c",
+        "tools/dsp_aot.py"
+      ],
+      "evidence": "Common AI/ARAM/AID supports both; prior BIOS/title strict AOT routes passed with zero fallback. Final BIOS package repeat remains open.",
+      "ab": {
+        "control": {
+          "dsp": "aot"
+        },
+        "candidate": {
+          "dsp": "hle"
+        }
+      },
+      "contracts": [
+        "audio",
+        "dsp",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "DSP CPU/cycle budget",
+        "PCM count/hash",
+        "mailbox/DMA completion",
+        "audio underruns"
+      ],
+      "scenarios": [
+        "32/48kHz, halt/reset, partial mailbox access, IRQ masks/W1C and ARAM/AI/AID boundaries",
+        "Microcode upload changes identity; AOT executes positive native instructions and zero interpreter/misses"
+      ],
+      "missing": [
+        "Supply matching private DSP catalog/ROM identities; HLE calls are not DSP instruction retirement"
+      ]
+    },
+    {
+      "id": "N24",
+      "system": "audio/DSP",
+      "priority": 2,
+      "title": "Larger native DSP blocks or identity-qualified protocol/mixer",
+      "status": "needs_implementation",
+      "sources": [
+        "tools/dsp_aot.py",
+        "src/native_dsp/lle_engine.cpp",
+        "src/native_dsp/hle_engine.cpp",
+        "docs/DONOR-COMPARISON.md"
+      ],
+      "evidence": "AOT DSP already exists; another interpreter-to-native claim would be false. SA2B AX cannot replace BIOS/JAudio indiscriminately; explicit microcode identification is required.",
+      "ab": {
+        "control": "Current AOT or supported HLE protocol, separately labelled",
+        "candidate": "Native block/mixer replacement for identified microcode"
+      },
+      "contracts": [
+        "dsp",
+        "audio",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "additional-title"
+      ],
+      "metrics": [
+        "DSP CPU/sample",
+        "PCM output",
+        "dispatches",
+        "CPU time/work"
+      ],
+      "scenarios": [
+        "Re-upload same/different microcode, IDMA-out and mailbox reset",
+        "Compare PCM and externally observable mail/DMA/IRQ effects against static-native floor"
+      ],
+      "missing": [
+        "Profile DSP share first, implement selector, per-microcode corpus and unknown-code rejection"
+      ]
+    },
+    {
+      "id": "N25",
+      "system": "audio delivery",
+      "priority": 1,
+      "title": "Native PCM production/transport and pacing boundary",
+      "status": "needs_implementation",
+      "sources": [
+        "src/native_audio/audio.c",
+        "src/recompcore/audio_host.cpp",
+        "src/recompcore/machine.c"
+      ],
+      "evidence": "Observed crackle correlates with guest underproduction; a larger buffer cannot fix slow simulation. Separate queue/callback costs once throughput exists.",
+      "ab": {
+        "control": "Current same-rate PCM producer/host transport",
+        "candidate": "Block/native transport or corrected event batching with same emulated samples"
+      },
+      "contracts": [
+        "audio",
+        "dsp",
+        "scheduler"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "PCM frames/guest second",
+        "queue depth",
+        "underruns/missing bytes/drops",
+        "callback CPU"
+      ],
+      "scenarios": [
+        "Resume/refill reported separately; steady interval at 32/48kHz has no starvation",
+        "Slow guest, burst production, pause/resume and device reset preserve normal sample rate without time stretching"
+      ],
+      "missing": [
+        "Matched paced production trace selecting transport versus simulation issue; candidate depends on that result"
+      ]
+    },
+    {
+      "id": "N26",
+      "system": "disc/loading",
+      "priority": 2,
+      "title": "Native DI/media/apploader/DOL/REL loading service",
+      "status": "parked_title",
+      "sources": [
+        "src/recompcore/firmware.c",
+        "src/recompcore/apploader.c",
+        "src/recompcore/rel.c",
+        "src/recompcore/peripherals.c"
+      ],
+      "evidence": "Actual retail loading exists. No current evidence that host media IO is the dominant steady-state BIOS obstacle.",
+      "ab": {
+        "control": "Current ordered real-device/media loading",
+        "candidate": "Cached/batched native read/decode pipeline retaining completion and memory effects"
+      },
+      "contracts": [
+        "io",
+        "memory",
+        "rel"
+      ],
+      "workloads": [
+        "ww-transitions",
+        "ww-outset"
+      ],
+      "metrics": [
+        "loading CPU/wall/IO",
+        "bytes read",
+        "first controllable update",
+        "steady cadence separately"
+      ],
+      "scenarios": [
+        "Disc insertion/removal/error, unaligned DMA and interrupt completion",
+        "Real retail apploader bytes, DOL entry, BSS and REL relocation/unload effects"
+      ],
+      "missing": [
+        "Title work parked; representative load/error fixtures and selectable candidate"
+      ]
+    },
+    {
+      "id": "N27",
+      "system": "EXI/SI/persistence",
+      "priority": 3,
+      "title": "Native card/RTC/input service spans",
+      "status": "needs_implementation",
+      "sources": [
+        "src/recompcore/card.c",
+        "src/recompcore/peripherals.c",
+        "src/recompcore/firmware.c"
+      ],
+      "evidence": "Maintained low-level EXI/card/SI implementations already run; batching is useful only if actual calls dominate card-screen CPU.",
+      "ab": {
+        "control": "Current register/byte device operations",
+        "candidate": "Identified native transaction service with same caller-visible effects"
+      },
+      "contracts": [
+        "io",
+        "scheduler",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "transactions/field",
+        "CPU time/work",
+        "input latency",
+        "save/reload integrity"
+      ],
+      "scenarios": [
+        "Partial transactions, command cancellation, status/error and interrupt order",
+        "Disposable card save and fresh-process reload; original card SHA unchanged; RTC/input state captured"
+      ],
+      "missing": [
+        "Attribute card-screen device cost, native transaction candidate and differential trace fixture"
+      ]
+    },
+    {
+      "id": "N28",
+      "system": "host overhead",
+      "priority": 2,
+      "title": "Production bookkeeping, allocations, locks and redundant copies",
+      "status": "needs_implementation",
+      "sources": [
+        "src/recompcore/machine.c",
+        "src/recompcore/debug.cpp",
+        "src/native_services/gx.cpp",
+        "tools/profile_native.py"
+      ],
+      "evidence": "Debug execution-state observations synchronize services, and diagnostics can perturb timing. Existing bounded frame-time buffering avoids per-frame disk writes.",
+      "ab": {
+        "control": "Current production build with identical required counters",
+        "candidate": "Measured bookkeeping/allocation reduction or immutable publication snapshot"
+      },
+      "contracts": [
+        "workflow",
+        "fifo",
+        "memory"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset"
+      ],
+      "metrics": [
+        "allocation/lock/copy CPU",
+        "RSS growth",
+        "CPU time/work",
+        "diagnostic perturbation"
+      ],
+      "scenarios": [
+        "Terminal failures still reach caller with tracing disabled",
+        "Counters and captures retain native/miss/work evidence; optional histories do not run when unused"
+      ],
+      "missing": [
+        "Current attribution, explicit production candidate and low-perturbation timing fixture"
+      ]
+    },
+    {
+      "id": "N29",
+      "system": "combined package",
+      "priority": 1,
+      "title": "Coherent optimized package versus maintained native control",
+      "status": "ab_recipe",
+      "sources": [
+        "tools/recompcore_build.py",
+        "docs/BIOS-NATIVE-PIPELINE.md"
+      ],
+      "evidence": "Compare compatible changes together, then subdivide only if regression; do not require a runtime round per small change. This is a labelled package, not attribution to one flag.",
+      "ab": {
+        "control": {
+          "firmware_cpu": "reference",
+          "firmware_services": "original",
+          "service_stack": "coupled",
+          "gpu_copies": "eager",
+          "gx_sync": "barrier",
+          "gx_worker": "threaded",
+          "memory_cache": "hash"
+        },
+        "candidate": {
+          "gpu_copies": "composed"
+        }
+      },
+      "contracts": [
+        "cpu",
+        "sdk",
+        "scheduler",
+        "memory",
+        "fifo",
+        "gpu",
+        "audio",
+        "io",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "CPU time/work",
+        "guest cadence/headroom",
+        "p95/p99 frame times",
+        "audio delivery"
+      ],
+      "scenarios": [
+        "Same real reset/IPL and controls, then original-SDK, software-GX, AOT-DSP and coupled-service substitutions one group at a time",
+        "Final combined floor and representative mixed builds preserve observable results; no runtime switching required"
+      ],
+      "missing": [
+        "WW routes parked; no final normal-speed BIOS/audio acceptance yet"
+      ]
+    },
+    {
+      "id": "N30",
+      "system": "title kernels",
+      "priority": 3,
+      "title": "Optional title-only kernels after reusable paths",
+      "status": "parked_title",
+      "sources": [
+        "tools/native_title.py",
+        "docs/DONOR-COMPARISON.md"
+      ],
+      "evidence": "Donor math/J3D/skinning groups already borrowed. Game PCs/layouts, projection/task tags and hardcoded timing must not silently become console behavior.",
+      "ab": {
+        "control": "Original native title bodies and identical generalized providers",
+        "candidate": "One optional measured title-package kernel"
+      },
+      "contracts": [
+        "sdk",
+        "cpu",
+        "workflow"
+      ],
+      "workloads": [
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "game updates/sec",
+        "kernel CPU",
+        "animation/camera behavior"
+      ],
+      "scenarios": [
+        "Same native state and output memory under supported inputs; invalid code/layout declines",
+        "Title binding absent on BIOS and other games; general runtime has no title addresses"
+      ],
+      "missing": [
+        "Title work parked; identify hot routines and prepare scene-specific differential fixtures before implementation"
+      ]
+    },
+    {
+      "id": "N31",
+      "system": "GPU submission/ownership",
+      "priority": 1,
+      "title": "Ordered in-packet display encoding and resource publication",
+      "status": "ab_recipe",
+      "sources": [
+        "src/native_services/gpu_bridge.cpp",
+        "src/native_services/ordered_encode.inc",
+        "src/native_services/ordered_effects.hpp",
+        "src/native_services/gx.cpp"
+      ],
+      "evidence": "Batched in-packet copy encoding, immutable resource publication without a worker join and one-handoff blocking completion implemented. Current-source segmented/whole and batched/sliced builds boot Card; GPU batched/whole, filter/clear/halo, early reads, mixed VI, texture/overwrite and ordering pass. Ten reset routes retain zero CPU/DSP interpreter/misses and unchanged source cards. Loaded720-field pairs: Card throughput+13.68/+6.77%,CPU savings9.99/2.61%; Options throughput+14.81%,CPU saving9.60%. Candidate publication joins0 and timed materializations0. Paced Card29.51->34.92VIHz still515underruns each. Not quiet-host/full-speed/game qualification. Frozen-baseline measurements include all three fixes; current-source N31 isolates packet/publication because one-handoff completion is shared. Evidence docs/BIOS-LOAD-RESULTS.md and private diagnostics/services354-batched-submission/campaign-results.json.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "segmented"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "batched"
+        }
+      },
+      "contracts": [
+        "fifo",
+        "gpu",
+        "streamed",
+        "sliced",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats",
+        "ww-outset",
+        "ww-transitions"
+      ],
+      "metrics": [
+        "CPU time/work",
+        "guest VI cadence",
+        "packet submissions and publication joins",
+        "audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "Early CPU observation before PE submits the actual producer and preserves stride padding",
+        "Multiple recorded generations and copy-clear/filter parameters retain immutable preclear bytes",
+        "PE completion follows all earlier GPU work and propagates terminal failures",
+        "Native mixed VI and later CPU reads preserve newer GPU and CPU bytes"
+      ],
+      "missing": [
+        "Full-speed and paced audio qualification; WW remains parked"
+      ]
+    },
+    {
+      "id": "N32",
+      "system": "Native firmware and GPU presentation",
+      "priority": 1,
+      "title": "Observed native MEM1 stores and queued in-packet VI",
+      "status": "ab_recipe",
+      "sources": [
+        "tools/firmware_services.py",
+        "src/firmware_services/bridge.c",
+        "src/native_services/gpu_bridge.cpp",
+        "src/native_services/ordered_encode.inc",
+        "tests/test_firmware_services_access.c"
+      ],
+      "evidence": "Four same-source configurations build and boot;16 real BIOS routes have zero CPU/DSP interpreter/misses and unchanged source cards. Actual exact-binary GPU contracts cover queued VI/transient input/geometry/mixed rows, early CPU reads, filters/clears/textures and queued+whole ownership. Native effects pass checked/spans. Explicit VI joins3602->0, call~0.9-1.0ms->0.07ms. Initial Card bundle pairs+8.2/+11.0pct throughput, laterneutral with greater CPU cost; Options changes direction with load. Isolated spans small/mixed, no convincing win. Queued VI isolates+4.4pct Card throughput butnear-neutralCPU; exact total gain unqualified. Both pacedCardfail~39.2-39.5VIHz,513/510underruns. End timing includes real GPU scanout observation, not credited queued work. No default/title/game qualification. docs/BIOS-LOAD-RESULTS.md and diagnostics/services355-native-present/campaign-results.json retain all raw/package/identity/load/contract evidence.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "batched",
+          "firmware_access": "checked"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_access": "spans"
+        }
+      },
+      "contracts": [
+        "gpu",
+        "streamed",
+        "sliced",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats"
+      ],
+      "metrics": [
+        "completed rendered guest fields/sec",
+        "process CPU ms/field",
+        "frame times",
+        "audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "Mixed CPU/GPU scanout captures source lifetimes and preserves ordering",
+        "Resize and shutdown drain borrowed presentation resources",
+        "Pending GPU RAM, rejected writes, aliases, MMIO, journals and reservations match checked access",
+        "The benchmark includes its final framebuffer observation"
+      ],
+      "missing": [
+        "Quiet matched-host gain qualification; full-speed BIOS and paced audio; games remain parked"
+      ]
+    },
+    {
+      "id": "N33",
+      "system": "Native CPU",
+      "priority": 1,
+      "title": "Actual donor lean prepaid native blocks",
+      "status": "ab_recipe",
+      "sources": [
+        "tools/firmware_blocks.py",
+        "tools/firmware_module.py",
+        "tests/test_firmware_blocks.py"
+      ],
+      "evidence": "Built and checked: Card CPU time/work reduced5.7/7.3pct in two pairs; paced Card43.78VIHz/490underruns fails; Options60.42/0. No title qualification.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "reference"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "lean"
+        }
+      },
+      "contracts": [
+        "cpu",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats"
+      ],
+      "metrics": [
+        "completed guest fields/sec",
+        "process CPU ms/field",
+        "frame times",
+        "steady-state audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "Native observations, refund continuations and exit PCs retain the caller contract",
+        "Original bodies remain available for short budgets and unsupported transforms"
+      ],
+      "missing": [
+        "Full-speed BIOS/no-underrun validation; Wind Waker remains parked"
+      ]
+    },
+    {
+      "id": "N34",
+      "system": "GPU completion",
+      "priority": 1,
+      "title": "Immutable owned-generation PE completion",
+      "status": "ab_recipe",
+      "sources": [
+        "src/native_services/gx.cpp",
+        "src/native_services/gpu_bridge.cpp",
+        "tests/test_ordered_effects.cpp"
+      ],
+      "evidence": "Physical/owned copies and actual GPU contracts passed initial binaries; fully asynchronous prototype removed1.76ms completion service but did not qualify Card. Current provider additionally awaits host encoding acknowledgement before PE; requires fresh measurement. No default promotion.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "lean",
+          "gx_completion": "physical"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "lean",
+          "gx_completion": "owned"
+        }
+      },
+      "contracts": [
+        "gpu",
+        "streamed",
+        "sliced",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats"
+      ],
+      "metrics": [
+        "completed guest fields/sec",
+        "process CPU ms/field",
+        "frame times",
+        "steady-state audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "PE is ordered after host encoding acknowledgement; late errors remain terminal",
+        "GPU consumers use queue order; actual CPU/DMA/EFB reads wait and preserve overwritten bytes"
+      ],
+      "missing": [
+        "Full-speed BIOS/no-underrun validation; Wind Waker remains parked"
+      ]
+    },
+    {
+      "id": "N35",
+      "system": "Native CPU memory",
+      "priority": 1,
+      "title": "Donor lean RAM observations and deadline elimination",
+      "status": "reassess",
+      "sources": [
+        "tools/firmware_blocks.py",
+        "tools/native_memory_ownership.py",
+        "tests/test_memory_access.py",
+        "tests/test_firmware_blocks.py"
+      ],
+      "evidence": "Built native RAM package and exact guarded/refund contracts pass, but matched interleaved Card samples showed no qualified gain and sometimes higher CPU cost. Not promoted; raw 359/360 samples retained. Reassess rather than accumulating tuning.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "lean",
+          "gx_completion": "physical"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "lean-memory",
+          "gx_completion": "physical"
+        }
+      },
+      "contracts": [
+        "cpu",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats"
+      ],
+      "metrics": [
+        "completed guest fields/sec",
+        "process CPU ms/field",
+        "frame times",
+        "steady-state audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "Quiet ordinary RAM omits bookkeeping while pending GPU RAM observes original CIA/suffix",
+        "Deadline refunds, aliases, cross-page accesses, journals and reservations retain their actual effects"
+      ],
+      "missing": [
+        "Full-speed BIOS/no-underrun validation; Wind Waker remains parked"
+      ]
+    },
+    {
+      "id": "N36",
+      "system": "Native BIOS GX",
+      "priority": 1,
+      "title": "Whole-function native register replay and batched FIFO",
+      "status": "reassess",
+      "sources": [
+        "tools/firmware_native_gx.py",
+        "third_party/bluewake/scripts/windows/native_gx_gen.py",
+        "third_party/bluewake/cmake/composite/native_gx_run.h",
+        "tests/test_firmware_native_gx.c"
+      ],
+      "evidence": "Original AOT oracle accepts 11 captures exactly and 3 decline safely. Same-turn integration is implemented, deadline queries pure. Two interleaved Card pairs mixed/inconclusive; paced Card and Options still underrun under saturated host. Not promoted. Reassess larger native/service pipeline adoption before more local tuning.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "behaviour",
+          "gx_completion": "owned",
+          "firmware_services": "sdk"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "behaviour",
+          "gx_completion": "owned",
+          "firmware_services": "native-gx"
+        }
+      },
+      "contracts": [
+        "cpu",
+        "workflow",
+        "gpu",
+        "streamed",
+        "sliced"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options",
+        "gpu-formats"
+      ],
+      "metrics": [
+        "completed guest fields/sec",
+        "main CPU cycles/field",
+        "steady-state audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "Exact architectural registers, full MEM1, FIFO and cycle charges against original AOT",
+        "Insufficient budget or unsupported path declines without effects",
+        "Deadline queries remain side-effect free; native functions resume in the same native turn"
+      ],
+      "missing": [
+        "Full-speed BIOS/no-underrun validation; Wind Waker remains parked"
+      ]
+    },
+    {
+      "id": "N37",
+      "system": "Native VI/SI observation",
+      "priority": 1,
+      "title": "Deadline-backed native register reads without repeated video catch-up",
+      "status": "ab_recipe",
+      "sources": [
+        "src/recompcore/machine.c",
+        "src/recompcore/device_domains.c",
+        "include/gcnllr/recompcore_video_read.h",
+        "tests/test_native_video_reads.c"
+      ],
+      "evidence": "Actual LLE VI/SI differential fixture200000reads retains values/deadlines/IRQ/poll/field traces;200000->1819servicecalls. Same-source normal A/B hosts built; real reset and unprofiled cadence/audio validation pending.",
+      "ab": {
+        "control": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "behaviour",
+          "firmware_services": "sdk",
+          "gx_completion": "owned",
+          "service_stack": "independent"
+        },
+        "candidate": {
+          "gpu_copies": "composed",
+          "copy_owner": "sliced",
+          "gx_submission": "queued",
+          "firmware_cpu": "module",
+          "firmware_blocks": "behaviour",
+          "firmware_services": "sdk",
+          "gx_completion": "owned",
+          "service_stack": "native-video"
+        }
+      },
+      "contracts": [
+        "video",
+        "scheduler",
+        "workflow"
+      ],
+      "workloads": [
+        "bios-card",
+        "bios-options"
+      ],
+      "metrics": [
+        "completed guest fields/sec",
+        "main CPU cycles/field",
+        "video service calls",
+        "audio underruns",
+        "actual framebuffer comparisons"
+      ],
+      "scenarios": [
+        "HBEAM reads use exact guest timestamp; due halfline/field/IRQ/SI events retire before reads",
+        "SI read-to-clear RDST and IRQ effects retained; timing writes keep full observation",
+        "No guest clock changes or interpreter, no dropped simulation"
+      ],
+      "missing": [
+        "Full-speed BIOS/no-underrun qualification; WW parked"
+      ]
+    }
+  ]
+}

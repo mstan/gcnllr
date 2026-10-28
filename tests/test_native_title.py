@@ -95,12 +95,21 @@ class FlowBoundary:
         elif name == 'native_dol.py':
             tool.write(value('--out') / 'module-system.json', {'schema': 1, 'original_producer': str(value('--producer-receipt'))})
         elif name == 'native_rels.py':
-            dll = put(value('--build-directory') / 'gGZLE01_recomp.dll', b'native module')
             memory = argv[argv.index('--memory-mode') + 1]
             if self.tamper == 'module-memory':
                 memory = 'eager' if memory == 'guarded' else 'guarded'
-            tool.write(value('--out') / 'built.json', {'module': str(dll), 'sha256': tool.sha(dll),
-                'rel_adaptation': {'module_memory': {'mode': memory}}})
+            tool.write(value('--out')/'native-rels.json',{'module_memory':{'mode':memory}})
+            if '--build-directory' in argv:
+                dll=put(value('--build-directory')/'gGZLE01_recomp.dll',b'native module')
+                tool.write(value('--out')/'built.json',{'module':str(dll),'sha256':tool.sha(dll),
+                    'rel_adaptation':{'module_memory':{'mode':memory}}})
+        elif name == 'firmware_module_build.py':
+            dll=put(value('--build-directory')/'gGZLE01_recomp.dll',b'shared BIOS/title module')
+            memory=tool.read(value('--rels')/'native-rels.json')['module_memory']['mode']
+            if self.tamper=='firmware-module-memory':memory='wrong-policy'
+            tool.write(value('--out')/'built.json',{'module':str(dll),'sha256':tool.sha(dll),
+                'configuration':{'cpu_memory':memory,'firmware_cpu':'module',
+                                 'firmware_blocks':argv[argv.index('--blocks')+1]}})
         elif name == 'recompcore_firmware.py':
             generated = self.work / 'recompcore-system/firmware-test/native/generated'
             put(generated / 'generated.h')
@@ -116,7 +125,20 @@ class FlowBoundary:
             runtime = put(exe.parent / 'SDL3.dll', b'fixture runtime')
             configuration = {key: argv[argv.index(flag) + 1] for key, flag in (
                 ('graphics', '--graphics'), ('gpu_copies', '--gx-copies'),
+                ('render_pipeline', '--render-pipeline'),
+                ('vertex_preparation', '--vertex-preparation'),
+                ('copy_owner','--copy-owner'),
+                ('gx_submission','--gx-submission'),
+                ('gx_completion','--gx-completion'),
                 ('scheduler', '--scheduler'), ('native_rel', '--native-rel'), ('dsp', '--dsp'),
+                ('service_stack','--service-stack'),
+                ('gx_worker','--gx-worker'),
+                ('firmware_blocks','--firmware-blocks'),
+                ('firmware_services','--firmware-services'),
+                ('firmware_timing','--firmware-timing'),
+                ('firmware_access','--firmware-access'),
+                ('firmware_sampler','--firmware-sampler'),
+                ('firmware_cpu','--firmware-cpu'),
                 ('memory_cache', '--memory-cache'), ('sdk', '--sdk'))}
             configuration['title_math'] = '--title-math' in argv
             if self.tamper == 'host-providers':
@@ -241,12 +263,42 @@ class Fixture(unittest.TestCase):
         self.args.gx_copies, self.args.scheduler = 'resident', 'lagged'
         result = self.flow()
         self.assertEqual(result['inputs']['providers'], dict(cpu_memory='guarded', graphics='aurora',
-            gpu_copies='resident', scheduler='lagged', native_rel='checked', dsp='hle',
-            memory_cache='visible', sdk='hle', title_math=False))
+            gpu_copies='resident',copy_owner='whole',gx_submission='segmented',gx_completion='physical', scheduler='lagged', native_rel='checked', dsp='hle',
+            memory_cache='visible', sdk='hle', title_math=False,service_stack='coupled',render_pipeline='retail',vertex_preparation='planned',firmware_sampler='reference',gx_worker='synchronous',firmware_blocks='reference',firmware_services='original',firmware_timing='strict',firmware_access='checked',firmware_cpu='reference'))
         for command in FlowBoundary.instances[0].commands:
             if command[0] == 'recompcore_build.py':
                 self.assertEqual(command[command.index('--gx-copies') + 1], 'resident')
                 self.assertEqual(command[command.index('--scheduler') + 1], 'lagged')
+
+    def test_streamed_group_rejects_unobserved_cpu_before_generation(self):
+        self.args.gx_copies='streamed';self.args.memory_mode='eager'
+        with self.assertRaisesRegex(ValueError,'requires guarded CPU memory and Aurora'):
+            self.flow()
+        self.assertEqual(FlowBoundary.instances,[])
+
+    def test_independent_streamed_group_reaches_build_and_receipt(self):
+        self.args.service_stack='independent';self.args.gx_copies='streamed';self.args.gx_worker='synchronous';self.args.firmware_blocks='prepared';self.args.firmware_services='sdk'
+        result=self.flow()
+        self.assertEqual(result['inputs']['providers']['service_stack'],'independent')
+        self.assertEqual(result['inputs']['providers']['gpu_copies'],'streamed')
+        self.assertEqual(result['inputs']['providers']['gx_worker'],'synchronous')
+        self.assertEqual(result['inputs']['providers']['firmware_blocks'],'prepared')
+        self.assertEqual(result['inputs']['providers']['firmware_services'],'sdk')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--service-stack')+1],'independent')
+                self.assertEqual(command[command.index('--gx-copies')+1],'streamed')
+                self.assertEqual(command[command.index('--gx-worker')+1],'synchronous')
+                self.assertEqual(command[command.index('--firmware-blocks')+1],'prepared')
+                self.assertEqual(command[command.index('--firmware-services')+1],'sdk')
+
+    def test_native_video_group_reaches_host_and_receipt(self):
+        self.args.service_stack='native-video'
+        result=self.flow()
+        self.assertEqual(result['inputs']['providers']['service_stack'],'native-video')
+        commands=[c for c in FlowBoundary.instances[0].commands if c[0]=='recompcore_build.py']
+        self.assertTrue(commands)
+        for command in commands:self.assertEqual(command[command.index('--service-stack')+1],'native-video')
 
     def test_actual_module_and_host_receipts_must_match_requested_group(self):
         for tamper, message in (('module-memory', 'CPU memory policy'), ('host-providers', 'host providers')):
@@ -257,6 +309,40 @@ class Fixture(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.flow()
 
+    def test_shared_firmware_module_is_built_once_and_used_by_real_probe_boundary(self):
+        self.args.firmware_cpu='module';self.args.firmware_services='sdk'
+        result=self.flow();commands=FlowBoundary.instances[0].commands
+        rel=next(row for row in commands if row[0]=='native_rels.py')
+        self.assertNotIn('--build-directory',rel)
+        self.assertEqual(sum(row[0]=='firmware_module_build.py' for row in commands),1)
+        self.assertEqual(result['module_receipt']['path'],str(self.work/'recompcore-system/firmware-module/built.json'))
+        for row in commands:
+            if row[0]=='recompcore_build.py':self.assertEqual(row[row.index('--firmware-cpu')+1],'module')
+        self.assertEqual(result['inputs']['providers']['firmware_cpu'],'module')
+
+    def test_wrong_shared_module_memory_policy_rejected_before_native_probes(self):
+        self.args.firmware_cpu='module';FlowBoundary.tamper='firmware-module-memory'
+        with self.assertRaisesRegex(ValueError,'firmware module differs'):self.flow()
+        self.assertEqual(FlowBoundary.instances[0].built,0)
+
+    def test_lean_native_module_uses_the_normal_producer_and_host_identity(self):
+        self.args.firmware_cpu='module';self.args.firmware_services='sdk';self.args.firmware_blocks='lean'
+        result=self.flow();commands=FlowBoundary.instances[0].commands
+        module=next(c for c in commands if c[0]=='firmware_module_build.py')
+        self.assertEqual(module[module.index('--blocks')+1],'lean')
+        self.assertEqual(result['inputs']['providers']['firmware_blocks'],'lean')
+        for c in commands:
+            if c[0]=='recompcore_build.py':self.assertEqual(c[c.index('--firmware-blocks')+1],'lean')
+
+    def test_observed_lean_memory_uses_the_module_producer(self):
+        self.args.firmware_cpu='module';self.args.firmware_blocks='lean-memory'
+        result=self.flow();commands=FlowBoundary.instances[0].commands
+        module=next(c for c in commands if c[0]=='firmware_module_build.py')
+        self.assertEqual(module[module.index('--blocks')+1],'lean-memory')
+        self.assertEqual(result['inputs']['providers']['firmware_blocks'],'lean-memory')
+        for c in commands:
+            if c[0]=='recompcore_build.py':self.assertEqual(c[c.index('--firmware-blocks')+1],'lean-memory')
+
     def test_exact_pin_and_clean_tree_reject_before_any_producer(self):
         for replies in (['b' * 40, ''], ['a' * 40, ' M tools/native_title.py\n']):
             with self.subTest(replies=replies), patch.object(tool.subprocess, 'check_output', side_effect=replies):
@@ -264,6 +350,77 @@ class Fixture(unittest.TestCase):
                     tool.build(self.args, FlowBoundary)
         self.assertEqual(FlowBoundary.instances, [])
         self.assertFalse(self.work.exists())
+
+    def test_composed_group_selects_owner_translation_and_observed_memory(self):
+        self.args.gx_copies='composed';self.args.gx_worker='threaded'
+        result=self.flow()
+        self.assertEqual(result['inputs']['providers']['gpu_copies'],'composed')
+        self.assertEqual(result['inputs']['providers']['copy_owner'],'sliced')
+        self.assertEqual(result['inputs']['providers']['gx_worker'],'synchronous')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--gx-copies')+1],'composed')
+                self.assertEqual(command[command.index('--gx-worker')+1],'synchronous')
+        self.args.work_root=self.root/'unobserved';self.args.memory_mode='eager'
+        with self.assertRaisesRegex(ValueError,'requires guarded CPU memory and Aurora'):self.flow()
+        self.assertFalse(self.args.work_root.exists())
+
+    def test_whole_copy_floor_keeps_composed_graphics(self):
+        self.args.gx_copies='composed';self.args.copy_owner='whole'
+        result=self.flow();providers=result['inputs']['providers']
+        self.assertEqual(providers['copy_owner'],'whole')
+        self.assertEqual(providers['gpu_copies'],'composed')
+        self.assertEqual(providers['graphics'],'aurora')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--copy-owner')+1],'whole')
+
+    def test_batched_submission_keeps_whole_copy_floor(self):
+        self.args.gx_copies='composed';self.args.copy_owner='whole';self.args.gx_submission='batched'
+        providers=self.flow()['inputs']['providers']
+        self.assertEqual(providers['copy_owner'],'whole')
+        self.assertEqual(providers['gx_submission'],'batched')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--gx-submission')+1],'batched')
+
+    def test_batched_submission_requires_composed_ownership(self):
+        self.args.gx_submission='batched';self.args.gx_copies='eager'
+        with self.assertRaisesRegex(ValueError,'submission requires composed graphics'):self.flow()
+
+    def test_queued_submission_and_native_spans_use_normal_workflow(self):
+        self.args.gx_copies='composed';self.args.copy_owner='whole';self.args.gx_submission='queued'
+        self.args.firmware_services='sdk';self.args.firmware_access='spans'
+        providers=self.flow()['inputs']['providers']
+        self.assertEqual(providers['copy_owner'],'whole')
+        self.assertEqual(providers['gx_submission'],'queued')
+        self.assertEqual(providers['firmware_access'],'spans')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--gx-submission')+1],'queued')
+                self.assertEqual(command[command.index('--firmware-access')+1],'spans')
+
+    def test_native_spans_require_the_native_service_group(self):
+        self.args.firmware_access='spans'
+        with self.assertRaisesRegex(ValueError,'require native SDK'):self.flow()
+
+    def test_owned_completion_keeps_other_provider_choices(self):
+        self.args.gx_copies='composed';self.args.copy_owner='whole'
+        self.args.gx_submission='queued';self.args.gx_completion='owned'
+        providers=self.flow()['inputs']['providers']
+        self.assertEqual(providers['gx_completion'],'owned')
+        self.assertEqual(providers['copy_owner'],'whole')
+        for command in FlowBoundary.instances[0].commands:
+            if command[0]=='recompcore_build.py':
+                self.assertEqual(command[command.index('--gx-completion')+1],'owned')
+
+    def test_owned_completion_requires_observed_graphics(self):
+        self.args.gx_completion='owned'
+        with self.assertRaisesRegex(ValueError,'Owned completion requires composed graphics'):self.flow()
+
+    def test_sliced_owner_rejects_an_incompatible_copy_group(self):
+        self.args.copy_owner='sliced';self.args.gx_copies='eager'
+        with self.assertRaisesRegex(ValueError,'requires composed'):self.flow()
 
     def test_disc_and_existing_output_rejected_without_generating(self):
         put(self.disc, b'wrong revision')

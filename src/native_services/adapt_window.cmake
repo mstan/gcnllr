@@ -97,7 +97,7 @@ if(_gcnllr_pipeline_offset EQUAL -1)
   message(FATAL_ERROR "Pinned native GX pipeline adaptation differs")
 endif()
 string(REPLACE "${_gcnllr_hash}"
-  "#ifdef AURORA_ENABLE_GXCORE\n  if constexpr (std::is_same_v<PipelineConfig, gxcore::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal && (config.depthOnly == 2u || ubershader_mode() == 0))\n      priority = PipelinePriority::Blocking;\n  }\n#endif\n  ${_gcnllr_hash}"
+  "if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal) priority = PipelinePriority::Blocking;\n  }\n#ifdef AURORA_ENABLE_GXCORE\n  if constexpr (std::is_same_v<PipelineConfig, gxcore::PipelineConfig>) {\n    if (priority == PipelinePriority::Normal && (config.depthOnly == 2u || ubershader_mode() == 0))\n      priority = PipelinePriority::Blocking;\n  }\n#endif\n  ${_gcnllr_hash}"
   _gcnllr_pipeline "${_gcnllr_pipeline}")
 string(PREPEND _gcnllr_pipeline "#include <type_traits>\n")
 set(_gcnllr_pipeline_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/pipeline_cache.cpp")
@@ -418,6 +418,14 @@ string(REPLACE "void queue_palette_conv(tex_palette_conv::ConvRequest req) {" [=
 void queue_palette_conv(tex_palette_conv::ConvRequest req) {]=]
   _gcnllr_common "${_gcnllr_common}")
 set(_gcnllr_common_path "${CMAKE_BINARY_DIR}/gcnllr-services/adapted/common.cpp")
+set(_gcnllr_encode_anchor "void queue_palette_conv(tex_palette_conv::ConvRequest req) {")
+string(FIND "${_gcnllr_common}" "${_gcnllr_encode_anchor}" _gcnllr_encode_offset)
+if(_gcnllr_encode_offset LESS 0)
+  message(FATAL_ERROR "Pinned ordered native encoding boundary differs")
+endif()
+string(REPLACE "${_gcnllr_encode_anchor}"
+  "#include \"${CMAKE_CURRENT_LIST_DIR}/ordered_encode.inc\"\n${_gcnllr_encode_anchor}"
+  _gcnllr_common "${_gcnllr_common}")
 file(CONFIGURE OUTPUT "${_gcnllr_common_path}" CONTENT "${_gcnllr_common}" @ONLY)
 get_target_property(_gcnllr_gx_sources aurora_gx SOURCES)
 list(REMOVE_ITEM _gcnllr_gx_sources lib/gfx/common.cpp)

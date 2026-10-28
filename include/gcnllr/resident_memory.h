@@ -61,6 +61,19 @@ GcnResidentMemory* gcn_resident_memory_create(const GcnResidentMemoryConfig*);
  * are discarded only when the new publication can commit successfully. */
 bool gcn_resident_memory_publish(GcnResidentMemory*,uint64_t token,
                                  const GcnResidentRows*,uint64_t* generation);
+/* Build-selected display ownership: retain untouched pieces of dense copies
+ * instead of downloading a partially replaced image. The materializer MUST
+ * use next_span below; original destination/source geometry remains intact.
+ * Without GCNLLR_RESIDENT_SLICES this is the ordinary whole-copy floor. */
+bool gcn_resident_memory_publish_slices(GcnResidentMemory*,uint64_t token,
+                                      const GcnResidentRows*,uint64_t* generation);
+/* First still-owned interval inside [offset,offset+size) for this token.
+ * Owner-thread query, including from a materialization callback. Never write
+ * outside these intervals: newer GPU results and CPU bytes may occupy holes.
+ * Returning false means no live interval, not an error for a retired token. */
+bool gcn_resident_memory_next_span(const GcnResidentMemory*,uint64_t token,
+                                  uint32_t offset,uint32_t size,
+                                  uint32_t* first,uint32_t* length);
 bool gcn_resident_memory_prepare_read(GcnResidentMemory*,uint32_t offset,uint32_t size);
 /* complete_overwrite promises every byte in the range WILL be overwritten
  * immediately after success, before any other access/publication. It permits
@@ -71,6 +84,9 @@ bool gcn_resident_memory_prepare_read(GcnResidentMemory*,uint32_t offset,uint32_
 bool gcn_resident_memory_prepare_write(GcnResidentMemory*,uint32_t offset,uint32_t size,
                                      bool complete_overwrite);
 bool gcn_resident_memory_flush(GcnResidentMemory*);
+/* Complete exactly this live token. A previously retired token is a no-op;
+ * never materialize a newer producer merely because its address overlaps. */
+bool gcn_resident_memory_complete(GcnResidentMemory*,uint64_t token);
 /* Failure leaves the manager, unresolved tokens and flags alive for retry.
  * Never expose stale RAM merely because flush/destroy failed. */
 bool gcn_resident_memory_destroy(GcnResidentMemory*);
@@ -90,7 +106,10 @@ bool gcn_resident_memory_pending(const GcnResidentMemory*,uint32_t offset,uint32
  * ownership is retained so a retry can reconstruct the entire copy.
  * Materialization writes bypass this manager's access barriers. Mutation,
  * preparation, flush and destroy are rejected during either callback. No
- * guest/foreign memory access may run from a callback. release cannot fail;
+ * guest/foreign memory access may run from a callback. For publish_slices,
+ * write only next_span's surviving intervals of those original rows, including
+ * on retry. Source offsets always refer to the unchanged original geometry.
+ * release cannot fail;
  * it runs exactly once after successful materialization or discard. */
 
 /* Queries copy metadata by value; token lifetime still ends at retirement.
@@ -98,6 +117,9 @@ bool gcn_resident_memory_pending(const GcnResidentMemory*,uint32_t offset,uint32
  * byte, excluding stride padding. Owner queries are also allowed during callbacks. */
 bool gcn_resident_memory_copy_at(const GcnResidentMemory*,uint32_t index,GcnResidentCopy*);
 bool gcn_resident_memory_find(const GcnResidentMemory*,uint32_t offset,GcnResidentCopy*);
+/* Exact owner-thread query of active bytes; unlike pending(), stride padding
+ * sharing a flagged page is excluded. Invalid ranges return true. */
+bool gcn_resident_memory_owned_range(const GcnResidentMemory*,uint32_t offset,uint32_t size);
 GcnResidentMemoryStats gcn_resident_memory_stats(const GcnResidentMemory*);
 GcnResidentError gcn_resident_memory_error(const GcnResidentMemory*);
 #ifdef __cplusplus

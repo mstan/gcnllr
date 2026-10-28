@@ -119,6 +119,11 @@ void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* f) {
     for(u32 slot=0;slot<2;slot++)gcn_native_card_close(f->cards[slot]);
     free(f);
 }
+u64 gcn_recompcore_firmware_deadline(const GcnRecompcoreFirmware* f,u64 cycles) {
+    if(!f || f->stats.persistence_failed || cycles<f->last_flush)return 1;
+    const u64 elapsed=cycles-f->last_flush;
+    return elapsed>=486000000ull?1:486000000ull-elapsed;
+}
 bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool force) {
     if(!f)return false;
     if(f->stats.persistence_failed)return false;

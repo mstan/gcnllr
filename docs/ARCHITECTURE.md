@@ -122,9 +122,12 @@ bodies, rather than interpreted or guessed from captured heap placement.
 The real loader still owns the bytes and relocation. Rebinding invalidates
 native eligibility; changed opcodes/register fields fail verification.
 
-`machine-native` is the developing build-selected GPU replacement. A dedicated
-service library borrows the donor's retail frontend, GXCore and Aurora renderer;
-it excludes the BlueWake executable and direct-title startup. The machine's
+`machine-native` uses the first-class build-selected Aurora GPU replacement. A
+dedicated service library adopts the donor's native command processor, geometry
+batches, resource bindings and Aurora renderer directly;
+it excludes the BlueWake executable and direct-title startup. The default native
+translation unit excludes the old packet frontend and GXCore state/vertex
+preparation. Shared GPU copy/presentation kernels remain useful. The machine's
 FIFO DMA ring feeds that frontend, and actual GPU copies write back through
 machine-owned MEM1 callbacks before PE completion. CPU, firmware, disc, cards,
 VI and DSP/audio remain owned by the real-boot machine. This is an implementation

@@ -50,6 +50,17 @@ public:
         changed_.notify_all();
         if(error)std::rethrow_exception(error);
     }
+    // Owner-only: pending device completions need progress even after the
+    // guest stops submitting FIFO bytes. Coalesce idle polls; never queue an
+    // unbounded stream of empty batches while a consumer/effect is blocked.
+    void poke() {
+        {std::lock_guard lock(mutex_);check();if(appended_!=parsed_)return;++appended_;}
+        work_.notify_one();
+    }
+    bool pending() {
+        std::lock_guard lock(mutex_);check();
+        return appended_!=parsed_ || bool(owner_effect_);
+    }
     void wait(bool flush=false) {
         uint64_t target;
         {

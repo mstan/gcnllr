@@ -4,12 +4,17 @@
  * No title startup, guest-RAM snapshot or interpreter is installed here.
  */
 #include "gcnllr/native_firmware.h"
+#if GCNLLR_FIRMWARE_SERVICES
+#include "gcnllr/firmware_services.h"
+#endif
 #include "gcnllr/native_module.h"
 #include "gcnllr/native_image.h"
 #include "gcnllr/recompcore_peripherals.h"
 #include "gcnllr/recompcore_graphics.h"
 #include "gcnllr/recompcore_clock.h"
 #include "gcnllr/recompcore_scheduler.h"
+#include "gcnllr/device_domains.h"
+#include "gcnllr/recompcore_video_read.h"
 #include "gcnllr/recompcore_debug.h"
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
 #include "gcnllr/native_audio_host.h"
@@ -27,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mmio_profile.h"
 
 typedef struct GcnNativeMachine {
     CPUState fallback_cpu;
@@ -35,6 +41,7 @@ typedef struct GcnNativeMachine {
     GcnRecompcoreFirmware* firmware;
     BluewakeCycleDomain clock;
     GcnNativeScheduler scheduler;
+    GcnDeviceDomains domains;
     DolInterrupts interrupts;
     GcnNativePeripherals peripherals;
     GcnNativeGraphics graphics;
@@ -64,9 +71,11 @@ typedef struct GcnNativeMachine {
     bool failed;
     bool bs1_transferred;
     bool title_entered;
+    bool firmware_gx_edge;
     u32 bs1_crc;
 } GcnNativeMachine;
 static GcnNativeMachine machine;
+static bool services_observe(GcnNativeMachine*,u32);
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
     if(gcn_native_graphics_prepare_memory(&m->graphics,offset,size,writing))return true;
@@ -135,8 +144,9 @@ static void cache_control(CPUState* cpu,u8 operation,u32 address,u32 cia) {
 static bool module_boundary(void* user,CPUState* cpu,u32 address) {
     (void)address;
     GcnNativeMachine* m=user;
-    return m->failed || cpu->exception || ((cpu->msr&PPC_MSR_EE) &&
-        (m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts)));
+    if(m->failed || cpu->exception || ((cpu->msr&PPC_MSR_EE) &&
+        (m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts))))return true;
+    return false;
 }
 /* Relative to the committed common device cursor, not guest TB. Keeping
  * the existing VI/SI, DSP/PCM/ARAM/AID and pending-GPU deadline group makes
@@ -152,15 +162,24 @@ static u64 device_deadline(void* user,u64 cursor) {
     return distance;
 }
 static bool scheduler_barrier(GcnNativeMachine* m) {
+#if GCNLLR_INDEPENDENT_SERVICES
+    return services_observe(m,GCN_DOMAIN_ALL);
+#else
     if(m->failed || !gcn_native_scheduler_barrier(&m->scheduler,m->clock.absolute_cycles)) {
         m->failed=true;m->cpu->exception|=PPC_EXC_PROGRAM;return false;
     }
     return true;
+#endif
 }
 static u64 deadline(const CPUState* cpu,void* user) {
     GcnNativeMachine* m=user;
     u64 distance=gcn_native_clock_deadline(&m->clock_registers);
-    const u64 devices=gcn_native_scheduler_deadline(&m->scheduler,m->clock.absolute_cycles);
+    const u64 devices=
+#if GCNLLR_INDEPENDENT_SERVICES
+        gcn_domains_deadline(&m->domains,m->clock.absolute_cycles);
+#else
+        gcn_native_scheduler_deadline(&m->scheduler,m->clock.absolute_cycles);
+#endif
     if(devices<distance)distance=devices;
     if(module_boundary(m,(CPUState*)cpu,cpu->pc))return 1u;
     return distance;
@@ -171,22 +190,105 @@ static int boot_dispatch(CPUState* cpu,u32 address) {
     u32 count;GcnNativeImage* images=gcn_native_apploader_images(&count);
     for(u32 i=0;i<count;i++)if(gcn_native_image_call(images+i,cpu))return 1;
 #endif
+#if GCNLLR_FIRMWARE_CPU_MODULE
+    if(!machine.title_entered) {
+#if GCNLLR_FIRMWARE_NATIVE_GX && !GCNLLR_FIRMWARE_INLINE_GX
+        /* Continue within this same native turn after an accelerated call.
+         * Service deadlines still bound it; a GX call alone must not run the
+         * full machine scheduler. Boundary predicates never retire code. */
+        for(;;) {
+            const bool handled=gcn_firmware_native_gx_call(cpu,cpu->pc);
+            if(handled && (module_boundary(&machine,cpu,cpu->pc) ||
+               (cpu->cycle_budget>0 && cpu->downcount<=-cpu->cycle_budget)))return 1;
+            machine.firmware_gx_edge=false;
+            const int native=gcn_native_module_firmware_call(machine.module);
+            if(native<0){machine.failed=true;return 1;}
+            if(native && machine.firmware_gx_edge)continue;
+            if(native || handled)return 1;
+            break;
+        }
+#else
+        const int native=gcn_native_module_firmware_call(machine.module);
+        if(native<0){machine.failed=true;return 1;}
+        if(native)return 1;
+#endif
+    }
+#endif
     return !machine.title_entered && gcn_native_firmware_dispatch(cpu);
 }
 static bool boot_boundary(void* user,CPUState* cpu,u32 address) {
     /* Real BS1 DMA handoff must return to the owner for its full byte check. */
     return address==0x81300000u || module_boundary(user,cpu,address);
 }
+#if GCNLLR_FIRMWARE_NATIVE_GX && !GCNLLR_FIRMWARE_INLINE_GX
+static bool firmware_boundary(void* user,CPUState* cpu,u32 address) {
+    if(boot_boundary(user,cpu,address))return true;
+    GcnNativeMachine* m=user;
+    m->firmware_gx_edge=!m->title_entered && gcn_firmware_native_gx_entry(address);
+    return m->firmware_gx_edge;
+}
+#endif
 /* Same observation contract as the ordinary gather MMIO path. The donor
  * drains its byte batch before other hardware access, edges and host returns. */
 static void module_gather_word(u64 value,u8 size) {
     if(machine.failed)return;
     if(!gcn_native_graphics_write(&machine.graphics,0xCC008000u,size,value) || machine.graphics.failed)machine.failed=true;
+#if GCNLLR_INDEPENDENT_SERVICES
+    gcn_domains_changed(&machine.domains,GCN_DOMAIN_GPU);
+#endif
 }
 static void module_gather_bytes(const u8* bytes,u32 size) {
     if(!machine.failed && !gcn_native_graphics_gather_bytes(&machine.graphics,bytes,size))machine.failed=true;
+#if GCNLLR_INDEPENDENT_SERVICES
+    gcn_domains_changed(&machine.domains,GCN_DOMAIN_GPU);
+#endif
 }
+#if GCNLLR_FIRMWARE_SERVICES
+static bool firmware_service_write(void* user,CPUState* cpu,u32 address,u32 size) {
+    GcnNativeMachine* m=user;
+    if(cpu!=m->cpu || !image_writing(m,address,size))return false;
+    image_written(m,address,size);dol_guest_memory_dirty_mark(address,size);return true;
+}
+#if GCNLLR_FIRMWARE_SPANS
+static bool firmware_service_prepare(void* user,CPUState* cpu,u32 address,u32 size) {
+    GcnNativeMachine* m=user;const u32 offset=address&0x1fffffffu;
+    if(cpu!=m->cpu || m->failed || m->graphics.failed || !cpu->ram ||
+       offset>cpu->ram_size || size>cpu->ram_size-offset)return false;
+    /* The native CPU and graphics owner share this pending-page map. Do not
+     * repeat the resident interval scan when no GPU bytes need preserving. */
+    if((gcn_native_memory_pending_range(offset,size) && !memory_prepare(m,offset,size,true)) ||
+       !gcn_native_module_prepare_write(m->module,address,size) ||
+       !gcn_memory_watch_prepare_write(m->memory_watch,offset,size))return false;
+    return true;
+}
+static bool firmware_service_commit(void* user,CPUState* cpu,u32 address,u32 size) {
+    GcnNativeMachine* m=user;
+    if(cpu!=m->cpu)return false;
+    image_written(m,address,size);dol_guest_memory_dirty_mark(address,size);return true;
+}
+#endif
+static bool firmware_service_fifo(void* user,CPUState* cpu,const u8* bytes,u32 size) {
+    GcnNativeMachine* m=user;
+    if(cpu!=m->cpu || !m->graphics.renderer)return false;
+    module_gather_bytes(bytes,size);return !m->failed;
+}
+#endif
 static void machine_cpu_free(GcnNativeMachine* m) {
+#if GCNLLR_FIRMWARE_CPU_MODULE
+    fprintf(stderr,"[system-firmware-module] native_calls=%llu owner_handoffs=%llu\n",
+        (unsigned long long)gcn_native_module_firmware_calls(m->module),
+        (unsigned long long)gcn_native_module_firmware_turns(m->module));
+#endif
+#if GCNLLR_FIRMWARE_SERVICES
+#if GCNLLR_LOCAL_FIRMWARE_SERVICES
+    const GcnFirmwareServicesApi* local_services=gcn_native_module_services(m->module);
+    fprintf(stderr,"[system-firmware-services] provider=module-native calls=%llu failed=%u\n",
+        (unsigned long long)(local_services?local_services->calls():0),local_services?local_services->failed():1);
+#else
+    fprintf(stderr,"[system-firmware-services] calls=%llu failed=%u\n",
+        (unsigned long long)gcn_firmware_services_calls(),gcn_firmware_services_failed());
+#endif
+#endif
     /* Any final DSP work can observe GPU-owned bytes. Stop it while the
      * renderer, MEM1 and module invalidation callbacks are still alive. */
     audio_stop(m);
@@ -240,6 +342,11 @@ static void field_present(void* user,double seconds) {
     (void)seconds;
     GcnNativeMachine* m=user;
     if (!m->graphics.renderer) return;
+#if GCNLLR_INDEPENDENT_SERVICES
+    /* Dependencies belong to actual scanout, not every VI beam step or SI
+     * register access. Those frequent observations keep their own cursor. */
+    if(!services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
+#endif
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
         !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
@@ -254,6 +361,7 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_NATIVE_DEBUG
 static void debug_state(void* user,GcnNativeDebugState* s) {
     GcnNativeMachine* m=user;
+    (void)services_observe(m,GCN_DOMAIN_ALL);
     s->dispatches=m->dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
     s->misses=m->native_misses;s->unsupported_instructions=m->unsupported_instructions;s->unsupported_io=m->unsupported_io;
     s->xfb_generation=m->graphics.xfb_generation;s->presents=m->host_graphics.presents;
@@ -287,11 +395,14 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
 #endif
 }
 static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
-    GcnNativeMachine* m=user;m->scripted_pad=*pad;m->scripted_input=enabled;
+    GcnNativeMachine* m=user;
+    if(!services_observe(m,GCN_DOMAIN_VIDEO))return;
+    m->scripted_pad=*pad;m->scripted_input=enabled;
     apply_pad(m,enabled ? pad : &m->host_graphics.pad);
 }
 static bool debug_disc(void* user,const char* path) {
     GcnNativeMachine* m=user;
+    if(!services_observe(m,GCN_DOMAIN_STORAGE))return false;
     if (path && !gcn_native_peripherals_mount(&m->peripherals,path)) return false;
     if (!path) gcn_native_peripherals_close(&m->peripherals);
     peripheral_irqs(m);return true;
@@ -299,6 +410,13 @@ static bool debug_disc(void* user,const char* path) {
 static bool debug_xfb(void* user,u32* a,u32* w,u32* h,u32* stride) {
     GcnNativeMachine* m=user;
     if (!m->graphics.renderer || !gcn_native_graphics_drain(&m->graphics)) return false;
+    /* A debugger capture is an actual rendered-frame observation, including
+     * any queued VI conversion/present. Do not count an unfinished frame as
+     * completed work merely because its guest XFB generation is available. */
+    if(m->graphics.renderer->capabilities&GCNLLR_NATIVE_GX_COMPLETED_SCANOUT) {
+        u32 pixel;
+        if(!m->graphics.renderer->peek(2,0,0,&pixel))return false;
+    }
     return gcn_vi_xfb_info(a,w,h,stride)!=0;
 }
 #endif
@@ -313,12 +431,86 @@ static bool advance_devices(void* user,u64 cycles) {
     gcn_vi_tick(m->clock.absolute_cycles);
     return !m->failed;
 }
+
+#if GCNLLR_INDEPENDENT_SERVICES
+static bool domain_advance(void* user,u32 domain,u64 elapsed,u64 now) {
+    GcnNativeMachine* m=user;
+    switch(domain) {
+    case GCN_DOMAIN_AUDIO:
+        return gcn_native_audio_advance(m->native_audio,elapsed) && audio_ok(m);
+    case GCN_DOMAIN_GPU:
+        return gcn_native_graphics_advance(&m->graphics,elapsed);
+    case GCN_DOMAIN_STORAGE:
+        return gcn_recompcore_firmware_flush(m->firmware,now,false);
+    case GCN_DOMAIN_VIDEO:
+        /* field_present observes its actual audio/GX dependencies. Beam/SI
+         * progress alone must not synchronize these unrelated domains. */
+        gcn_vi_tick(now);return !m->failed;
+    default:return false;
+    }
+}
+static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
+    GcnNativeMachine* m=user;
+    switch(domain) {
+    case GCN_DOMAIN_AUDIO:return gcn_native_audio_deadline(m->native_audio);
+    case GCN_DOMAIN_GPU:
+        /* The effect pump must also make progress when the guest submits no
+         * new FIFO bytes (pending maps/PE completion). Never gate it solely
+         * on batch_size as in the older combined scheduler. */
+        return m->graphics.renderer ? (m->graphics.elapsed<12288u?12288u-m->graphics.elapsed:1u):UINT64_MAX;
+    case GCN_DOMAIN_STORAGE:return gcn_recompcore_firmware_deadline(m->firmware,cursor);
+    case GCN_DOMAIN_VIDEO:return gcn_vi_deadline_distance(&m->video,cursor);
+    default:return 1;
+    }
+}
+static u32 io_domains(u32 address) {
+    if(address>=0x0C000000u && address<0x0D000000u)address|=0xC0000000u;
+    if((address>=0xCC005000u && address<0xCC005080u) ||
+       (address>=0xCC006C00u && address<0xCC006C40u))return GCN_DOMAIN_AUDIO;
+    if((address>=0xCC002000u && address<0xCC002100u) ||
+       (address>=0xCC006400u && address<0xCC006500u))return GCN_DOMAIN_VIDEO;
+    if((address>=0xCC006000u && address<0xCC006100u) ||
+       (address>=0xCC006800u && address<0xCC006900u))return GCN_DOMAIN_STORAGE;
+    if((address>=0xC8000000u && address<0xCC002000u) ||
+       (address>=0xCC008000u && address<0xCC008020u))return GCN_DOMAIN_GPU;
+    /* PI causes aggregate sources; unknown/shared MMIO stays conservative. */
+    return GCN_DOMAIN_ALL;
+}
+#endif
+static bool services_observe(GcnNativeMachine* m,u32 mask) {
+#if GCNLLR_INDEPENDENT_SERVICES
+    if(!m->failed && gcn_domains_observe(&m->domains,mask,m->clock.absolute_cycles))return true;
+    m->failed=true;m->cpu->exception|=PPC_EXC_PROGRAM;return false;
+#else
+    (void)mask;return scheduler_barrier(m);
+#endif
+}
+static bool services_observe_io(GcnNativeMachine* m,u32 address) {
+#if GCNLLR_INDEPENDENT_SERVICES
+    return services_observe(m,io_domains(address));
+#else
+    (void)address;return scheduler_barrier(m);
+#endif
+}
+static void services_changed(GcnNativeMachine* m,u32 address) {
+#if GCNLLR_INDEPENDENT_SERVICES
+    gcn_domains_changed(&m->domains,io_domains(address));
+#else
+    (void)m;(void)address;
+#endif
+}
 static void advance(CPUState* cpu, u64 cycles, void* user) {
     GcnNativeMachine* m=user;
     /* cycle_domain already removed the unexecuted suffix from this credit.
      * TB/DEC are immediate in both modes; device cursor uses absolute cycles. */
     gcn_native_clock_advance(&m->clock_registers,cpu,cycles);
-    if(!gcn_native_scheduler_credit(&m->scheduler,m->clock.absolute_cycles)) {
+    if(!
+#if GCNLLR_INDEPENDENT_SERVICES
+        gcn_domains_credit(&m->domains,m->clock.absolute_cycles)
+#else
+        gcn_native_scheduler_credit(&m->scheduler,m->clock.absolute_cycles)
+#endif
+    ) {
         m->failed=true;cpu->exception|=PPC_EXC_PROGRAM;
     }
 }
@@ -395,9 +587,23 @@ static u64 read_io(CPUState* cpu, u32 address, u8 size) {
         for (u8 i = 0; i < size; i++) value = (value << 8) | pointer[i];
         return value;
     }
+    if(mmio_profile_enabled)mmio_profile_record(address,cpu->pc,false);
     observe(cpu);
-    if(!scheduler_barrier(m))return 0;
+#if GCNLLR_NATIVE_VIDEO_READS
+    if(io_domains(address)==GCN_DOMAIN_VIDEO) {
+        if(!gcn_native_video_read_ready(&m->domains,&m->video,m->clock.absolute_cycles)) {
+            m->failed=true;cpu->exception|=PPC_EXC_PROGRAM;return 0;
+        }
+        value=read_register(cpu,address,size);
+        /* SI input reads may clear an IRQ, but do not move its poll deadline.
+         * A pre-read one-cycle IRQ budget is conservative until the next edge.
+         * No read here can create a newly earlier interrupt/deadline. */
+        return m->failed?0:value;
+    }
+#endif
+    if(!services_observe_io(m,address))return 0;
     value=read_register(cpu,address,size);
+    services_changed(m,address);
     bluewake_cycle_domain_rebudget(&m->clock,cpu);
     return m->failed?0:value;
 }
@@ -450,14 +656,17 @@ static void write_io(CPUState* cpu, u32 address, u64 value, u8 size) {
     /* Same donor gather fast path: FIFO bytes need no unrelated clock or
      * device observation per store. Ordered observations drain the batch. */
     const u32 io=canonical_io(address);
+    if(mmio_profile_enabled)mmio_profile_record(io,cpu->pc,true);
     if (io>=0xCC008000u && io<0xCC008020u) {
         gcn_native_graphics_write(&m->graphics,io,size,value);
+        services_changed(m,io);
         if (m->graphics.failed) m->failed=true;
         return;
     }
     observe(cpu);
-    if(!scheduler_barrier(m))return;
+    if(!services_observe_io(m,address))return;
     write_register(cpu,address,value,size);
+    services_changed(m,address);
     bluewake_cycle_domain_rebudget(&m->clock,cpu);
 }
 
@@ -555,6 +764,7 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 }
 
 int main(int argc, char** argv) {
+    mmio_profile_init();
     bool boot=false,hidden=false,muted=false,unpaced=false,start_paused=false;
     u16 debug_port=0;
     u64 dispatch_limit=5000000u,guest_seconds=8;
@@ -599,7 +809,9 @@ int main(int argc, char** argv) {
         char game_id[6];FILE* image=disc ? fopen(disc,"rb"):NULL;
         const bool identified=image && fread(game_id,1,sizeof(game_id),image)==sizeof(game_id);
         if(image)fclose(image);
-        if(!identified || !(machine.module=gcn_native_module_open(module_path,game_id))) {free(raw);return 2;}
+        machine.module=identified?gcn_native_module_open(module_path,game_id):
+            (!disc?gcn_native_module_open_bios(module_path,gcn_native_firmware_ipl_hash()):NULL);
+        if(!machine.module) {free(raw);return 2;}
         machine.cpu=gcn_native_module_cpu(machine.module);
     } else {
         machine.cpu=&machine.fallback_cpu;
@@ -703,12 +915,18 @@ int main(int argc, char** argv) {
         gcn_native_peripherals_close(&machine.peripherals);
         audio_stop(&machine);gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
     }
+#if GCNLLR_INDEPENDENT_SERVICES
+    if(!gcn_domains_init(&machine.domains,machine.clock.absolute_cycles,
+            domain_advance,domain_deadline,&machine))machine.failed=true;
+    fprintf(stderr,"[system-services] provider=%s fixed-build-selection=1 native-video-reads=%u\n",gcn_domains_identity(),GCNLLR_NATIVE_VIDEO_READS);
+#else
     const GcnNativeSchedulerMode scheduler_mode=GCNLLR_SCHEDULER_HLE?
         GCN_NATIVE_SCHEDULER_LAGGED:GCN_NATIVE_SCHEDULER_IMMEDIATE;
     if(!gcn_native_scheduler_init(&machine.scheduler,scheduler_mode,machine.clock.absolute_cycles,
             advance_devices,device_deadline,&machine))machine.failed=true;
     fprintf(stderr,"[system-scheduler] provider=%s fixed-build-selection=1\n",
         gcn_native_scheduler_identity(&machine.scheduler));
+#endif
     fprintf(stderr,"[system-native] audio-provider=common-AI/ARAM/AID dsp=%s\n",GCNLLR_DSP_PROVIDER_NAME);
     fprintf(stderr, "[system-native] reset pc=%08X ipl=%s cpu-abi=%u\n",
             cpu->pc, gcn_native_firmware_ipl_hash(), GXRUNTIME_CPU_ABI_VERSION);
@@ -718,6 +936,45 @@ int main(int argc, char** argv) {
         machine.graphics.renderer?module_gather_word:NULL,machine.graphics.renderer?module_gather_bytes:NULL,
         GCNLLR_NATIVE_SDK!=0,true,GCNLLR_TITLE_MATH_HLE!=0};
     gcn_native_module_set_fast_paths(machine.module,&fast);
+#if GCNLLR_FIRMWARE_SERVICES
+    const GcnFirmwareServices fs={&machine,firmware_service_write,firmware_service_fifo,
+#if GCNLLR_FIRMWARE_SPANS
+        firmware_service_prepare,firmware_service_commit
+#else
+        NULL,NULL
+#endif
+    };
+#if GCNLLR_LOCAL_FIRMWARE_SERVICES
+    const GcnFirmwareServicesApi* local_services=gcn_native_module_services(machine.module);
+    if(!local_services) {
+        fprintf(stderr,"[system-firmware-services] selected module-native provider missing or invalid\n");
+        machine.failed=true;
+    } else local_services->bind(machine.graphics.renderer?&fs:NULL);
+    fprintf(stderr,"[system-firmware-services] provider=module-native fixed-CPU-MEM1=1 board-effects=callbacks\n");
+#else
+    gcn_firmware_services_bind(machine.graphics.renderer?&fs:NULL);
+    fprintf(stderr,"[system-firmware-services] provider=BIOS-SDK caller group original-native-fallback=1 batched-writes=%u\n",GCNLLR_FIRMWARE_SPANS);
+#endif
+#else
+    fprintf(stderr,"[system-firmware-services] provider=original native BIOS bodies\n");
+#endif
+/* Bind the immutable execution provider to this same CPU/MEM1 before reset
+ * starts retiring. Unsupported addresses retain their original static bodies. */
+#if GCNLLR_FIRMWARE_CPU_MODULE
+    if(!gcn_native_module_firmware_bind(machine.module,gcn_native_firmware_ipl_hash(),
+#if GCNLLR_FIRMWARE_SERVICES
+            gcn_firmware_services_call
+#else
+            NULL
+#endif
+    ,
+#if GCNLLR_FIRMWARE_NATIVE_GX && !GCNLLR_FIRMWARE_INLINE_GX
+    firmware_boundary
+#else
+    boot_boundary
+#endif
+    ,&machine)){fprintf(stderr,"[system-native] required firmware execution module is unavailable\n");machine.failed=true;}
+#endif
     if (debug_port) {
 #ifdef GCNLLR_NATIVE_DEBUG
         const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb};
@@ -762,7 +1019,7 @@ int main(int argc, char** argv) {
         bluewake_cycle_domain_begin_turn(&machine.clock, cpu);
         bluewake_cycle_domain_prepare_dispatch(&machine.clock, cpu);
         bool dispatched=false;
-        if(gcn_native_module_call(machine.module)) {
+        if(!dispatched && gcn_native_module_call(machine.module)) {
             dispatched=true;
             if(!machine.title_entered) {
                 machine.title_entered=true;
@@ -796,9 +1053,23 @@ int main(int argc, char** argv) {
             machine.native_misses++;
             machine.failed = true;
         }
+#if GCNLLR_FIRMWARE_SERVICES
+#if GCNLLR_LOCAL_FIRMWARE_SERVICES
+        if(!local_services || local_services->failed())machine.failed=true;
+#else
+        if(gcn_firmware_services_failed())machine.failed=true;
+#endif
+#endif
         machine.dispatches++;
         bluewake_cycle_domain_end_turn(&machine.clock, cpu);
+#if GCNLLR_INDEPENDENT_SERVICES
+        /* end_turn has already credited every earned cycle and delivered due
+         * events. Unrelated devices may retain lag until their own deadline
+         * or observation; do not reintroduce a whole-machine barrier here. */
+        if(machine.domains.dirty && !gcn_domains_credit(&machine.domains,machine.clock.absolute_cycles))machine.failed=true;
+#else
         (void)scheduler_barrier(&machine);
+#endif
         /* Architectural exceptions continue into guest-installed native
          * vectors. Only actual unsupported work/terminal failures stop us. */
         if (!machine.failed && dol_interrupts_external_pending(&machine.interrupts) &&
@@ -811,11 +1082,22 @@ int main(int argc, char** argv) {
         if (!machine.failed) gcn_native_clock_deliver(&machine.clock_registers,cpu);
     }
     if(!machine.failed)(void)scheduler_barrier(&machine);
+#if GCNLLR_INDEPENDENT_SERVICES
+    fprintf(stderr,"[system-services] provider=%s credits=%llu observations=%llu services=%llu,%llu,%llu,%llu failures=%llu\n",
+        gcn_domains_identity(),(unsigned long long)machine.domains.credits,
+        (unsigned long long)machine.domains.observations,
+        (unsigned long long)machine.domains.services[0],(unsigned long long)machine.domains.services[1],
+        (unsigned long long)machine.domains.services[2],(unsigned long long)machine.domains.services[3],
+        (unsigned long long)machine.domains.failures);
+    fprintf(stderr,"[system-video-reads] native=%u event-observations=%llu\n",GCNLLR_NATIVE_VIDEO_READS,
+        (unsigned long long)machine.domains.event_observations);
+#else
     fprintf(stderr,"[system-scheduler] provider=%s credits=%llu services=%llu deferred=%llu failures=%llu cursor=%llu now=%llu\n",
         gcn_native_scheduler_identity(&machine.scheduler),
         (unsigned long long)machine.scheduler.credits,(unsigned long long)machine.scheduler.services,
         (unsigned long long)machine.scheduler.deferred,(unsigned long long)machine.scheduler.failures,
         (unsigned long long)machine.scheduler.cursor,(unsigned long long)machine.clock.absolute_cycles);
+#endif
     if(!gcn_recompcore_firmware_flush(machine.firmware,machine.clock.absolute_cycles,true))machine.failed=true;
     /* Retire earned DSP work before reporting terminal counters/success. */
     u64 audio_control=0;(void)gcn_native_audio_read(machine.native_audio,0xCC00500Au,2,&audio_control);

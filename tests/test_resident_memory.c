@@ -261,10 +261,25 @@ static void layout_oracle(void) {
         assert(f.released[1]==1 && f.released[2]==1);close_fixture(&f);
     }
 }
+static void exact_completion_does_not_observe_replacements(void) {
+    Fixture f;open_fixture(&f,3);
+    const GcnResidentRows a={32,8,1,8};
+    publish(&f,1,a);publish(&f,2,a); /* 1 was wholly replaced, not materialized */
+    assert(gcn_resident_memory_complete(f.manager,1));
+    assert(!f.attempts[2] && f.pages[1]);
+    publish(&f,3,(GcnResidentRows){128,8,1,8});
+    assert(gcn_resident_memory_complete(f.manager,2));
+    assert(f.attempts[2]==1 && f.released[2]==1 && !f.attempts[3]);
+    assert(gcn_resident_memory_complete(f.manager,2));assert(f.attempts[2]==1);
+    f.fail_token=3;assert(!gcn_resident_memory_complete(f.manager,3));
+    assert(!f.released[3] && gcn_resident_memory_pending(f.manager,128,8));
+    f.fail_token=0;assert(gcn_resident_memory_complete(f.manager,3));
+    assert(f.released[3]==1);close_fixture(&f);
+}
 int main(void) {
     configuration_and_floor();padding_and_cross_page();stores_and_generations();
     overlap_and_replacement();eviction();failures_preserve_ownership();
-    reentrancy_and_atomic_page_words();layout_oracle();
+    reentrancy_and_atomic_page_words();layout_oracle();exact_completion_does_not_observe_replacements();
     puts("resident memory: rows/padding, access preparation, replacement, eviction, failure/reentrancy and token lifetime passed");
     return 0;
 }

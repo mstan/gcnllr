@@ -3,10 +3,28 @@
 GameCube low-level recompiler: a maintained real-IPL machine reference and
 build-selected native/HLE implementations for practical play.
 
+BIOS passes the owner's visual/audio/control validation. **Wind Waker is next.**
+Remaining BIOS qualification and speculative tuning are in the
+[deferral list](docs/DEFERRED-QUALIFICATION.md), not prerequisites for game work.
+Preserve the accepted Aurora baseline and use focused technical checks followed
+by owner playtests for the next integration.
+
+Boundary-aware candidate inventory:
+[subsystem burndown](docs/SUBSYSTEM-OPTIMIZATION-BURNDOWN.md). Implementation
+and testing now prioritize Wind Waker on the accepted Aurora infrastructure.
+Prepared A/B recipes:
+[optimization matrix](docs/OPTIMIZATION-MATRIX.md). The latest
+[BIOS measurements](docs/BIOS-LOAD-RESULTS.md) distinguish partial or
+load-confounded changes from qualified performance. Full-speed BIOS and clean
+paced audio qualification are deferred. The superseded
+[BIOS native-pipeline goal](docs/GOAL-BIOS-NATIVE-PIPELINE.md) is retained for
+history; the latest owner checkpoint above controls work order.
+Follow-up tracking: [issue#1](https://github.com/mstan/gcnllr/issues/1).
+
 The BIOS executes real reset/IPL with static native code and responsive menus.
-Pristine sustained delivery remains an open gate. On 2026-10-24 the owner
-deferred the remaining timing/audio issue and moved Wind Waker integration
-to a fresh `windwakerrecomp` title repository on this infrastructure.
+The owner accepted its current rendering, controls and audio. Broader endurance
+qualification is deferred while Wind Waker proceeds in its separate
+`windwakerrecomp` title repository.
 
 The architecture is a fresh LLE/HLE bridge. Both implementations must function
 behind interchangeable caller contracts; LLE may be slow and HLE may own
@@ -68,8 +86,9 @@ disc copy are private local outputs and must not be published.
 `bios-aurora` initially replaces display/input at the real VI field boundary.
 It retains LLE GX rendering and is not a whole-GX HLE or speedup claim. Its
 upstream Aurora library uses an isolated C ABI with the MinGW native CPU build.
-`machine-native` replaces the machine's retail GX FIFO implementation with
-the pinned donor frontend/GXCore and Aurora renderer. It retains machine-owned
+`machine-native` uses the adapted Aurora command processor, native geometry
+batches and Aurora renderer directly. The fast build excludes the legacy
+packet frontend and GXCore state/vertex preparation owner. It retains machine-owned
 reset, CPU, RAM, interrupts, VI, disc, persistence and DSP/audio. This build is
 under development; integrated boot and gameplay are not yet qualified.
 Machine builds default to native-first development execution: try every native

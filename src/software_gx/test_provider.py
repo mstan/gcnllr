@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""ROM-free ABI8 tests using actual FIFO bytes and independently known pixels."""
+"""ROM-free ABI10 tests using actual FIFO bytes and independently known pixels."""
 import argparse
 import ctypes as c
 import json
@@ -18,10 +18,10 @@ def check(library):
     dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
     dll.gcnllr_software_gx_identity_v1.restype=c.c_char_p
-    assert dll.gcnllr_software_gx_identity_v1()==b'software-gx-abi8-serial-eager-v1'
+    assert dll.gcnllr_software_gx_identity_v1()==b'software-gx-abi10-serial-eager-v1'
     assert not dll.gcnllr_native_gx_get_api(6)
-    api=dll.gcnllr_native_gx_get_api(8).contents
-    assert api.abi==8 and api.capabilities==0
+    api=dll.gcnllr_native_gx_get_api(10).contents
+    assert api.abi==10 and api.capabilities==0
     assert not api.materialize and not api.release and not api.present_copy
     mem=(c.c_uint8*(24*1024*1024))()
     writes=[];events=[];reject=[False];reenter=[False]
@@ -38,7 +38,7 @@ def check(library):
         return 1
     @BP
     def bp(user,reg,value):events.append((reg,value))
-    config=Config(8,b'Software GX contract',b'unused',b'unused',1,mem,len(mem),None,
+    config=Config(10,b'Software GX contract',b'unused',b'unused',1,mem,len(mem),None,
         bp,write,EPOCH(),EPOCH(),OWN(),ACCESS(),ACCESS())
     def raw(data,fragment=False):
         if fragment:
@@ -156,7 +156,7 @@ def check(library):
     config.hidden=0
     assert not api.start(c.byref(config)) # Explicit missing-presenter failure.
     if directory:directory.close()
-    return {'abi':8,'identity':'software-gx-abi8-serial-eager-v1','result':'passed',
+    return {'abi':10,'identity':'software-gx-abi10-serial-eager-v1','result':'passed',
         'fragmented_fifo':True,'copy_before_clear_and_pe':True,'exact_black_red_blue_yuy2':True,
         'stride_padding':True,'bp_mask':True,'z16_target_0xb':True,
         'z16_depth_input':'0x123456','z16_expected_pair':[0x12,0x34],'z16_padding_preserved':32,

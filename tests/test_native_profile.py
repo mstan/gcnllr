@@ -37,6 +37,10 @@ class NativeProfile(unittest.TestCase):
     def test_executable_rva_only(self):
         self.assertEqual(linker_map(self.map, self.image), [(0x1010, 'native_body')])
 
+    def test_checked_data_rva_for_native_cpu(self):
+        self.assertEqual(linker_map(self.map, self.image, False),
+                         [(0x1010, 'native_body'), (0x2020, 'state_data')])
+
     def test_rejects_stale_or_inconsistent_map(self):
         for before, after in (('12345678', '12345679'),
                               ('Preferred load address is 0000000180000000',

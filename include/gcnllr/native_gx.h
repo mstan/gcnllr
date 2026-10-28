@@ -5,9 +5,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define GCNLLR_NATIVE_GX_ABI 8u
+#define GCNLLR_NATIVE_GX_ABI 10u
 #define GCNLLR_NATIVE_GX_COMPLETED_SCANOUT 1u
 #define GCNLLR_NATIVE_GX_RESIDENT_COPY 2u
+#define GCNLLR_NATIVE_GX_STREAMED_COPY 4u
+#define GCNLLR_NATIVE_GX_COMPOSED_SCANOUT 8u
+#define GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT 16u
 #define GCNLLR_NATIVE_GX_COPY_DISPLAY 1u
 #define GCNLLR_NATIVE_GX_COPY_MATERIALIZING 2u
 
@@ -18,6 +21,15 @@ typedef struct {
      * The opaque token retains the provider's immutable format/geometry. */
     uint32_t flags;
 } GcnllrNativeGxCopy;
+
+/* Packed YUY2 spans from immutable display-copy generations. Source offsets
+ * exclude guest stride padding. Destination spans cover the packed scanout
+ * once, in order. Token zero selects CPU-owned bytes at normalized MEM1 source
+ * offsets. They retain no lease after the synchronous call returns. */
+typedef struct {
+    uint64_t token;
+    uint32_t source_offset,destination_offset,size;
+} GcnllrNativeGxScanoutSpan;
 typedef struct {
     uint32_t abi;
     const char* title;
@@ -49,6 +61,12 @@ typedef struct {
      * actual pending span needs prepare_read on the machine owner. */
     int (*pending_read)(void* user,uint32_t address,uint32_t size);
     int (*prepare_read)(void* user,uint32_t address,uint32_t size);
+    /* Owner-thread completion of this exact published generation. Already
+     * observed/overwritten/replaced tokens are successful no-ops. A pending
+     * token must publish its real RAM bytes before this callback succeeds.
+     * Range-based retirement could accidentally force a newer overlapping
+     * generation, hence the explicit token contract. */
+    int (*retire_copy)(void* user,uint64_t token);
 } GcnllrNativeGxConfig;
 typedef struct {
     uint64_t fifo_bytes, draws, display_copies, texture_copies, readback_ns;
@@ -70,8 +88,11 @@ typedef struct {
     int (*peek)(uint32_t depth, uint16_t x, uint16_t y, uint32_t* value);
     void (*stop)(void);
     int (*present)(const uint8_t* yuy2, uint32_t width, uint32_t height, uint32_t stride);
-    /* Publish completed effects on the machine thread without waiting for
-     * translation. drain/peek are ordered barriers. */
+    /* Publish effects on the machine owner. The ordinary cooperative provider
+     * polls without waiting. STREAMED_COPY joins its submitted batch at an
+     * earned device boundary, so host GPU latency does not consume extra guest
+     * time. It need not flush unrelated pending draw assembly. drain/peek
+     * remain full ordered barriers. */
     int (*service)(void);
     /* COMPLETED_SCANOUT: present reads the supplied completed MEM1 XFB while
      * coordinating recording ownership; it need not drain unrelated queued
@@ -87,6 +108,10 @@ typedef struct {
     /* 1 = presented this exact generation/layout, 0 = use materialized MEM1,
      * -1 = terminal renderer failure. VI selection remains machine-owned. */
     int (*present_copy)(uint64_t token,uint32_t width,uint32_t height,uint32_t stride);
+    /* Same return convention as present_copy. No CPU memory observation;
+     * declined layouts use the ordinary materialized-MEM1 scanout path. */
+    int (*present_spans)(const GcnllrNativeGxScanoutSpan*,uint32_t count,
+                         uint32_t width,uint32_t height);
 } GcnllrNativeGxApi;
 typedef const GcnllrNativeGxApi* (*GcnllrNativeGxGetApi)(uint32_t abi);
 #ifdef __cplusplus

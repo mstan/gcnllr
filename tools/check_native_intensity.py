@@ -25,7 +25,7 @@ def run(library: Path, out: Path):
     dll = c.CDLL(str(library))
     dll.gcnllr_native_gx_get_api.argtypes = [c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype = c.POINTER(Api)
-    pointer = dll.gcnllr_native_gx_get_api(8)
+    pointer = dll.gcnllr_native_gx_get_api(10)
     if not pointer:
         raise ValueError('Expected native GX ABI8 provider')
     api = pointer.contents
@@ -55,7 +55,7 @@ def run(library: Path, out: Path):
 
     for name in ('data', 'cache'):
         (out / name).mkdir()
-    cfg = Config(8, b'GameCube intensity copy contract', str(out / 'data').encode(),
+    cfg = Config(10, b'GameCube intensity copy contract', str(out / 'data').encode(),
                  str(out / 'cache').encode(), 1, mem, len(mem), None, bp, write,
                  EPOCH(), EPOCH(), OWN(), ACCESS(), ACCESS())
     report = dict(library=str(library), sha256=digest(library), cases=[],

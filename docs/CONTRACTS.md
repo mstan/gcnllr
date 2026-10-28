@@ -1,5 +1,117 @@
 # Caller contracts and acceptance
 
+Default `--render-pipeline retail` replaces the packet/frontend/GXCore
+render preparation group with the pinned Aurora native command/render stack.
+The machine still owns reset/IPL, CPU/MEM1, CP/PE effects, VI, persistence and
+immutable display-copy ownership. The normal build resolves `auto` to `retail`
+for Aurora and to `packet` for software graphics. Native Aurora translation
+does not instantiate the packet frontend or GXCore state/vertex preparation
+owner. It reuses shared GPU copy/presentation kernels. `packet` is an explicit
+legacy comparison build, not the LLE floor. Software GX is the LLE graphics
+replacement. No live switching is introduced.
+
+Native vertex preparation (`--vertex-preparation planned`) is owned by each
+CP/VCD/VAT format lifetime. Effective descriptor/format changes and reset
+invalidate the plans; actual array strides and writer versions remain live
+inputs. Direct geometry has no index bytes to scan. Indexed geometry scans only
+its actual8/16-bit fields (including three normal indices for NBT3), checks
+bounds and merges required extents into the native draw batch. `reference`
+retains the donor per-primitive calculation at build time. Hardware473 passes
+both providers; Card474 throughput is mixed/neutral, not a qualified speed win.
+
+CPU instruction semantics remain the low-level static/AOT foundation. Native
+SDK/font/GX services are HLE replacements with original native bodies available.
+`bios_module_build.py --native-calls` additionally adopts the pinned donor
+call/return transform for actual firmware code ranges, without donor title
+ranges or watch values. It retains the existing owner boundary predicate and
+deadline/exception/depth checks. The original dispatcher remains buildable.
+The synthetic compiled reference comparison and actual CPU476 boot/Card478 pass
+on the exercised route. All three actual framebuffers match, interpreter/miss
+counters remain zero, and the native edge counter advances. Throughput/CPU cost
+are mixed/neutral, so native calls remain experimental. A later host-callback
+admission guard has compiled contract coverage but is not in measured476.
+This is bounded route validation, not exhaustive CPU correctness proof.
+
+`--firmware-sampler native` replaces the complete, code-qualified BIOS
+GXInitTexObjLOD operation with Aurora-derived native computation. Input spans,
+aliasing and full operation budget are checked before architectural writes;
+object and stack outputs retain memory preparation/publication. Unsupported
+inputs retain original native replay/AOT execution, never CPU interpretation.
+Build choice `reference` retains that original implementation. Oracle486 covers
+55 sampler cases including clamps, fractional values, filters, flags, initial
+reserved bits and short-deadline rejection against original AOT CPU361. All
+architectural state, full RAM, FIFO and cycles match those fixtures. Real Card484
+also matches three actual framebuffers with zero interpreter/misses, but does
+not establish a performance benefit; `reference` remains the default.
+
+The native FIFO entry excludes CPU writers. Compatible indexed/direct triangle
+primitives may share a native vertex/index batch and union their actual input
+array spans. Effective native state changes, copies, PE notifications, bounded
+index rollover and return to the machine retire the batch. Matrix/format,
+topology, resource lifetime and guest-visible effects remain meaningful.
+Array/texture reuse requires the actual writer generation or an exact-byte
+comparison when tracking is unavailable. Guest observers still materialize
+owned bytes. Wrapped scissor/viewport mapping and staging segmentation retain
+required pixels and every nonempty primitive; they do not alter guest clocks.
+
+The direct renderer now uses shared GPU copy kernels for tiled texture copies
+and the live machine ownership manager for native texture views. Pointer
+resolution alone does not observe bytes; incompatible views materialize before
+decoding. Actual GPU502 covers RGB565/RGBA8, I4/I8, Z16/IA8, CPU overwrite without
+rebinding, overlap/eviction, stride padding and terminal errors. RGB8's absent
+destination alpha is modeled without replacing fragment alpha used by blending.
+Shader precision/other pixel-format corner cases remain outside this bounded
+check. Actual title compatibility is pending. Earlier direct445 loses
+Card446; incomplete shader/palette rendering invalidates the earlier apparent
+full-speed results. Default466 fixes cold native shader draw loss and repeated
+TLUT transfers. Focused GPU467 passes; real Card468 measures60.63/62.77 VIHz
+versus packet46145.81/46.26. The captured text and Link icon are present. Broad
+visual/audio checks passed with owner feedback "Looks and sounds right" and
+"This is flawless." Endurance, headroom, persistence
+and current mixed/LLE substitution acceptance remain open. CPU/DSP interpreter
+and native-miss counters are zero on this short route; DSP uses native HLE.
+
+Experimental `--firmware-timing bounded` owns supported semantic BIOS operations
+up to32768cycles across interior CPU/device events. It must start before a due
+event, charges the entire maintained operation cost, and returns to device
+service after completion. It never clamps/refunds executed cycles, increases
+guest clocks or disables audio work. This is an HLE timing approximation;
+`strict` retains full-window admission and original AOT remains the floor.
+Bounded builds currently require the host SDK provider. Native GX instruction
+replay retains its stricter per-block admission independently.
+
+The bounded provider owns one text-layout plan only between its admission and
+return. Supported live code and inputs are checked before planning; no cache
+survives a call or assumes guest RAM remains unchanged. Output-only ranges do
+not require their old bytes as inputs. Actual writes still prepare ownership,
+journal, invalidate overlapping reservations and publish required ranges before
+return. Layout widths publish as one contiguous batch, followed by the line
+counter in original order. Declined calls discard the plan without stores.
+Short real-Card tests and focused fixtures pass; complete timing/order, menu,
+mixed-build, audio and persistence qualification remains open. No default change.
+
+Experimental BIOS `module-native` selects the complete SDK/GX service group
+inside the fixed CPU/MEM1 AOT module. Its optional firmware-services ABI1 export
+binds board preparation/commit/FIFO callbacks and reports actual service failure
+and call counts. The host requires this export for that build choice. Internal
+SDK pointers name the separate module MEM1 object; its outside observation,
+mutation, journal/reservation, timing/admission and FIFO contracts remain in
+force. The existing host SDK/native-GX providers and original native bodies
+remain buildable substitutions. Optional Windows/Clang ThinLTO changes compiler
+optimization only; other hosts retain the same C provider without that option.
+This selection is not yet runtime/performance/correctness qualified.
+
+Experimental `--firmware-gx-group closures` widens three BIOS native operations
+to include verified helper bodies and compiler-outlined loops. One owner holds
+register locals, staged RAM and FIFO bytes through those internal calls. Every
+block still observes its earned CPU/device deadline; unsupported code, inputs,
+IO or short timing windows decline without speculative effects. Live main and
+helper bytes are checked; no immutable-code assumption was added. The separate
+`entries` provider and original AOT bodies remain available at build time.
+Captured-input comparison is exact for14 exercised inputs. Real Card417 loses
+performance and subset418 is mixed, so neither is promoted. Pacing, mixed-build
+endurance and broader correctness remain unqualified.
+
 ## Build and title identity
 
 `reference` and `windwaker-comparison` are fixed build profiles. CMake rejects
@@ -28,6 +140,37 @@ scratch registers and unobserved device steps may differ in HLE. A whole
 replacement can own the consumers of formerly shared internal state.
 
 ## Graphics and audio
+
+The build-selected batched submission provider may publish an immutable GPU
+resource handle before submitting its recording packet. It records each copy's
+encoding after that copy's resolved snapshot and before reuse/clear can affect
+the source. Actual CPU materialization, PE completion and VI scanout must submit
+those earlier commands before observing them. Publication does not assert GPU
+completion. The owner-thread composition avoids reentering a waiting FIFO worker;
+the segmented provider keeps its original submitted-before-publication route.
+Late encoding failures stop ordered retirement instead of exposing a successful
+completion. `--gx-submission segmented|batched` is independent of whole/sliced
+copy ownership; neither choice disables unrelated native/SDK optimizations.
+
+`--gx-completion physical|owned` selects the separate PE completion provider.
+Physical waits for actual host GPU execution. Owned requires composed observed
+memory: it submits immutable generations, waits for host encoding/submission
+acknowledgement and checks terminal encoding errors, then retires guest effects
+in FIFO order without a host GPU execution fence. It must retain those resources
+until their consumers finish. CPU/DMA/EFB/debug observations still obtain actual
+bytes and wait; native VI consumes them in GPU queue order. No result may be
+treated as current CPU RAM merely because PE completed. Unsupported/eager
+transfers retain physical completion. Guest clocks and earned event ordering
+remain in the machine; this choice does not increase clock rates or drop work.
+
+Dense native display copies may retain only their surviving GPU-owned
+intervals after partial replacement. The immutable source retains its original
+geometry. Materialization must write only intervals returned by `next_span`,
+including after a newer owner has retired to CPU RAM; old pixels must not
+resurrect inside those holes. Native VI requires complete visible-row/image
+coverage, otherwise it reconstructs exact RAM. The build-selected whole-copy
+owner supplies the same observable memory, order and completion contract with
+eager preservation work. Fixed fragment limits fall back to that behavior.
 
 Graphics contracts include actual geometry/state, texture contents, resource
 lifetime, EFB copies/readback, completions and framebuffer publication. No
@@ -97,8 +240,10 @@ GPU copies before ordered PE effects; copied tile rows preserve guest stride
 padding. Window input feeds the existing SI device. Current native GX debug
 snapshots are rejected because GPU resources are not serialized; native game
 memory cards continue through the machine's separate persistence device.
-The ABI includes a nonblocking machine-thread effect service and permits cooperating
-FIFO translation. PE finish/token notifications and completed GPU-to-MEM1
+The ABI includes a machine-thread effect service and permits cooperating
+FIFO translation. The ordinary cooperative provider polls nonblockingly;
+the streamed group joins submitted work at an earned device boundary so host
+latency cannot burn extra guest cycles. PE finish/token notifications and completed GPU-to-MEM1
 writes execute on the machine thread, in command order. A worker waits for
 memory publication before reporting the corresponding completion. Ordered
 drains, peeks and shutdown wait while servicing these effects;
@@ -150,6 +295,23 @@ to guarded native guest bodies before any parallel kernel is launched.
 Bounded eviction, overlapping publication, CPU partial writes and shutdown
 preserve pending bytes; failed materialization cannot clear ownership flags.
 
+ABI9 adds exact-token completion for ordered streamed readbacks. An already
+observed, overwritten or superseded token is a successful no-op; its retirement
+must not force or clear a newer overlapping generation. A live token must
+publish its actual active rows before PE, preserving padding and propagating
+failure. Owner-thread FIFO translation is a build choice; the GPU render
+worker remains active. Neither implementation changes guest clocks or skips
+draw/simulation work.
+
+Prepared firmware blocks are another build-time choice, separate from device
+selection. Prepaid copies retain original instruction effects and every guest
+PC store; a deadline refund resumes the original next instruction with precise
+charging. Unknown prepaid-state transitions stay on their original bodies.
+Parent source provenance and all derived bytes are verified before reuse;
+preparation never changes original source or runtime boot initialization.
+This is static/AOT source specialization, not runtime interpretation or JIT.
+The original static bodies remain the reference choice.
+
 The native donor retains its own input scripts, player probes, audio capture,
 retrace limits and framebuffer captures. An adapter need not impersonate the
 reference debug wire format to validate the same behavior.
@@ -160,6 +322,24 @@ input response, transitions, persistent saves and repeated route completion.
 Count game frames, guest speed, presents, frame-time tails, audio underruns
 and fallback execution separately. Wind Waker's baseline is 30 Hz game logic;
 interpolation does not establish native simulation throughput.
+
+The experimental `native-memory` service stack keeps a single machine-thread
+publisher for dirty/write generations; concurrent readers still use atomic
+acquire loads. CPU/cache flushes, synchronous DSP and marshalled GPU effects
+are the publishers. Concurrent FIFO translation is rejected at build time.
+The original multi-writer atomic publisher remains a separate build choice.
+Generation values are freshness identities, not guest-visible counters.
+
+With `firmware-access=spans`, admitted native BIOS services may coalesce
+notifications for adjacent/overlapping writes, without inventing written
+holes. Every actual store still prepares ownership first, journals old bytes
+and clears overlapping reservations. Commit publishes native-code invalidation
+and dirty ranges before FIFO output, external bus writes and guest return.
+No guest execution or foreign-thread access to those bytes may intervene in
+that native service. Preparation/commit failure is terminal; earlier real
+stores are published and never replayed through fallback. Outside an admitted
+service, writes retain immediate publication. `checked` retains the original
+per-write path. These choices do not alter guest clocks or drop guest work.
 
 For broad future content audits, derive routes from actual stage/room tables,
 use systematic positioning cheats, and retain per-location evidence. Position

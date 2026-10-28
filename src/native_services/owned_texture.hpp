@@ -19,5 +19,6 @@ using OwnedTextureLookup=std::shared_ptr<TextureRef>(*)(uint32_t address,uint32_
 void set_owned_texture_lookup(OwnedTextureLookup lookup);
 OwnedTexture capture_owned_efb_copy(const gxruntime::gxcore::EfbCopyCommand& command);
 std::vector<uint8_t> materialize_owned_texture(const OwnedTexture& copy);
+void publish_owned_copy_memory(const OwnedTexture&,uint32_t address,const std::vector<uint8_t>& bytes);
 }
 }

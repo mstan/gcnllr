@@ -67,7 +67,9 @@ def build(work: Path, jobs=2, backend="auto"):
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={ROOT/'src/native_services/attach.cmake'}"]
     # This caller supplies stopped-writer epochs. Never inherit a threaded
     # setting left in the shared dependency graph by the newer machine build.
-    configure += [f"-DGCNLLR_GPU_BACKEND={backend}","-DGCNLLR_GX_FIFO_WORKER=OFF","-DGCNLLR_GX_COOPERATIVE_VI=OFF"]
+    configure += [f"-DGCNLLR_GPU_BACKEND={backend}","-DGCNLLR_RENDER_PIPELINE=retail","-DGCNLLR_VERTEX_PREPARATION=planned","-DGCNLLR_NATIVE_DRAW_SINK=OFF","-DGCNLLR_NATIVE_PIPELINE=OFF","-DGCNLLR_GX_FIFO_WORKER=OFF","-DGCNLLR_GX_COOPERATIVE_VI=OFF",
+                  "-DGCNLLR_ASYNC_COPIES=OFF","-DGCNLLR_COMPOSED_SCANOUT=OFF","-DGCNLLR_RESIDENT_XFB=OFF","-DGCNLLR_SERVICE_STACK=coupled","-DGCNLLR_GX_SUBMISSION=segmented","-DGCNLLR_GX_COMPLETION=physical",
+                  "-DGCNLLR_FIRMWARE_NATIVE_GX=OFF","-DGCNLLR_FIRMWARE_NATIVE_GX_DIR="]
     if not (directory/"CMakeCache.txt").is_file():
         configure += ["-DCMAKE_C_COMPILER=clang","-DCMAKE_CXX_COMPILER=clang++",
             "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
@@ -90,7 +92,7 @@ def build(work: Path, jobs=2, backend="auto"):
             shutil.copyfile(source,destination)
     write_json(work / "native-services/build.json",{
         "library":str(library),"sha256":digest(library),"dependency_commit":source_pin,
-        "gpu_backend":backend,
+        "gpu_backend":backend,"render_pipeline":"retail","vertex_preparation":"planned",
         "role":"retail FIFO/GX/host service adapted to the real-IPL machine",
         "qualification":"unverified; requires GPU contract and actual BIOS/game runs"})
     return library
