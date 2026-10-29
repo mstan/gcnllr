@@ -2,9 +2,11 @@
 
 Owner checkpoint, 2026-10-28: **BIOS passes user validation. Wind Waker is next.**
 Keep BIOS at the top as the accepted foundation; its remaining qualification
-and speculative tuning are [deferred](DEFERRED-QUALIFICATION.md). The next
-concrete work is direct Aurora texture-copy integration followed by a real-boot
-Wind Waker owner playtest. Do not restart BIOS-only tuning to clear this table.
+and speculative tuning are [deferred](DEFERRED-QUALIFICATION.md). Direct Aurora
+texture-copy integration and the first real-boot Wind Waker playtest are now
+complete. The owner reports a solid presentation with some crackle and slowdown;
+normal-speed audio and execution headroom remain open. Do not restart BIOS-only
+tuning to clear this table.
 
 Implementation and runtime tests resumed under the owner's burndown goal.
 Owner-directed adoption: make direct Aurora the first-class default, remove
@@ -21,23 +23,27 @@ and the required caller-visible results, memory, ordering, timing and persistenc
 
 P0 = BIOS first. P1 = strongest current follow-on leads. P2 = subsequent
 assessment. P3 = conditional on demonstrated cost. These are priorities, not
-claims of speedup. Compatible rows may be implemented and measured as a bundle.
+claims of speedup. The current owner-directed workflow is serial: implement one
+row, have its independent validator review the frozen change and built evidence,
+then file a PR on success or record failure/no useful gain in central Beads.
+Only that validator's explicit handoff authorizes the next row. PR creation does
+not authorize merging. Larger boundaries within one row remain encouraged.
 
 | Subsystem | ID | Work package | Priority / position |
 | --- | --- | --- | --- |
 | **BIOS** | **B01** | **Maintain the accepted real BIOS/Aurora foundation.** | **Owner validation passed; about34% measured renderer gain. Further BIOS-only optimization and expanded qualification deferred; no longer blocks Wind Waker.** |
-| CPU/native execution | C01 | Complete direct native calls, returns and continuations; remove unnecessary trips through the owner/dispatch loop. | P1 - CPU476 real boot/Card478 passes,89M approved edges, exact images; measured mixed/neutral, not promoted. Reassess boundary costs before more dispatch tuning. |
-| CPU/native execution | C02 | Replace complete SDK/font/GX/math operations with native work and batched outputs. | P1 - existing font/layout/GX HLE; new whole sampler483 matches55 AOT oracle cases and real Card484, no demonstrated speed gain; default remains reference. Target broader demonstrated costs next. |
-| CPU/native execution | C03 | Qualify executable code and callable bindings once per relevant code generation/lifetime. | P2 - partial caches exist; REL extension parked. |
-| CPU/native execution | C04 | Consolidate register, guest-time and checkpoint bookkeeping at required operation/event boundaries. | P1 - donor CPU passes partly adopted. |
+| CPU/native execution | C01 | Complete direct native calls, returns and continuations; remove unnecessary trips through the owner/dispatch loop. | DOL/REL native calls and continuations active in the current title; zero misses on the bounded boot/gameplay route. Further work needs measured boundary cost. |
+| CPU/native execution | C02 | Replace complete SDK/font/GX/math operations with native work and batched outputs. | Native SDK matrix/vector/J3D/skinning operations already active; original native bodies remain available. Broader operation consolidation awaits measured costs; BIOS sampler remains reference after no demonstrated gain. |
+| CPU/native execution | C03 | Qualify executable code and callable bindings once per relevant code generation/lifetime. | Observed live REL bindings active; loader metadata/code invalidation retained. Further lifetime work is conditional on measured cost. |
+| CPU/native execution | C04 | Consolidate register, guest-time and checkpoint bookkeeping at required operation/event boundaries. | Assessed; standalone admission package deferred/unpromoted (beads-vkf3). Focused contract and real checked-provider route pass. ABBA518 establishes no useful gain under varying load; accepted runtime restored. See [disposition](C04-ASSESSMENT.md). |
 | Graphics | G01 | Run transform -> geometry -> draw submission as one native service, avoiding GX encoding followed by immediate decoding/reconstruction. | P1 |
 | Graphics | G02 | Reuse prepared state/shader/uniform/vertex work and fuse compatible draws without losing existing fusion. | P1 - previous replacement sink did not establish a win. |
 | Graphics | G03 | Own packet/upload/submission/completion lifetime together; remove redundant copies, tiny worker handoffs and unnecessary fences. | P1 - substantial batching/completion work already implemented. |
-| Graphics | G04 | Integrate direct Aurora EFB texture copies and reuse native/GPU conversions through valid writer generations and resource lifetimes. | P0 next - missing direct-renderer texture-copy support blocks title qualification. |
+| Graphics | G04 | Integrate direct Aurora EFB texture copies and reuse native/GPU conversions through valid writer generations and resource lifetimes. | Implemented: GPU502 contracts and guarded real-boot ww505 route pass. Native texture reuse exercised; owner says overall solid, with audio crackle/slowdown. Sustained speed/headroom remains open. |
 | Memory/ownership | M01 | Carry authoritative writer ownership and dirty ranges across CPU, DMA, GPU, textures and VI; eliminate repeated queries and ownership-ledger walks. | P1 - deferred copies/native VI substantially implemented; target remaining cost. |
 | Memory/ownership | M02 | Publish required native-operation outputs once; eliminate private scratch traffic, duplicate preparation and intermediate copies. | P1 - staged/whole-call publication exists; broader consolidation open. |
 | Memory/ownership | M03 | Organize allocation and buffer/staging reuse around actual resource lifetimes. | P2 |
-| Loading/persistence | L01 | Optimize complete disc/module transactions: read -> DMA -> apploader/DOL/REL preparation -> validated native binding -> ready. | P2 - title work parked. |
+| Loading/persistence | L01 | Optimize complete disc/module transactions: read -> DMA -> apploader/DOL/REL preparation -> validated native binding -> ready. | P2 - real reset/apploader/DOL/live-REL path works; measure load and transition stalls separately. |
 | Loading/persistence | L02 | Consolidate EXI/card/RTC transactions, backing I/O and completion under one persistence owner. | P2 - retain native saves; include in BIOS only if material. |
 | Audio | A01 | Consolidate native DSP task/protocol work, ARAM/AI progression and PCM production under coherent ownership. | P2 - native DSP HLE and static-DSP floor already exist. |
 | Audio | A02 | Unify PCM lifetime, refill, queue/cursors and host notifications; remove redundant copies and wakeups. | P1 - distinguish slow guest production from host delivery defects. |
@@ -58,12 +64,15 @@ stays optional, last, and confined to title packages.
 
 ## Next action
 
-Complete **G04** for the first-class Aurora renderer, then connect the title
-package to the current framework and prepare a real BIOS-to-Wind-Waker owner
-playtest. Use existing native execution/save evidence and targeted checks for
-changed behavior. Movement, camera, transitions, audio and save/reload provide
-the next user-visible validation. Profile major costs on this actual route;
-broader BIOS qualification is not a prerequisite.
+Close the **C04 assessment handoff** with its independent validator before
+selecting another row. The candidate is not promoted and has no PR. The active
+runtime is byte-identical to framework `f07bfb9`; title `8aee768` and private
+normal cold build `G:/Temp/Codex/gcnllr-ww504` are preserved. ABBA518 measured
+24.50 baseline versus22.42 candidate updates/sec under changing host load;
+neither normal30Hz nor clean audio is established. Profile509 attributes most
+samples to native guest CPU work and can guide a larger operation package;
+sampling itself does not prove a gain. Preserve raw identities and original
+saves. Broader BIOS qualification is not a prerequisite.
 
 ## Superseded BIOS work order
 
