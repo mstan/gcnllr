@@ -305,7 +305,160 @@ def provider_selection(a):
     return selection
 
 
+def host_configuration(providers):
+    selection = {key: value for key, value in providers.items() if key != 'cpu_memory'}
+    selection['firmware_gx_group'] = 'entries'
+    selection['firmware_preparation'] = ('owned-layout' if providers['firmware_timing'] == 'bounded'
+                                        else 'repeated-layout')
+    return selection
+
+
+def complete_native_probes(a, b, providers, firmware, module_path, compiler, image, result, stable):
+    work, bios, disc = a.work_root.resolve(), a.bios.resolve(), a.disc.resolve()
+    output = work / 'integrated-title/build.json'
+    initial_size = int.from_bytes(image.read_bytes()[20:24], 'big')
+    captures, regions = [], []
+    for number in range(a.max_regions + 1):
+        stable()
+        for row in result['probes']:
+            checked_capture(row)
+        argv = ['--work-root', work, '--compiler', compiler, '--image', image, '--jobs', a.jobs]
+        for capture in captures:
+            argv += ['--region-capture', capture]
+        log = b.tool('recompcore_apploader.py', argv, f'apploader-{number:03d}')
+        app = Path(log.read_text(encoding='utf-8').splitlines()[-1]).resolve()
+        if not app.is_relative_to(work / 'recompcore-system') or app.parts[-2:] != ('native', 'generated'):
+            raise ValueError('Unexpected apploader producer output')
+        argv = ['--work-root', work, '--firmware-native', firmware, '--apploader-native', app,
+                '--jobs', a.jobs, '--graphics', a.graphics, '--gx-copies', a.gx_copies,
+                '--scheduler', a.scheduler, '--dsp', a.dsp, '--bios', bios,
+                '--memory-cache', a.memory_cache, '--sdk', a.sdk,
+                '--native-rel', providers['native_rel']]
+        argv += ['--service-stack',providers['service_stack']]
+        argv += ['--gx-worker',providers['gx_worker']]
+        argv += ['--render-pipeline',providers['render_pipeline']]
+        argv += ['--vertex-preparation',providers['vertex_preparation']]
+        argv += ['--firmware-blocks',providers['firmware_blocks']]
+        argv += ['--firmware-services',providers['firmware_services']]
+        argv += ['--firmware-timing',providers['firmware_timing']]
+        argv += ['--firmware-access',providers['firmware_access']]
+        argv += ['--firmware-sampler',providers['firmware_sampler']]
+        argv += ['--firmware-cpu',providers['firmware_cpu']]
+        argv += ['--copy-owner',providers['copy_owner']]
+        argv += ['--gx-submission',providers['gx_submission']]
+        argv += ['--gx-completion',providers['gx_completion']]
+        if a.title_math:
+            argv += ['--title-math']
+        if a.dsp_aot_dir:
+            argv += ['--dsp-aot-dir', a.dsp_aot_dir.resolve()]
+        b.tool('recompcore_build.py', argv, f'host-{number:03d}')
+        host_path = work / 'recompcore-system/native-build.json'
+        expected_host = host_configuration(providers)
+        if read(host_path).get('configuration') != expected_host:
+            raise ValueError('Built host providers differ from requested provider group')
+        capture, region = b.probe(host_path, module_path, bios, disc, number, a.probe_seconds, a.probe_timeout)
+        result['probes'].append(identity(capture))
+        write(output, result)
+        if region is None:
+            stable()
+            result.update(status='candidate', host_receipt=identity(host_path), module_receipt=identity(module_path),
+                apploader_receipt=identity(app.parents[1] / 'apploader-native.json'),
+                qualification='built plus bounded real-reset/DOL/live-REL probe; controller/title QA unrun')
+            write(output, result)
+            return result
+        if number >= a.max_regions:
+            raise ValueError('Native discovery limit reached; no complete boot coverage claim')
+        add_region(regions, region, initial_size)
+        captures.append(capture)
+    raise AssertionError('Unreachable coverage loop')
+
+
+def resume_built(a, boundary_type=Boundary):
+    """Continue an unprobed built checkpoint after an orchestration-only fix.
+
+    No guest state is restored. The original bootstrap/build proofs remain
+    sealed, and the actual native probes still start at real reset.
+    """
+    framework, work = a.framework.resolve(), a.work_root.resolve()
+    output = work / 'integrated-title/build.json'
+    prior = read(output)
+    if prior.get('status') != 'failed' or prior.get('probes') or prior.get('failure') != \
+            "ValueError('Built host providers differ from requested provider group')":
+        raise ValueError('Continuation requires the fully built, unprobed provider-check checkpoint')
+    original, profile = prior['inputs'], read(a.profile)
+    if identity(a.resume_built_from)['sha256'] != original['profile']['sha256']:
+        raise ValueError('Original profile snapshot changed')
+    old_profile = read(a.resume_built_from)
+    if {k:v for k,v in old_profile.items() if k != 'framework_commit'} != \
+            {k:v for k,v in profile.items() if k != 'framework_commit'}:
+        raise ValueError('Continuation cannot change title/profile inputs')
+    checked_checkout(framework, profile['framework_commit'])
+    old_commit = original['framework_commit']
+    if not re.fullmatch('[0-9a-f]{40}', old_commit) or old_profile['framework_commit'] != old_commit:
+        raise ValueError('Invalid original source identity')
+    changed = subprocess.check_output(['git', '-C', str(framework), 'diff', '--name-only',
+                                      old_commit, profile['framework_commit']], text=True).splitlines()
+    if not set(changed) <= {'tools/native_title.py', 'tests/test_native_title.py'}:
+        raise ValueError('Continuation cannot change compiled runtime sources')
+    old_tool = subprocess.check_output(['git', '-C', str(framework), 'show',
+                                       old_commit + ':tools/native_title.py'])
+    tool_path = str(framework / 'tools/native_title.py')
+    if hashlib.sha256(old_tool).hexdigest() != original['producers'][tool_path]:
+        raise ValueError('Original orchestrator identity changed')
+    for name, expected in original['producers'].items():
+        if name != tool_path and sha(name) != expected:
+            raise ValueError('Continuation producer changed: ' + name)
+    if identity(a.disc) != original['disc'] or any(identity(a.bios / name) != row
+            for name,row in original['bios'].items()):
+        raise ValueError('Continuation firmware/disc inputs changed')
+    providers = provider_selection(a)
+    if providers != original['providers']:
+        raise ValueError('Continuation cannot change selected providers')
+    for row in prior['steps']:
+        if identity(row['receipt']['path']) != row['receipt']:
+            raise ValueError('Original built-stage receipt changed')
+    module_path = work / 'recompcore-system/firmware-module/built.json'
+    if not any(row['name'] == 'built-firmware-module' and row['receipt'] == identity(module_path)
+               for row in prior['steps']):
+        raise ValueError('Continuation requires the completed shared CPU/firmware module')
+    host_path = work / 'recompcore-system/native-build.json'
+    if read(host_path)['configuration'] != host_configuration(providers):
+        raise ValueError('Built host providers actually differ')
+    closure(host_path, module_path, a.bios, a.disc)
+    prepared = read(work / 'native/source-build/gcnllr-build.json')
+    compiler = Path(prepared['inputs']['translator']['path'])
+    if identity(compiler) != prepared['inputs']['translator']:
+        raise ValueError('Original source translator changed')
+    firmware = Path(read(work / 'recompcore-system/firmware.json')['generated'])
+    image = work / 'integrated-title/extracted/sys/apploader.img'
+    sealed = output.with_name('continued-build-source.json')
+    if sealed.exists():
+        raise ValueError('A continuation was already attempted; preserve its evidence')
+    sealed.write_bytes(output.read_bytes())
+    before = dict(original, framework_commit=profile['framework_commit'], profile=identity(a.profile),
+                  producers=dict(original['producers'], **{tool_path:sha(tool_path)}))
+    result = dict(prior, inputs=before, status='running', accepted=False,
+        continuation={'prior_build':identity(sealed), 'original_profile':identity(a.resume_built_from),
+                      'source_changes':changed, 'qualification':'orchestration-only continuation; no runtime source or state substitution'})
+    result.pop('failure', None)
+    write(output, result)
+    def stable():
+        checked_checkout(framework, profile['framework_commit'])
+        if identity(a.profile) != before['profile'] or identity(a.disc) != before['disc'] or any(
+                identity(a.bios / name) != row for name,row in before['bios'].items()) or any(
+                sha(name) != expected for name,expected in before['producers'].items()):
+            raise ValueError('Continuation inputs changed')
+    try:
+        return complete_native_probes(a, boundary_type(framework,work,a.jobs), providers, firmware,
+                                      module_path, compiler, image, result, stable)
+    except Exception as error:
+        result.update(status='failed', failure=repr(error));write(output,result)
+        raise
+
+
 def build(a, boundary_type=Boundary):
+    if getattr(a, 'resume_built_from', None):
+        return resume_built(a, boundary_type)
     framework, work, profile_path = a.framework.resolve(), a.work_root.resolve(), a.profile.resolve()
     profile = read(profile_path)
     providers = provider_selection(a)
@@ -421,60 +574,8 @@ def build(a, boundary_type=Boundary):
             if built_module.get('configuration')!=expected:
                 raise ValueError('Built firmware module differs from requested CPU providers')
             step('built-firmware-module',module_path)
-        captures, regions = [], []
-        for number in range(a.max_regions + 1):
-            stable()
-            for row in result['probes']:
-                checked_capture(row)
-            argv = ['--work-root', work, '--compiler', compiler, '--image', image, '--jobs', a.jobs]
-            for capture in captures:
-                argv += ['--region-capture', capture]
-            log = b.tool('recompcore_apploader.py', argv, f'apploader-{number:03d}')
-            app = Path(log.read_text(encoding='utf-8').splitlines()[-1]).resolve()
-            if not app.is_relative_to(work / 'recompcore-system') or app.parts[-2:] != ('native', 'generated'):
-                raise ValueError('Unexpected apploader producer output')
-            argv = ['--work-root', work, '--firmware-native', firmware, '--apploader-native', app,
-                    '--jobs', a.jobs, '--graphics', a.graphics, '--gx-copies', a.gx_copies,
-                    '--scheduler', a.scheduler, '--dsp', a.dsp, '--bios', bios,
-                    '--memory-cache', a.memory_cache, '--sdk', a.sdk,
-                    '--native-rel', providers['native_rel']]
-            argv += ['--service-stack',providers['service_stack']]
-            argv += ['--gx-worker',providers['gx_worker']]
-            argv += ['--render-pipeline',providers['render_pipeline']]
-            argv += ['--vertex-preparation',providers['vertex_preparation']]
-            argv += ['--firmware-blocks',providers['firmware_blocks']]
-            argv += ['--firmware-services',providers['firmware_services']]
-            argv += ['--firmware-timing',providers['firmware_timing']]
-            argv += ['--firmware-access',providers['firmware_access']]
-            argv += ['--firmware-sampler',providers['firmware_sampler']]
-            argv += ['--firmware-cpu',providers['firmware_cpu']]
-            argv += ['--copy-owner',providers['copy_owner']]
-            argv += ['--gx-submission',providers['gx_submission']]
-            argv += ['--gx-completion',providers['gx_completion']]
-            if a.title_math:
-                argv += ['--title-math']
-            if a.dsp_aot_dir:
-                argv += ['--dsp-aot-dir', a.dsp_aot_dir.resolve()]
-            b.tool('recompcore_build.py', argv, f'host-{number:03d}')
-            host_path = work / 'recompcore-system/native-build.json'
-            expected_host = {key: value for key, value in providers.items() if key != 'cpu_memory'}
-            if read(host_path).get('configuration') != expected_host:
-                raise ValueError('Built host providers differ from requested provider group')
-            capture, region = b.probe(host_path, module_path, bios, disc, number, a.probe_seconds, a.probe_timeout)
-            result['probes'].append(identity(capture))
-            write(output, result)
-            if region is None:
-                stable()
-                result.update(status='candidate', host_receipt=identity(host_path), module_receipt=identity(module_path),
-                    apploader_receipt=identity(app.parents[1] / 'apploader-native.json'),
-                    qualification='built plus bounded real-reset/DOL/live-REL probe; controller/title QA unrun')
-                write(output, result)
-                return result
-            if number >= a.max_regions:
-                raise ValueError('Native discovery limit reached; no complete boot coverage claim')
-            add_region(regions, region, initial_size)
-            captures.append(capture)
-        raise AssertionError('Unreachable coverage loop')
+        return complete_native_probes(a, b, providers, firmware, module_path, compiler,
+                                      image, result, stable)
     except Exception as error:
         result.update(status='failed', failure=repr(error))
         write(output, result)
@@ -515,6 +616,8 @@ def main():
     p.add_argument('--max-regions', type=int, default=6)
     p.add_argument('--probe-seconds', type=int, default=60)
     p.add_argument('--probe-timeout', type=int, default=600)
+    p.add_argument('--resume-built-from', type=Path,
+                   help='Original profile snapshot for an unprobed, metadata-only failed built checkpoint')
     a = p.parse_args()
     if Path(__file__).resolve() != a.framework.resolve() / 'tools/native_title.py':
         p.error('Install this entry in the exact clean pinned framework; no private-source execution bypass')

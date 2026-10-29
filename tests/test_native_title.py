@@ -141,6 +141,10 @@ class FlowBoundary:
                 ('firmware_cpu','--firmware-cpu'),
                 ('memory_cache', '--memory-cache'), ('sdk', '--sdk'))}
             configuration['title_math'] = '--title-math' in argv
+            # Actual host receipts include these derived provider settings.
+            configuration['firmware_gx_group'] = 'entries'
+            configuration['firmware_preparation'] = ('owned-layout' if
+                configuration['firmware_timing'] == 'bounded' else 'repeated-layout')
             if self.tamper == 'host-providers':
                 configuration['scheduler'] = 'wrong-provider'
             tool.write(self.work / 'recompcore-system/native-build.json', {
@@ -546,6 +550,51 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'provider selection'):
             self.flow()
         self.assertEqual(FlowBoundary.instances, [])
+
+    def built_checkpoint(self):
+        self.args.firmware_cpu='module'
+        FlowBoundary.tamper='host-providers'
+        with self.assertRaisesRegex(ValueError,'Built host providers differ'):
+            self.flow()
+        old_tool=(self.framework/'tools/native_title.py').read_bytes()
+        snapshot=put(self.root/'original-profile.json',self.profile.read_bytes())
+        host=self.work/'recompcore-system/native-build.json'
+        receipt=tool.read(host);receipt['configuration']['scheduler']='immediate';tool.write(host,receipt)
+        profile=tool.read(self.profile);profile['framework_commit']='b'*40;tool.write(self.profile,profile)
+        put(self.framework/'tools/native_title.py',b'corrected orchestration only')
+        self.args.resume_built_from=snapshot
+        FlowBoundary.tamper=None;FlowBoundary.scenario=[None]
+        def git(argv,**kwargs):
+            if 'diff' in argv:return 'tools/native_title.py\ntests/test_native_title.py\n'
+            if 'show' in argv:return old_tool
+            raise AssertionError(argv)
+        return git
+
+    def test_built_continuation_reuses_only_verified_artifacts_then_runs_real_probe_flow(self):
+        git=self.built_checkpoint()
+        with patch.object(tool,'checked_checkout',return_value='b'*40), \
+                patch.object(tool.subprocess,'check_output',side_effect=git):
+            result=tool.build(self.args,FlowBoundary)
+        self.assertEqual(result['status'],'candidate');self.assertFalse(result['accepted'])
+        commands=FlowBoundary.instances[-1].commands
+        self.assertEqual([c[0] for c in commands],['recompcore_apploader.py','recompcore_build.py'])
+        self.assertEqual(len(result['probes']),1)
+        self.assertEqual(tool.read(result['continuation']['prior_build']['path'])['status'],'failed')
+
+    def test_built_continuation_rejects_changed_compiled_sources(self):
+        self.built_checkpoint()
+        with patch.object(tool,'checked_checkout',return_value='b'*40), \
+                patch.object(tool.subprocess,'check_output',return_value='src/recompcore/machine.c\n'):
+            with self.assertRaisesRegex(ValueError,'compiled runtime sources'):
+                tool.build(self.args,FlowBoundary)
+
+    def test_built_continuation_rejects_changed_receipt(self):
+        git=self.built_checkpoint()
+        put(self.work/'recompcore-system/firmware-module/built.json',b'changed receipt')
+        with patch.object(tool,'checked_checkout',return_value='b'*40), \
+                patch.object(tool.subprocess,'check_output',side_effect=git):
+            with self.assertRaisesRegex(ValueError,'built-stage receipt changed'):
+                tool.build(self.args,FlowBoundary)
 
 
 if __name__ == '__main__':
