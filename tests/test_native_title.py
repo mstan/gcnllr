@@ -553,6 +553,7 @@ class Fixture(unittest.TestCase):
 
     def built_checkpoint(self):
         self.args.firmware_cpu='module'
+        put(self.framework/'tools/native_title.py',b'original Windows producer\r\n')
         FlowBoundary.tamper='host-providers'
         with self.assertRaisesRegex(ValueError,'Built host providers differ'):
             self.flow()
@@ -566,7 +567,7 @@ class Fixture(unittest.TestCase):
         FlowBoundary.tamper=None;FlowBoundary.scenario=[None]
         def git(argv,**kwargs):
             if 'diff' in argv:return 'tools/native_title.py\ntests/test_native_title.py\n'
-            if 'show' in argv:return old_tool
+            if 'show' in argv:return old_tool.replace(b'\r\n',b'\n')
             raise AssertionError(argv)
         return git
 

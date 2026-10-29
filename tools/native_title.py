@@ -403,7 +403,10 @@ def resume_built(a, boundary_type=Boundary):
     old_tool = subprocess.check_output(['git', '-C', str(framework), 'show',
                                        old_commit + ':tools/native_title.py'])
     tool_path = str(framework / 'tools/native_title.py')
-    if hashlib.sha256(old_tool).hexdigest() != original['producers'][tool_path]:
+    # Git stores LF, while the actual Windows producer may have used CRLF.
+    normalized = old_tool.replace(b'\r\n', b'\n')
+    if original['producers'][tool_path] not in {hashlib.sha256(data).hexdigest()
+            for data in (normalized, normalized.replace(b'\n', b'\r\n'))}:
         raise ValueError('Original orchestrator identity changed')
     for name, expected in original['producers'].items():
         if name != tool_path and sha(name) != expected:
