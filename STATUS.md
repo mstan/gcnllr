@@ -18,8 +18,13 @@ are in the CPU module, including343 in generated chunks and30 in dispatch;
 27 are in native graphics. Stored guest PCs are dispersed across operations,
 not one dominant missing native kernel. These are diagnostic samples, not
 inclusive cost or a predicted speedup. No default/pin promotion or full-speed
-result. Video-event host601 is built; the wider video/audio/GPU private-boundary
-package and normal-workflow patches are prepared, not gameplay-qualified.
+result. The wider video/audio/GPU private-boundary host619 builds and passes48
+bounded VI comparisons. Rendered ABBA624 reduces native turns about53% but
+shows no useful speed gain:27.34 control versus26.96 candidate updates/sec,
+mixed pairs under changing load. It remains unpromoted; normal-workflow patches
+are unapplied. Zero timed GPU materializations shifts the next assessment to
+wider native CPU/MEM1 dataflow, without assuming the per-access guard is the
+entire cost. Static instruction attribution is prepared under beads-dvy.1.8.
 See [G01](docs/G01-ASSESSMENT.md) and [S01](docs/S01-ASSESSMENT.md).
 
 Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is

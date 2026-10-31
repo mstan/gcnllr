@@ -265,6 +265,10 @@ profile;616 fixed both minimum-interval and route-only selection before launch.
 The SDK-only admission package remains neutral/unpromoted. Do not repeat it or
 expand its correctness campaign to manufacture a win. The full typed graphics
 job/FIFO-removal boundary remains open; assess wider execution/service ownership
-against the CPU-heavy evidence. S01's coherent private video/audio/GPU package
-is [prepared separately](S01-ASSESSMENT.md), with its own identities and serial
-measurement gate. Preparation does not authorize NEXT_ITEM or default promotion.
+against the CPU-heavy evidence. Under the resumed solo goal, end further SDK
+admission tuning. S01's coherent private video/audio/GPU package was then
+[measured separately](S01-ASSESSMENT.md) and also established no useful gain,
+despite53% fewer turns. The next serial assessment is
+[native CPU/MEM1 dataflow](M02-ASSESSMENT.md). G01's full typed-job work stays
+open/deferred, not rejected by association with this narrow candidate. No
+default promotion or qualified G01 adoption is implied.

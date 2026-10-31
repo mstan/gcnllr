@@ -23,11 +23,13 @@ and the required caller-visible results, memory, ordering, timing and persistenc
 
 P0 = BIOS first. P1 = strongest current follow-on leads. P2 = subsequent
 assessment. P3 = conditional on demonstrated cost. These are priorities, not
-claims of speedup. The current owner-directed workflow is serial: implement one
-row, have its independent validator review the frozen change and built evidence,
-then file a PR on success or record failure/no useful gain in central Beads.
-Only that validator's explicit handoff authorizes the next row. PR creation does
-not authorize merging. Larger boundaries within one row remain encouraged.
+claims of speedup. The resumed owner goal requires solo work. Keep one serial
+measurement/disposition gate at a time, freeze each candidate and review its
+built evidence separately; file a PR for a qualified adoption or record failure,
+neutral results or deferral in central Beads. Historical validator/NEXT_ITEM
+handoffs below describe the earlier delegated workflow, not permission to spawn
+agents. An evidence-backed pivot does not close unimplemented parts of a row.
+PR creation does not authorize merging. Larger native boundaries remain encouraged.
 
 | Subsystem | ID | Work package | Priority / position |
 | --- | --- | --- | --- |
@@ -36,20 +38,20 @@ not authorize merging. Larger boundaries within one row remain encouraged.
 | CPU/native execution | C02 | Replace complete SDK/font/GX/math and compiler-ABI operations with native work and batched outputs. | Assessed: whole GPR transfer experiment is deferred/unpromoted (beads-dvy.1.4). Full normal build542 did not reproduce the partial gain:23.54 baseline vs23.08 candidate updates/sec under differing load, neutral/inconclusive. Both provider routes work; accepted runtime/defaults restored. Native SDK operations remain active. See [disposition](C02-ASSESSMENT.md). |
 | CPU/native execution | C03 | Qualify executable code and callable bindings once per relevant code generation/lifetime. | Observed live REL bindings active; loader metadata/code invalidation retained. Further lifetime work is conditional on measured cost. |
 | CPU/native execution | C04 | Consolidate register, guest-time and checkpoint bookkeeping at required operation/event boundaries. | Assessed; standalone admission package deferred/unpromoted (beads-vkf3). Focused contract and real checked-provider route pass. ABBA518 establishes no useful gain under varying load; accepted runtime restored. See [disposition](C04-ASSESSMENT.md). |
-| Graphics | **G01** | **Run transform -> geometry -> draw submission as one native service, avoiding GX encoding followed by immediate decoding/reconstruction.** | **Active: beads-dvy.1.6. Full929-action normal CPU build complete. Combined owned-host/SDK/call candidate595 passes bounded real-boot gameplay but ABBA is neutral/inconclusive:18.04 vs18.21 updates/sec under65-68% CPU load. No promotion. Profile616 completes:483/650 samples in CPU module versus27 in native graphics; dispersed guest functions favor assessing wider boundaries. Audio/headroom and FIFO removal remain open. See [evidence](G01-ASSESSMENT.md).** |
+| Graphics | **G01** | **Run transform -> geometry -> draw submission as one native service, avoiding GX encoding followed by immediate decoding/reconstruction.** | **SDK/call candidate595 neutral and unpromoted:18.04 vs18.21 updates/sec under65-68% CPU load. Further tuning of that experiment stopped. Profile616 is CPU-heavy and dispersed; full typed graphics/FIFO removal remains open, deferred while the wider service package is measured. beads-dvy.1.6 stays open. See [evidence](G01-ASSESSMENT.md).** |
 | Graphics | G02 | Reuse prepared state/shader/uniform/vertex work and fuse compatible draws without losing existing fusion. | P1 - previous replacement sink did not establish a win. |
 | Graphics | G03 | Own packet/upload/submission/completion lifetime together; remove redundant copies, tiny worker handoffs and unnecessary fences. | P1 - substantial batching/completion work already implemented. |
 | Graphics | G04 | Integrate direct Aurora EFB texture copies and reuse native/GPU conversions through valid writer generations and resource lifetimes. | Implemented: GPU502 contracts and guarded real-boot ww505 route pass. Native texture reuse exercised; owner says overall solid, with audio crackle/slowdown. Sustained speed/headroom remains open. |
 | Display | **G05** | **GPU-resident high-resolution presentation: share immutable native draw jobs, upload only changed sources, and rasterize enhanced output on the GPU with bounded intermediates.** | **P1, pending: beads-dvy.1.5. Owner requires 16x internal resolution at full speed with headroom on this PC; 32x/64x desired. Preserve exact native/guest-visible results and a portable fallback. See [scope and gates](GPU-HIGH-RESOLUTION-RENDERING.md).** |
 | Memory/ownership | M01 | Carry authoritative writer ownership and dirty ranges across CPU, DMA, GPU, textures and VI; eliminate repeated queries and ownership-ledger walks. | P1 - deferred copies/native VI substantially implemented; target remaining cost. |
-| Memory/ownership | M02 | Publish required native-operation outputs once; eliminate private scratch traffic, duplicate preparation and intermediate copies. | P1 - staged/whole-call publication exists; broader consolidation open. |
+| Memory/ownership | **M02** | **Own register/data/memory publication across whole native operations; eliminate private scratch traffic, duplicate preparation and intermediate copies.** | **Current serial assessment: beads-dvy.1.8. Use existing sampled native instructions to select a wider CPU/MEM1 provider replacement. Guarded/native floor retained; no candidate or speed gain yet. See [assessment](M02-ASSESSMENT.md).** |
 | Memory/ownership | M03 | Organize allocation and buffer/staging reuse around actual resource lifetimes. | P2 |
 | Loading/persistence | L01 | Optimize complete disc/module transactions: read -> DMA -> apploader/DOL/REL preparation -> validated native binding -> ready. | P2 - real reset/apploader/DOL/live-REL path works; measure load and transition stalls separately. |
 | Loading/persistence | L02 | Consolidate EXI/card/RTC transactions, backing I/O and completion under one persistence owner. | P2 - retain native saves; include in BIOS only if material. |
 | Audio | A01 | Consolidate native DSP task/protocol work, ARAM/AI progression and PCM production under coherent ownership. | P2 - native DSP HLE and static-DSP floor already exist. |
 | Audio | A02 | Unify PCM lifetime, refill, queue/cursors and host notifications; remove redundant copies and wakeups. | P1 - distinguish slow guest production from host delivery defects. |
 | Audio | A03 | Specialize whole native mixer/resampler/DSP operations when inclusive cost justifies it. | P3 |
-| Scheduling/input | S01 | Finish earned-time, cached-deadline and dependency-only device service; avoid advancing unrelated systems at each access. | Existing independent domains substantially implemented. Work-ahead only: video-only601 built; wider video/audio/GPU package617, normal-workflow patches630 and exact build/contract/A-B jobs prepared. No gameplay measurement or adoption. G01 remains the serial gate. See [assessment](S01-ASSESSMENT.md). |
+| Scheduling/input | S01 | Finish earned-time, cached-deadline and dependency-only device service; avoid advancing unrelated systems at each access. | Wider619 bundle assessed/unpromoted: native turns fall53%, but rendered ABBA624 gives27.34 control vs26.96 candidate updates/sec with mixed pairs. No useful gain; defer more quantum tuning. Original independent domains retained. See [assessment](S01-ASSESSMENT.md). |
 | Scheduling/input | S02 | Replace qualified guest idle/poll/context scheduling with native wait/event/context operations. | P2 - Card VBEAM polling is not a current lead. |
 | Scheduling/input | I01 | Cache controller reports and batch native SI/input transactions at required sampling intervals. | P3 |
 | Supporting infrastructure | D01 | Let diagnostics/recording consume owned observations without redundant serialization or unused per-instruction payloads. | P3 - debug polling is not a demonstrated Card bottleneck. |
@@ -75,12 +77,19 @@ tuning or authorize an HD test matrix during another item's qualification.
 
 C02's independent validator verified restoration/disposition and explicitly
 released **NEXT_ITEM: G01** in private release546. C04 and the GPR transfer
-experiment remain unpromoted, without optimization PRs. G01 is the current
-qualification item; keep accepted framework `f07bfb9`, title `8aee768` and build
+experiment remain unpromoted, without optimization PRs. G01's SDK experiment
+has a neutral measured disposition and CPU-heavy follow-up profile; defer its
+unimplemented typed-job work rather than repeating local admission tuning.
+S01's wider bundle also has no useful measured gain despite53% fewer turns.
+Move the serial assessment to **M02**, native CPU/MEM1 operation ownership
+(`beads-dvy.1.8`): inspect exact already-sampled native instructions before
+choosing a wider provider replacement. See [assessment](M02-ASSESSMENT.md).
+Keep accepted framework `f07bfb9`, title `8aee768` and build
 `G:/Temp/Codex/gcnllr-ww504` as controls. Full542's23.54 baseline/23.08 candidate
 updates/sec establishes neither normal30Hz nor clean audio. Do not repeat GPR
-tuning or inherit the partial533 lead as a full-build win. Prefer one complete
-native graphics-preparation/submission package and proportionate built A/B.
+tuning or inherit the partial533 lead as a full-build win. Prefer one coherent
+native CPU/MEM1 replacement selected by built-code evidence, then a short
+rendered A/B. Full native graphics-preparation/submission remains open.
 G05 remains queued. The owner's2026-10-30 work-ahead policy permits useful
 isolated preparation of remaining items if test capacity is unavailable,
 while their prepared/built/tested/accepted states and independent serial
