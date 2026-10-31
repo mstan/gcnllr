@@ -231,12 +231,40 @@ host presentation intervals and paired comparisons; the QA session directories
 retain actual framebuffers, frame CSVs and execution/audio logs. Pool receipt
 H/g01-ab595-pool.json and incremental593 proofs retain host/binary identities.
 
-The next decision needs attribution before more local tuning. One10-second
-native-map profile is prepared. Initial598 was rejected by the harness's
-minimum interval check before any launch; corrected607's reservation was denied
-by GPU capacity. The independent CPU-only601 build request was also denied by
-an active timing lease. No profile or S01 build ran. Respect the coordinated
-retry not before2026-10-31T10:48:58Z. S01 has a separate isolated wider video
-event/empty-beam package [prepared](S01-ASSESSMENT.md); its measurement gate is
-not released. Do not repeat the same SDK-only experiment or enlarge its
-correctness campaign to manufacture a performance result.
+## Completed attribution616 and next implementation scope
+
+The corrected route-only616 diagnostic now completes under the granted621
+local lease. It samples the actual593 CPU module for10.0148 seconds after the
+real boot/controller route, with650 main-thread samples and zero CPU/DSP
+interpreter execution or native misses on the bounded route. This diagnostic
+uses brief thread suspension; it cannot qualify throughput, pacing or audio.
+
+| Location | Samples | Share of all samples |
+| --- | ---: | ---: |
+| CPU module, generated chunks | 343 | 52.8% |
+| CPU module, native kernels/helpers | 110 | 16.9% |
+| CPU module, dispatch | 30 | 4.6% |
+| Host executable, unresolved internal functions | 72 | 11.1% |
+| Native graphics library | 27 | 4.2% |
+| Other libraries | 68 | 10.5% |
+
+The largest stored-guest-PC function group has17 samples (2.6% of all samples).
+Search/filter, collision, compiler-ABI helpers, matrix work and J3D rendering
+are distributed across the profile. Stored PC can lag within prepaid native
+blocks/calls; native map attribution is nearest-symbol, not instruction-level
+or inclusive cost. Do not attribute the entire host group to scheduling or
+claim that memory guards explain the entire generated-code group. Existing
+native math/vector/J3D/skinning providers already run; they are not all disabled.
+
+Evidence: private H/g01-profile623.json and its reproducible analysis script;
+actual BASE/sessions/g01-profile616/native-profile.json, route result, logs and
+source/map/binary identities; H/g01-profile616-retry621-pool.json. Here BASE is
+`G:/Temp/Codex/gcnllr-ww504`. The earlier598/607 attempts did not produce this
+profile;616 fixed both minimum-interval and route-only selection before launch.
+
+The SDK-only admission package remains neutral/unpromoted. Do not repeat it or
+expand its correctness campaign to manufacture a win. The full typed graphics
+job/FIFO-removal boundary remains open; assess wider execution/service ownership
+against the CPU-heavy evidence. S01's coherent private video/audio/GPU package
+is [prepared separately](S01-ASSESSMENT.md), with its own identities and serial
+measurement gate. Preparation does not authorize NEXT_ITEM or default promotion.

@@ -13,8 +13,14 @@ about+0.9% throughput/-1.7% CPU cost, neutral/inconclusive. Zero CPU/DSP
 interpreter/misses and unchanged source/copied cards are retained; audio
 underruns remain substantial. This stage still publishes FIFO bytes. The
 earlier28.9953 versus29.9321 lighter-load comparison is not a matched control.
-Profiling is queued before more local tuning; no default/pin promotion or
-full-speed/headroom result. See [G01](docs/G01-ASSESSMENT.md).
+The10-second native-map profile616 now completes:483/650 main-thread samples
+are in the CPU module, including343 in generated chunks and30 in dispatch;
+27 are in native graphics. Stored guest PCs are dispersed across operations,
+not one dominant missing native kernel. These are diagnostic samples, not
+inclusive cost or a predicted speedup. No default/pin promotion or full-speed
+result. Video-event host601 is built; the wider video/audio/GPU private-boundary
+package and normal-workflow patches are prepared, not gameplay-qualified.
+See [G01](docs/G01-ASSESSMENT.md) and [S01](docs/S01-ASSESSMENT.md).
 
 Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is
 next.** Preserve the accepted direct Aurora BIOS baseline and stop further
