@@ -49,7 +49,7 @@ not authorize merging. Larger boundaries within one row remain encouraged.
 | Audio | A01 | Consolidate native DSP task/protocol work, ARAM/AI progression and PCM production under coherent ownership. | P2 - native DSP HLE and static-DSP floor already exist. |
 | Audio | A02 | Unify PCM lifetime, refill, queue/cursors and host notifications; remove redundant copies and wakeups. | P1 - distinguish slow guest production from host delivery defects. |
 | Audio | A03 | Specialize whole native mixer/resampler/DSP operations when inclusive cost justifies it. | P3 |
-| Scheduling/input | S01 | Finish earned-time, cached-deadline and dependency-only device service; avoid advancing unrelated systems at each access. | Already substantially implemented; assess remaining costs. |
+| Scheduling/input | S01 | Finish earned-time, cached-deadline and dependency-only device service; avoid advancing unrelated systems at each access. | Existing independent domains substantially implemented. Work-ahead only: beads-dvy.1.7 has a private observable-event/empty-beam replacement and exact build/contract/A-B jobs prepared; unbuilt, untested and unmeasured. G01 remains the serial gate. See [assessment](S01-ASSESSMENT.md). |
 | Scheduling/input | S02 | Replace qualified guest idle/poll/context scheduling with native wait/event/context operations. | P2 - Card VBEAM polling is not a current lead. |
 | Scheduling/input | I01 | Cache controller reports and batch native SI/input transactions at required sampling intervals. | P3 |
 | Supporting infrastructure | D01 | Let diagnostics/recording consume owned observations without redundant serialization or unused per-instruction payloads. | P3 - debug polling is not a demonstrated Card bottleneck. |
