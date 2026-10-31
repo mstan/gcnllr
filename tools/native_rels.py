@@ -23,6 +23,7 @@ from native_module_system import resolve as resolve_system
 from native_memory_ownership import prepare as prepare_memory_ownership
 import native_memory_ownership
 import native_dol
+import native_graphics
 
 COMMENT=re.compile(r'// ([0-9A-F]{8}):[^\n]*\n')
 LITERAL=re.compile(r'0x([0-9A-Fa-f]{8})u')
@@ -200,6 +201,8 @@ def verify_prepared(composite:Path,out:Path,work:Path,receipt:dict,*,refresh=Fal
     if digest(ROOT/'third_party/bluewake/cmake/composite/module_export.c')!=receipt['module_export_original']:
         raise ValueError('Original module export changed')
     anchor=dol_identity(receipt,out,work);dol=verify_dol(composite,anchor)
+    if receipt.get('native_graphics')!=dol.get('native_graphics'):
+        raise ValueError('REL graphics operation catalog differs from DOL preparation')
     if dol.get('schema')==1:verify_fresh_tree(composite,dol,receipt)
     if 'memory_refresh' in receipt:
         provenance=receipt['memory_refresh']
@@ -289,12 +292,19 @@ def current_rebuild_inputs(composite:Path,out:Path,work:Path,receipt:dict)->dict
     roots=[out/'memory/include',ROOT/'include',ROOT/'third_party/bluewake/cmake/composite',composite,
            work/'dependencies/recompcore/GXRuntime/include',
            work/'dependencies/recompcore/Source/Core/Core/PowerPC/StaticRecomp']
+    if receipt.get('native_graphics'):
+        roots.insert(0,Path(receipt['native_graphics']['directory']))
     allowed=[ROOT.resolve(),composite.resolve(),out.resolve(),(work/'dependencies/recompcore').resolve()]
     paths={p.resolve() for directory in composite.glob('chunks_*') if directory.is_dir() for p in directory.glob('*.c')}
     if any(not path.is_relative_to(composite.resolve()) for path in paths):raise ValueError('Native body escapes composite directory')
-    for directory in (composite,roots[2]):
+    for directory in (composite,ROOT/'third_party/bluewake/cmake/composite'):
         paths.update(p.resolve() for p in directory.iterdir() if p.is_file() and p.suffix in ('.h','.inc','.c'))
-    if (roots[2]/'CMakeLists.txt').is_file():paths.add((roots[2]/'CMakeLists.txt').resolve())
+    donor_cmake=ROOT/'third_party/bluewake/cmake/composite/CMakeLists.txt'
+    if donor_cmake.is_file():paths.add(donor_cmake.resolve())
+    if receipt.get('native_graphics'):
+        graphics=receipt['native_graphics'];native_graphics.verify(graphics)
+        directory=Path(graphics['directory']).resolve();allowed.append(directory)
+        paths.update(directory/name for name in graphics['outputs'])
     paths.update(relative_file(out,name).resolve() for name in receipt['outputs'])
     paths.update(Path(row['path']).resolve() for group in ('sources','outputs','adapter') for row in receipt['memory_ownership'][group].values())
     pending=list(paths)
@@ -599,7 +609,17 @@ def adapt(text,start,code,relocations,*,operand_offsets=None):
     return '#include "gcnllr_relocated.h"\n'+declaration+text,counts
 
 
-def module_attachment(out:Path,policy:dict)->str:
+def module_attachment(out:Path,policy:dict,graphics:dict|None=None)->str:
+    addition=''
+    if graphics is not None:
+        directory=Path(graphics['directory'])
+        addition=f'''  if(BLUEWAKE_NATIVE_GX OR BLUEWAKE_NATIVE_ENTRIES OR NOT BLUEWAKE_FIXED_CPU OR NOT BLUEWAKE_FIXED_MEM1 OR NOT BLUEWAKE_DIRECT_CALLS OR NOT BLUEWAKE_GATHER_PIPE)
+    message(FATAL_ERROR "SDK transactions require original prepared fixed CPU/MEM1, direct calls and gather; no overlapping donor hooks")
+  endif()
+  target_sources(${{_target}} PRIVATE "{(directory/'native_graphics.c').as_posix()}")
+  target_include_directories(${{_target}} BEFORE PRIVATE "{directory.as_posix()}")
+  target_compile_definitions(${{_target}} PRIVATE GCNLLR_NATIVE_GRAPHICS_TRANSACTIONS=1)
+'''
     return f'''# gcnllr-module-memory-v1: {policy['mode']} {policy['expected_mode_id']}
 function(gcnllr_attach_relocated)
   if(NOT DEFINED GCNLLR_NATIVE_MEMORY_MODE OR NOT "${{GCNLLR_NATIVE_MEMORY_MODE}}" STREQUAL "{policy['mode']}" OR
@@ -614,6 +634,7 @@ function(gcnllr_attach_relocated)
   target_sources(${{_target}} PRIVATE "{(ROOT/'src/recompcore/memory_access.c').as_posix()}")
   target_include_directories(${{_target}} BEFORE PRIVATE "{(out/'memory/include').as_posix()}" "{(ROOT/'include').as_posix()}")
   target_compile_definitions(${{_target}} PRIVATE GCNLLR_MEMORY_FIXED=1 {policy['definition']})
+{addition}\
   set_source_files_properties("{(out/'module_export.c').as_posix()}" PROPERTIES INCLUDE_DIRECTORIES "{out.as_posix()};{(ROOT/'include').as_posix()};{(ROOT/'third_party/bluewake/cmake/composite').as_posix()}")
 endfunction()
 cmake_language(DEFER CALL gcnllr_attach_relocated)
@@ -631,6 +652,8 @@ def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,
     if memory_mode=='eager':
         if dol_adaptation is None or verify_dol(composite,file_identity(dol_adaptation)).get('schema')!=1:
             raise ValueError('Eager requires fresh schema1 DOL preparation provenance')
+    dol=verify_dol(composite,file_identity(dol_adaptation)) if dol_adaptation is not None else {}
+    graphics=dol.get('native_graphics')
     memory=prepare_memory_ownership(cpu_header,ROOT/'third_party/bluewake/cmake/composite',out/'memory')
     metadata=(composite/'rel_modules.inc').read_text()
     originals=collect(files)
@@ -715,9 +738,14 @@ RECOMP_MODULE_EXPORT void gcnllr_set_rel_resolver(GcnNativeRelResolver fn,void* 
 }
 '''
     export=export.replace('#include "rel_catalog.inc"','#include "gcnllr_relocated.h"\n'+REL_CALL_HELPER+'\n#include "rel_catalog.inc"')
+    if graphics is not None:
+        export=export.replace('RECOMP_MODULE_EXPORT void gcnllr_set_rel_resolver(',
+            '#include "gcnllr_graphics_calls.h"\nRECOMP_MODULE_EXPORT void gcnllr_set_rel_resolver(',1)
+        export=export.replace('    if(!fn)fprintf(stderr,"[native-rel-calls]',
+            '    if(!fn)bluewake_native_gx_report();\n    if(!fn)fprintf(stderr,"[native-rel-calls]',1)
     write_if_changed(out/'module_export.c',export)
     # Override only this generated build, preserving both donor checkouts.
-    cmake=module_attachment(out,policy)
+    cmake=module_attachment(out,policy,graphics)
     write_if_changed(out/'attach.cmake',cmake)
     receipt={'generator':digest(Path(__file__)),'original_inputs':inputs,'sections':len(sections),'files':rows,
         'module_export_original':digest(original_export),'outputs':{n:digest(out/n) for n in ('rel_catalog.inc','module_export.c','attach.cmake')},
@@ -728,6 +756,7 @@ RECOMP_MODULE_EXPORT void gcnllr_set_rel_resolver(GcnNativeRelResolver fn,void* 
         'operand_words':sum(len(row[4]) for row in operand_rows),'qualification':'generated only; contract and real-loader execution required',
         'temporary_limit':'Relocated direct branches run through a guarded native call loop and local continuations; live code verification and bounded chassis fallback retained'}
     if dol_adaptation is not None:receipt['dol_adaptation']=file_identity(dol_adaptation)
+    if graphics is not None:receipt['native_graphics']=graphics
     write_json(out/'native-rels.json',receipt);return receipt
 
 

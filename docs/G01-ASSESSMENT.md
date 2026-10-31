@@ -18,8 +18,8 @@ The pinned optional generator predates current behaviour-timing leaders,
 lean-deadline access forms, address-qualified boundary permissions and inline
 GPR frames. A private lowering adapter handles those forms without changing
 the original compiled reference bodies or manufacturing the older forced-zero
-observation suffix. Generated guest bodies/title PCs remain private artifacts;
-shipping bindings must be parameterized and source-attested in title packages.
+observation suffix. Generated guest bodies remain private artifacts; addresses,
+ranges and original-source fingerprints belong to title-package metadata.
 
 Independent source review found and root fixed three concrete problems before
 any runtime test: a 1024-byte admission bound against a 256-byte FIFO batch,
@@ -85,14 +85,36 @@ Build/provenance inputs are H/g01-559 and H/g01-build559-pool.json. Prepared
 manifest SHA256 is
 `f54ca16525e9eca9f5fceabcb057c221a2c1a1cf57137f0e52658ed6c468ecdf`.
 
-Next: focused original/native operation comparisons and fixes, then develop
-the cooperating native graphics-job boundary if this path remains useful.
-Normal generalized producer integration and its build-selected reference/mixed
-checks follow a coherent candidate; do not inherit prototype timing as a full
-build result or declare G01 complete from this front-end step. Preserve one
-independent validator, serial measurements/disposition and owner saves. If
-capacity is unavailable, prepare isolated work and exact jobs without claiming
-they are measured or accepted.
+The bounded original/native fixture562 completes 2,240 cases: 1,290 exact
+CPU/RAM/FIFO comparisons and 950 unchanged declines, zero mismatches. Positive
+native coverage is 34/35 operations. J3DGDSetFog originally always declined
+because a precise external compiler-ABI save tail was missing. Corrected564
+recognizes its actual instruction shape. Fog-only fixture565 is prepared but
+has not built or run: build reservations were denied by an active timing lease.
+Thirty additional compiled guard assertions passed actual FIFO capacity/undo,
+callback restrictions, aliases, pending ownership and overlapping-store undo.
+
+Normal integration is now implemented, not runtime-qualified:
+`native_title.py --graphics-operations PLAN` forwards an exact title-owned plan
+and verified DOL identity into `native_dol.py`. The DOL receipt owns private
+generation/hooks; `native_rels.py` verifies that same catalog and attaches the
+kernel to ordinary title/shared-firmware builds. Omit the plan for original
+native bodies without the extra kernel. Defaults are unchanged. Independent
+review found an overly broad ABI-tail recognizer; full-fragment recognition
+now rejects extra architectural effects and precharge. Seven owned synthetic
+generation/provenance/rejection tests pass; actual generic output573 matches
+all four corrected564 kernel/runtime/list/C files byte-for-byte. Subsequent
+license-notice edits require a fresh adapter receipt, not new runtime claims.
+
+Full normal-adapter/CPU build job572 is prepared from the attested original
+prepared-source snapshot (760 files, about1.46GiB, no old object reuse). It is
+not cold translation. Its first reservation was denied; zero jobs launched,
+so it is not built or tested. Keep prepared, built, tested and accepted states
+distinct. Next: obtain the pending focused fixture/full build results, then
+the cooperating graphics-job boundary and actual matched rendered comparison.
+Do not inherit prototype timing as a full-build result or declare G01 complete
+from this FIFO front-end step. Preserve the independent serial validation gate
+and owner saves. Continue useful preparation when test capacity is unavailable.
 
 Tracking: beads-dvy.1.6 under gcnllr, related to campaign beads-2wy8.1.
 No NEXT_ITEM has been issued. Retain current private evidence outside delivery

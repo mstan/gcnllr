@@ -1,5 +1,17 @@
 # Licensing and provenance
 
+`tools/native_graphics.py` (GPL-3.0-or-later) adapts BlueWake
+`scripts/windows/native_gx_gen.py`, `cmake/composite/native_gx_run.h` and
+`native_gx.c` at `99ac007bd73477aa617f237c695cc27759135d9f`. It uses the pinned
+CPU instruction lowering with title-owned operation metadata, guarded memory
+ownership, callback-free speculative execution and actual FIFO-capacity
+admission. The shared adapter contains no Wind Waker address table. Generated
+operation bodies and copied kernel/runtime files remain private build outputs;
+their source/plan/output identities are recorded. The donor GPL license is
+preserved in `third_party/bluewake/LICENSE`. Original bodies remain a separate
+build-time choice. This does not relicense the framework's original MIT glue,
+nor grant rights to firmware, game data or generated guest instructions.
+
 `tools/firmware_direct_calls.py` and its generated runtime adapt the generic
 call/return preparation from BlueWake `scripts/windows/direct_calls.py` and
 `cmake/composite/direct_calls.h` at

@@ -254,6 +254,17 @@ class Fixture(unittest.TestCase):
                 self.assertIn(flag, command)
             self.assertFalse(any('postdma.bin' in a or 'lowmem.bin' in a for a in command))
 
+    def test_explicit_sdk_graphics_plan_is_attested_and_forwarded_to_dol_stage(self):
+        self.args.graphics_operations=put(self.root/'graphics-plan.json',b'{"fixture":true}')
+        for name in ('scripts/windows/native_gx_gen.py','cmake/composite/native_gx_run.h','cmake/composite/native_gx.c'):
+            put(self.framework/'third_party/bluewake'/name,b'fixture lowering input')
+        result=self.flow()
+        dol=next(row for row in FlowBoundary.instances[0].commands if row[0]=='native_dol.py')
+        self.assertEqual(Path(dol[dol.index('--graphics-operations')+1]),self.args.graphics_operations)
+        self.assertEqual(dol[dol.index('--dol-sha256')+1],tool.read(self.profile)['dol_sha256'])
+        self.assertEqual(result['inputs']['graphics_operations'],tool.identity(self.args.graphics_operations))
+        self.assertEqual(result['inputs']['producers'][str(self.args.graphics_operations)],tool.sha(self.args.graphics_operations))
+
     def test_resident_group_requires_observing_cpu_and_renderer_before_generation(self):
         self.args.gx_copies = 'resident'
         for memory, graphics in (('eager', 'aurora'), ('guarded', 'software')):

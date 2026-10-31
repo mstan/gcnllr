@@ -1,5 +1,15 @@
 # Implementation status
 
+2026-10-31 G01 work is active and unpromoted. A generic, title-metadata-driven
+native graphics transaction producer is wired through the normal DOL/REL and
+shared firmware/title CPU build. Original operation bodies remain selectable
+by omitting `--graphics-operations`; defaults and accepted controls are unchanged.
+Bounded prototype evidence covers34/35 original/native operations; corrected
+fog coverage and the prepared full CPU build await capacity. This stage still
+publishes FIFO bytes. The earlier28.9953 versus29.9321 updates/sec comparison
+had differing host load and is a provisional lead, not a qualified gain or
+full-speed/headroom result. See [G01](docs/G01-ASSESSMENT.md).
+
 Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is
 next.** Preserve the accepted direct Aurora BIOS baseline and stop further
 BIOS-only tuning. Remaining broad qualification and experimental CPU work are

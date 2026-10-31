@@ -17,7 +17,7 @@ import sys
 import time
 
 
-TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_rels.py',
+TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_graphics.py', 'native_rels.py',
          'native_module_system.py', 'native_system.py', 'native_memory_ownership.py',
          'reference_build.py', 'prepare_vectors.py', 'recompcore_firmware.py',
          'recompcore_apploader.py', 'recompcore_build.py', 'common.py',
@@ -461,6 +461,7 @@ def resume_built(a, boundary_type=Boundary):
 
 def build(a, boundary_type=Boundary):
     if getattr(a, 'resume_built_from', None):
+        if getattr(a,'graphics_operations',None):raise ValueError('Cannot add graphics operations to an existing built checkpoint')
         return resume_built(a, boundary_type)
     framework, work, profile_path = a.framework.resolve(), a.work_root.resolve(), a.profile.resolve()
     profile = read(profile_path)
@@ -485,9 +486,17 @@ def build(a, boundary_type=Boundary):
             raise ValueError('Use a fresh cold output root; existing output: ' + name)
     source_inputs = {str(framework / 'tools' / name): sha(framework / 'tools' / name) for name in TOOLS}
     source_inputs[str(framework / 'donors.lock.json')] = sha(framework / 'donors.lock.json')
+    graphics_plan=getattr(a,'graphics_operations',None)
+    if graphics_plan is not None:
+        graphics_plan=graphics_plan.resolve()
+        source_inputs[str(graphics_plan)]=sha(graphics_plan)
+        for name in ('scripts/windows/native_gx_gen.py','cmake/composite/native_gx_run.h','cmake/composite/native_gx.c'):
+            path=framework/'third_party/bluewake'/name
+            source_inputs[str(path)]=sha(path)
     before = {'profile': identity(profile_path), 'disc': identity(disc),
               'bios': {name: identity(bios / name) for name in ('ipl.bin', 'dsp_rom.bin', 'dsp_coef.bin')},
               'producers': source_inputs, 'framework_commit': profile['framework_commit'], 'providers': providers}
+    if graphics_plan is not None:before['graphics_operations']=identity(graphics_plan)
     result = {'schema': 1, 'inputs': before, 'status': 'running', 'accepted': False,
               'qualification': 'unrun cold candidate; title QA required', 'steps': [], 'probes': []}
     output = work / 'integrated-title/build.json'
@@ -523,8 +532,9 @@ def build(a, boundary_type=Boundary):
         compiler = Path(compiler_row['path'])
         step('prepared-source', base / 'gcnllr-build.json')
         dol_out, rel_out = work / 'recompcore-system/dol', work / 'recompcore-system/rels'
-        b.tool('native_dol.py', ['--composite', composite, '--out', dol_out,
-                               '--producer-receipt', producer['path']], 'adapt-dol')
+        dol_args=['--composite',composite,'--out',dol_out,'--producer-receipt',producer['path']]
+        if graphics_plan is not None:dol_args+=['--graphics-operations',graphics_plan,'--dol-sha256',profile['dol_sha256']]
+        b.tool('native_dol.py',dol_args,'adapt-dol')
         step('adapted-dol', dol_out / 'module-system.json')
         rel_args=['--composite',composite,'--files',game,'--out',rel_out,
                   '--work-root',work,'--dol-adaptation',dol_out/'module-system.json',
@@ -613,6 +623,8 @@ def main():
     p.add_argument('--native-rel', choices=('checked','observed'), default='checked')
     p.add_argument('--memory-cache', choices=('hash', 'visible'), default='visible')
     p.add_argument('--sdk', choices=('hle', 'lle'), default='hle')
+    p.add_argument('--graphics-operations',type=Path,
+                   help='Optional attested title SDK transaction plan; omit for original native CPU operation bodies')
     p.add_argument('--title-math', action='store_true', help='Optional title-package acceleration')
     p.add_argument('--dsp', choices=('hle', 'aot'), default='hle')
     p.add_argument('--dsp-aot-dir', type=Path)
