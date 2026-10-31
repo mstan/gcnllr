@@ -3,6 +3,7 @@
 #define GCNLLR_NATIVE_MODULE_H
 #include "core/cpu.h"
 #include "gcnllr/memory_access.h"
+#include "gcnllr/memory_bytes.h"
 #include "gcnllr/firmware_module.h"
 #include "gcnllr/firmware_services.h"
 #ifdef __cplusplus
@@ -47,6 +48,8 @@ CPUState* gcn_native_module_cpu(GcnNativeModule*);
 /* Returns module-owned page bytes after installing its separate callback.
  * NULL means this compiled module cannot participate in deferred memory. */
 u8* gcn_native_module_memory(GcnNativeModule*,GcnNativeMemoryPrepare,void*);
+/* Optional immutable CPU-build capability, absent on the guarded floor. */
+const GcnNativeMemoryByteMaps* gcn_native_module_memory_bytes(GcnNativeModule*,GcnNativeMemoryPrepare,void*);
 void gcn_native_module_state_loaded(GcnNativeModule*);
 void gcn_native_module_set_boundary(GcnNativeModule*,GcnNativeModuleBoundary,void* user);
 /* Bind once to the actual machine's flags/writers. NULL drains and detaches.

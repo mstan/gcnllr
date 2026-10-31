@@ -291,7 +291,7 @@ def provider_selection(a):
     if selection['copy_owner']=='sliced' and a.gx_copies!='composed':raise ValueError('Sliced ownership requires composed graphics')
     if a.gx_copies=='composed':selection['gx_worker']='synchronous'
     if a.graphics=='software':selection['gx_worker']='synchronous'
-    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident','streamed','composed') or \
+    if a.memory_mode not in ('guarded', 'eager', 'bytes') or a.gx_copies not in ('eager', 'resident','streamed','composed') or \
             a.scheduler not in ('immediate', 'lagged') or a.memory_cache not in ('hash', 'visible') or \
             a.sdk not in ('hle', 'lle') or type(a.title_math) is not bool or \
             selection['native_rel'] not in ('checked','observed') or selection['service_stack'] not in ('coupled','independent','native-video','native-memory') or \
@@ -300,8 +300,8 @@ def provider_selection(a):
         raise ValueError('Unknown build-time provider selection')
     if selection['firmware_blocks'] in ('lean','lean-memory','behaviour','behaviour-memory') and selection['firmware_cpu']!='module':
         raise ValueError('Lean blocks require the native CPU module')
-    if a.gx_copies in ('resident','streamed','composed') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
-        raise ValueError('Resident graphics requires guarded CPU memory and Aurora; no unobserved deferred copies')
+    if a.gx_copies in ('resident','streamed','composed') and (a.memory_mode not in ('guarded','bytes') or a.graphics != 'aurora'):
+        raise ValueError('Resident graphics requires observing CPU memory and Aurora; no unobserved deferred copies')
     return selection
 
 
@@ -606,7 +606,7 @@ def main():
     p.add_argument('--graphics', choices=('aurora', 'software'), default='aurora')
     p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')
-    p.add_argument('--memory-mode', choices=('guarded', 'eager'), default='guarded')
+    p.add_argument('--memory-mode', choices=('guarded', 'eager', 'bytes'), default='guarded')
     p.add_argument('--gx-copies', choices=('eager', 'resident','streamed','composed'), default='eager')
     p.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto')
     p.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented')

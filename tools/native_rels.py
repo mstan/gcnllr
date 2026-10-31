@@ -119,7 +119,7 @@ def verify_memory_manifest(receipt:dict):
 
 
 MEMORY_HEADER_CONTRACT='0d511052013e943d1022aa79931775af7c36286e9f5959ff12b26dcacf98d328'
-MEMORY_MODE_HEADER_CONTRACT='c1fa58a577d96fc98dea30703e411b182fb6db9577dd132853506031a8a629dd'
+MEMORY_MODE_HEADER_CONTRACT='53a33ea53e5eb09d55d1987caeaa5a55a431c83ea69afbe0227954109062449c'
 
 
 def file_identity(path:Path)->dict:
@@ -333,11 +333,15 @@ DONOR_CMAKE_OPTIONS={
 
 
 def memory_policy(mode:str)->dict:
-    if mode not in ('guarded','eager'):raise ValueError('Unknown module memory mode')
-    return {'schema':1,'mode':mode,'expected_mode_id':1 if mode=='guarded' else 2,
+    if mode not in ('guarded','eager','bytes'):raise ValueError('Unknown module memory mode')
+    definitions={'guarded':'GCNLLR_MEMORY_EAGER=0 GCNLLR_MEMORY_BYTES=0',
+                 'eager':'GCNLLR_MEMORY_EAGER=1 GCNLLR_MEMORY_BYTES=0',
+                 'bytes':'GCNLLR_MEMORY_EAGER=0 GCNLLR_MEMORY_BYTES=1'}
+    bindings={'guarded':'module-owned page array','eager':'NULL; resident ownership rejected',
+              'bytes':'module-owned exact-byte index and page array; versioned byte-map capability required'}
+    return {'schema':1,'mode':mode,'expected_mode_id':{'guarded':1,'eager':2,'bytes':3}[mode],
         'header_contract_sha256':MEMORY_MODE_HEADER_CONTRACT,
-        'definition':'GCNLLR_MEMORY_EAGER='+('0' if mode=='guarded' else '1'),
-        'expected_binding':'module-owned page array' if mode=='guarded' else 'NULL; resident ownership rejected'}
+        'definition':definitions[mode],'expected_binding':bindings[mode]}
 
 
 def prepared_memory_policy(receipt:dict,out:Path|None=None)->dict|None:
@@ -766,7 +770,7 @@ def main():
     p.add_argument('--out',type=Path,required=True);p.add_argument('--module',type=int,action='append',default=[])
     p.add_argument('--build-directory',type=Path);p.add_argument('--work-root',type=Path,required=True);p.add_argument('--jobs',type=int,default=2)
     p.add_argument('--game-id',default='GZLE01')
-    p.add_argument('--memory-mode',choices=('guarded','eager'),
+    p.add_argument('--memory-mode',choices=('guarded','eager','bytes'),
         help='Fresh module policy (default guarded); rebuilds infer recorded mode and cannot reselect it')
     p.add_argument('--dol-adaptation',type=Path,help='Exact DOL adaptation receipt; required for new preparation')
     mode=p.add_mutually_exclusive_group()

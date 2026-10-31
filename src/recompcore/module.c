@@ -411,3 +411,14 @@ void gcn_native_module_close(GcnNativeModule* m) {
     free(m->chunk_states);
     free(m);
 }
+
+const GcnNativeMemoryByteMaps* gcn_native_module_memory_bytes(GcnNativeModule* m,GcnNativeMemoryPrepare prepare,void* user) {
+    if(!m)return NULL;
+    GcnGetMemoryByteMaps get=(GcnGetMemoryByteMaps)symbol(m->library,"gcnllr_module_memory_bytes_v1");
+    typedef uint32_t (*MemoryMode)(void);
+    MemoryMode mode=(MemoryMode)symbol(m->library,"gcnllr_module_memory_mode_v1");
+    if(!get || !mode || mode()!=GCN_NATIVE_MEMORY_MODE_BYTES)return NULL;
+    const GcnNativeMemoryByteMaps* maps=get(prepare,user);
+    return maps && maps->abi==1u && maps->size>=sizeof(*maps) && maps->pages && maps->bytes &&
+        maps->byte_count>=GCN_NATIVE_MEMORY_BYTES && maps->page_count>=GCN_NATIVE_MEMORY_PAGE_COUNT ? maps:NULL;
+}

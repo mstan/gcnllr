@@ -3,6 +3,19 @@
 #define GCNLLR_MEMORY_ACCESS_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
+#ifndef GCNLLR_MEMORY_BYTES
+#define GCNLLR_MEMORY_BYTES 0
+#endif
+#if GCNLLR_MEMORY_BYTES != 0 && GCNLLR_MEMORY_BYTES != 1
+#error GCNLLR_MEMORY_BYTES must be 0 or 1
+#endif
+#if GCNLLR_MEMORY_BYTES && GCNLLR_MEMORY_EAGER
+#error Exact-byte and eager CPU policies are different build choices
+#endif
+#if GCNLLR_MEMORY_BYTES && !(defined(GCNLLR_MEMORY_FIXED) && GCNLLR_MEMORY_FIXED)
+#error Exact-byte CPU observation requires the fixed CPU module
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,6 +66,21 @@ uint32_t gcnllr_module_memory_mode_v1(void);
 extern const uint8_t* gcnllr_memory_pages;
 void gcn_native_memory_bind(const uint8_t* pages,GcnNativeMemoryPrepare,void* user);
 #endif
+#if defined(GCNLLR_MEMORY_FIXED) && GCNLLR_MEMORY_FIXED && GCNLLR_MEMORY_BYTES
+#if !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((visibility("hidden")))
+#endif
+extern uint8_t gcnllr_memory_bytes[GCN_NATIVE_MEMORY_BYTES];
+/* Exact flags are published once by the copy owner. Small native loads use
+ * one unaligned flag-word read; memcpy keeps this portable and alias-safe. */
+static inline bool gcn_native_memory_pending_bytes(uint32_t offset,uint32_t size) {
+    const uint8_t* p=gcnllr_memory_bytes+offset;
+    while(size>=8u) {uint64_t bits;memcpy(&bits,p,8u);if(bits)return true;p+=8u;size-=8u;}
+    if(size&4u) {uint32_t bits;memcpy(&bits,p,4u);if(bits)return true;p+=4u;}
+    if(size&2u) {uint16_t bits;memcpy(&bits,p,2u);if(bits)return true;p+=2u;}
+    return (size&1u) && *p!=0;
+}
+#endif
 /* Owner-thread-only state. NULL/unbound flags are the eager path. Never
  * detach/replace a binding or free its array while pending bytes remain or
  * while users can access it. Materialization writes bypass these helpers.
@@ -70,6 +98,8 @@ static inline bool gcn_native_memory_pending_range(uint32_t offset,uint32_t size
     if(!size)return false;
 #if GCNLLR_MEMORY_EAGER
     return false;
+#elif defined(GCNLLR_MEMORY_FIXED) && GCNLLR_MEMORY_FIXED && GCNLLR_MEMORY_BYTES
+    return gcn_native_memory_pending_bytes(offset,size);
 #else
 #if defined(GCNLLR_MEMORY_FIXED) && GCNLLR_MEMORY_FIXED
     const uint8_t* pages=gcnllr_memory_pages;

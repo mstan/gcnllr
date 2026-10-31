@@ -294,7 +294,10 @@ static void machine_cpu_free(GcnNativeMachine* m) {
     audio_stop(m);
     if(m->graphics.renderer)gcn_native_graphics_stop(&m->graphics);
     gcn_native_memory_bind(NULL,NULL,NULL);
-    if(m->module)gcn_native_module_memory(m->module,NULL,NULL);
+    if(m->module) {
+        gcn_native_module_memory_bytes(m->module,NULL,NULL);
+        gcn_native_module_memory(m->module,NULL,NULL);
+    }
     if(m->memory_watch) {
         const GcnMemoryWatchStats s=gcn_memory_watch_stats(m->memory_watch);
         fprintf(stderr,"[system-memory-cache] queries=%llu write-faults=%llu rearms=%llu pages=%u disabled=%u\n",
@@ -869,12 +872,18 @@ int main(int argc, char** argv) {
     if(data && GCNLLR_MEMORY_WATCH)machine.memory_watch=gcn_memory_watch_open(cpu->ram,cpu->ram_size);
     machine.graphics.memory_watch=machine.memory_watch;
     if(data && GCNLLR_RESIDENT_XFB) {
-        u8* pages=machine.module ? gcn_native_module_memory(machine.module,memory_prepare,&machine):machine.resident_flags;
-        if(!pages || !gcn_native_graphics_residency(&machine.graphics,pages,GCN_NATIVE_MEMORY_PAGE_COUNT)) {
+        const GcnNativeMemoryByteMaps* maps=machine.module ?
+            gcn_native_module_memory_bytes(machine.module,memory_prepare,&machine):NULL;
+        u8* pages=maps ? maps->pages : machine.module ?
+            gcn_native_module_memory(machine.module,memory_prepare,&machine):machine.resident_flags;
+        if(!pages || !gcn_native_graphics_residency(&machine.graphics,pages,GCN_NATIVE_MEMORY_PAGE_COUNT) ||
+           (maps && !gcn_resident_memory_set_byte_flags(machine.graphics.resident,maps->bytes,maps->byte_count))) {
             fprintf(stderr,"[system-native] CPU module lacks required memory observation contract\n");
             gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
         }
         gcn_native_memory_bind(pages,memory_prepare,&machine);
+        fprintf(stderr,"[system-native-memory] provider=%s mode=%u clocks=original\n",
+            maps ? "exact-byte-index":"guarded-page-index",maps ? GCN_NATIVE_MEMORY_MODE_BYTES:GCN_NATIVE_MEMORY_MODE_GUARDED);
     }
     fprintf(stderr,"[system-xfb] provider=%s\n",machine.graphics.resident ? "resident/observed-memory":"eager MEM1");
     fprintf(stderr,"[system-memory-cache] requested=%u available=%u active=%u\n",

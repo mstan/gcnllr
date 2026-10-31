@@ -62,7 +62,8 @@ def machine_sources() -> dict:
     files = list((ROOT/'src/recompcore').glob('*'))
     files += list((ROOT/'include/gcnllr').glob('recompcore*.h'))
     files += [ROOT/'include/gcnllr/native_card.h',ROOT/'include/gcnllr/memory_watch.h',
-              ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h']
+              ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/memory_bytes.h',
+              ROOT/'include/gcnllr/resident_memory.h']
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
     files += [ROOT/'include/gcnllr/device_domains.h']

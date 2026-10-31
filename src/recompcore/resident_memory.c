@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#include "gcnllr/resident_memory.h"
+#include "gcnllr/memory_bytes.h"
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,6 +20,7 @@ struct GcnResidentMemory {
     GcnResidentMemoryConfig config;
     Record* records;
     uint32_t* page_refs;
+    uint8_t* byte_flags; /* optional exact index; live owned spans do not overlap */
     _Atomic(uint32_t)* pending;
     uint32_t pages;
     uint64_t generation;
@@ -127,6 +128,15 @@ static void flags(GcnResidentMemory* m,const GcnResidentRows* r,bool add) {
     const GcnResidentRows active=compact(*r);
     for(uint32_t row=0;row<active.rows;row++) {
         const uint64_t start=(uint64_t)active.offset+(uint64_t)row*active.stride;
+        /* Existing publication deliberately adds replacements before removing
+         * predecessors. Preserve those transient overlapping references too.
+         * Stable active byte intervals are disjoint; additions peak at two.
+         * Nonzero remains the CPU permission test. Portable loops vectorize. */
+        if(m->byte_flags) {
+            uint8_t* bytes=m->byte_flags+start;
+            if(add)for(uint32_t n=0;n<active.row_bytes;n++)++bytes[n];
+            else for(uint32_t n=0;n<active.row_bytes;n++)--bytes[n];
+        }
         const uint32_t first=(uint32_t)(start/m->config.page_size);
         const uint32_t last=(uint32_t)((start+active.row_bytes-1)/m->config.page_size);
         for(uint32_t page=first;page<=last;page++) {
@@ -177,6 +187,13 @@ static uint32_t oldest(const GcnResidentMemory* m) {
         selected=i;generation=m->records[i].copy.generation;
     }
     return selected;
+}
+bool gcn_resident_memory_set_byte_flags(GcnResidentMemory* m,uint8_t* bytes,uint32_t size) {
+    if(!m || m->busy || m->stats.owned || m->byte_flags || !bytes || size<m->config.memory_size)return false;
+    const uintptr_t first=(uintptr_t)bytes,pages=(uintptr_t)m->config.page_flags;
+    if(first>UINTPTR_MAX-m->config.memory_size || pages>UINTPTR_MAX-m->pages ||
+       (first<pages+m->pages && pages<first+m->config.memory_size))return false;
+    memset(bytes,0,m->config.memory_size);m->byte_flags=bytes;return true;
 }
 GcnResidentMemory* gcn_resident_memory_create(const GcnResidentMemoryConfig* config) {
     if(!config || !config->memory_size || !config->page_size ||

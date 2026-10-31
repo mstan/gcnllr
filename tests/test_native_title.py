@@ -270,9 +270,19 @@ class Fixture(unittest.TestCase):
         for memory, graphics in (('eager', 'aurora'), ('guarded', 'software')):
             self.args.memory_mode, self.args.graphics = memory, graphics
             with self.subTest(memory=memory, graphics=graphics):
-                with self.assertRaisesRegex(ValueError, 'requires guarded CPU memory and Aurora'):
+                with self.assertRaisesRegex(ValueError, 'requires observing CPU memory and Aurora'):
                     self.flow()
                 self.assertEqual(FlowBoundary.instances, [])
+
+    def test_byte_observer_reaches_cpu_preparation_and_candidate_identity(self):
+        self.args.gx_copies='composed';self.args.memory_mode='bytes'
+        result=self.flow()
+        self.assertEqual(result['inputs']['providers']['cpu_memory'],'bytes')
+        commands=[c for c in FlowBoundary.instances[0].commands if c[0]=='native_rels.py']
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertEqual(command[command.index('--memory-mode')+1],'bytes')
+        self.assertFalse(result['accepted'])
 
     def test_resident_lagged_group_reaches_each_host_rebuild_and_receipt(self):
         self.args.gx_copies, self.args.scheduler = 'resident', 'lagged'
@@ -287,7 +297,7 @@ class Fixture(unittest.TestCase):
 
     def test_streamed_group_rejects_unobserved_cpu_before_generation(self):
         self.args.gx_copies='streamed';self.args.memory_mode='eager'
-        with self.assertRaisesRegex(ValueError,'requires guarded CPU memory and Aurora'):
+        with self.assertRaisesRegex(ValueError,'requires observing CPU memory and Aurora'):
             self.flow()
         self.assertEqual(FlowBoundary.instances,[])
 
@@ -377,7 +387,7 @@ class Fixture(unittest.TestCase):
                 self.assertEqual(command[command.index('--gx-copies')+1],'composed')
                 self.assertEqual(command[command.index('--gx-worker')+1],'synchronous')
         self.args.work_root=self.root/'unobserved';self.args.memory_mode='eager'
-        with self.assertRaisesRegex(ValueError,'requires guarded CPU memory and Aurora'):self.flow()
+        with self.assertRaisesRegex(ValueError,'requires observing CPU memory and Aurora'):self.flow()
         self.assertFalse(self.args.work_root.exists())
 
     def test_whole_copy_floor_keeps_composed_graphics(self):
