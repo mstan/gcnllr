@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 # code generator. This is a policy unit, not a simulated cold-build pass.
 SOURCE=ROOT/'tools/native_rels.py'
 tree=ast.parse(SOURCE.read_text(encoding='utf-8'))
-names={'memory_policy','memory_policy_hash','prepared_memory_policy','select_memory_mode','module_attachment'}
+names={'memory_policy','memory_policy_hash','prepared_memory_policy','select_memory_mode','module_attachment','memory_header_contract'}
 nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
 if {n.name for n in nodes}!=names:raise RuntimeError('Memory policy functions changed; update the explicit unit boundary')
 constants=[ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and
@@ -56,7 +56,7 @@ class MemoryBuildContract(unittest.TestCase):
         with self.assertRaises(ValueError):native_rels.memory_policy('bytes-preview')
 
     def test_policy_attests_the_actual_compiled_header(self):
-        actual=hashlib.sha256((ROOT/'include/gcnllr/memory_access.h').read_bytes()).hexdigest()
+        actual=native_rels.memory_header_contract(ROOT/'include/gcnllr/memory_access.h')
         self.assertEqual(native_rels.MEMORY_MODE_HEADER_CONTRACT,actual)
 
 
