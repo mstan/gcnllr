@@ -162,3 +162,35 @@ g01-build588-pool.json and g01-ab589-job.json. Framework source checkpoint
 f996d50 and title24258a7 are pushed on private G01 branches; accepted defaults
 and the title's framework pin remain unchanged. These boundary candidates are
 private, unpromoted preparation, with no optimization PR or runtime gain claim.
+
+## Current built candidates, 2026-10-31
+
+Full build572 completed all929 compile/link actions. Its CPU module SHA256 is
+`64be4be0c345f64f9a04d492fed57455ee3200b12a4d35f1d890536d80933b98`.
+Receipt H/g01-fullbuild596.json verifies346 binary, producer, tool and firmware
+input identities with zero mismatches. This is the conservative transaction
+provider through the normal adapters, built from original prepared sources;
+translation was not rerun and no old object was reused. Runtime qualification
+is still pending.
+
+The separate combined owned-host/call-recovery prototype593 also built:
+CPU SHA256
+`2b11b47ce7616d54c488b520a8c1123e2ceda0a6e1566de022db1859a0b4d69a`.
+It rebuilds five graphics chunks, the kernel and report glue against frozen504
+compiler/link recipes and immutable remaining objects. Actual dependency
+records cover1024 leaf inputs. This is an incremental private experiment,
+not the normal-build result or a promoted provider.
+
+The first rendered comparison594 stopped before any game launch: its preflight
+incorrectly required the historical504 Python build producer to match today's
+worktree. Corrected595 records that one historical producer's drift while
+strictly checking the frozen parent receipt, binaries, recipes, reused objects,
+actual compiler dependencies, tools and firmware. Its preflight passes; no
+compiled input exception is allowed. Both arms use guest endpoint sampling,
+external host1Hz telemetry and the full presentation log. Earlier560 results
+with guest1Hz observation are not matched controls for this mode.
+
+Prepared ABBA595 and final permission fixture580-v3 remain unrun. The coordinated
+capacity retry is not before2026-10-31T10:07:22Z following the recorded busy
+denial; waiter597 will attempt one reservation. There is no new measured gain,
+default change, framework pin promotion or NEXT_ITEM handoff.

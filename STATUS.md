@@ -4,8 +4,11 @@
 native graphics transaction producer is wired through the normal DOL/REL and
 shared firmware/title CPU build. Original operation bodies remain selectable
 by omitting `--graphics-operations`; defaults and accepted controls are unchanged.
-Bounded prototype evidence covers34/35 original/native operations; corrected
-fog coverage and the prepared full CPU build await capacity. This stage still
+Bounded prototype evidence covers34/35 original/native operations. The full
+929-action CPU build now completes with346 recorded input checks and no
+mismatches; it is built, not runtime-qualified. A separate owned-host boundary
+candidate also builds, with rendered comparison and final permission checks
+pending capacity. This stage still
 publishes FIFO bytes. The earlier28.9953 versus29.9321 updates/sec comparison
 had differing host load and is a provisional lead, not a qualified gain or
 full-speed/headroom result. See [G01](docs/G01-ASSESSMENT.md).
