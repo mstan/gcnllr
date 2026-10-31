@@ -1,0 +1,101 @@
+# G01: native graphics preparation and submission
+
+Status, 2026-10-31: active, **provisional first-stage lead only**. No G01
+provider is promoted, no optimization PR is ready, and the overall full-speed
+or headroom goal is not met. Accepted framework f07/title8a/build504 remain
+the defaults and controls. BIOS acceptance is unchanged; G05 stays queued.
+
+## Prepared and built first stage
+
+The existing native matrix/vector/J3D/skinning helpers genuinely execute
+millions of calls. The missing optional donor path examined here is a separate
+group of 35 SDK/J3D graphics operations: local CPU registers, bounded RAM undo
+and batched FIFO publication. This replaces repeated instruction/context and
+store work across each operation. It still emits FIFO bytes; broader typed
+graphics-job integration and removal of encoding/decoding remain G01 work.
+
+The pinned optional generator predates current behaviour-timing leaders,
+lean-deadline access forms, address-qualified boundary permissions and inline
+GPR frames. A private lowering adapter handles those forms without changing
+the original compiled reference bodies or manufacturing the older forced-zero
+observation suffix. Generated guest bodies/title PCs remain private artifacts;
+shipping bindings must be parameterized and source-attested in title packages.
+
+Independent source review found and root fixed three concrete problems before
+any runtime test: a 1024-byte admission bound against a 256-byte FIFO batch,
+possible callbacks while RAM was speculative, and lost FIFO-alias precedence.
+The corrected transaction checks actual capacity before its sole commit,
+declines/undoes before CPU publication if it would flush, requires callback-free
+simple address permissions without verification callbacks, and rejects aliased
+FIFO spans. Pending ownership, aliases, journals, budgets and unsupported cases
+retain the original native body, not interpreter fallback.
+
+Private H/g01-558 contains all 35 generated operations and five hooked chunk
+copies with input/output identities and frozen preparer. H/g01-559 builds them,
+the kernel and teardown report through the original compiler/link recipes,
+reusing unaffected BIOS/DOL/REL objects. Actual compile dependencies and private
+Ninja bookkeeping are recorded; control binaries and Ninja metadata are
+unchanged. This is an incremental prototype, not cold-producer qualification.
+Candidate CPU SHA256:
+`ae4fdf1b1a88af05601de6d37125e80e5c7037a7d3e98abf03128cff50b68d61`.
+
+## One bounded built comparison
+
+GZLE01, one local timing lease, same host/settings/card/controller route,
+rendered and unpaced with audio emulation enabled and output muted:
+
+| G01-560 | Control504 | Prototype559 |
+| --- | ---: | ---: |
+| Game updates/sec | 28.9953 | 29.9321 |
+| Process CPU ms/update | 35.5421 | 33.9531 |
+| Host CPU busy | 18.56% | 15.47% |
+| Guest cycles/update | 16,195,428 | 16,201,722 |
+| PCM frames/update | 1,066.36 | 1,066.74 |
+| Timed audio underrun requests | 165 | 29 |
+
+Apparent throughput +3.23% and CPU cost -4.47% are a provisional lead, not a
+proven causal gain: candidate host load was lower. No repeat matrix was run.
+The candidate actually executes 16,956,233 native transactions over its complete
+process lifetime, across 29 of 35 entries, with 822,984 declines and 4,121,264
+skips to original native bodies. Counts are not timed-interval-only metrics.
+Both real reset/IPL/apploader/DOL/live-REL/card-load/gameplay routes exit
+successfully with zero CPU/DSP interpreter execution, misses or unsupported
+operations. Source and copied cards retain the expected SHA256. Frames and
+state/cycle/draw/XFB counters advance. Native 30 Hz endurance, 39 Hz headroom,
+steady-state clean audio and current-candidate save/reload remain unproven.
+
+Checkpoint images differ after movement, with slight player/camera divergence;
+these runs do not prove exact reference equivalence. Inspect original/native
+operation outcomes directly rather than treating a recognizable picture or
+zero native misses as a correctness pass. The donor has a focused
+`tests/native_gx_test.c` harness accepting a bounded cases-per-function argument
+and zero benchmark calls. Adapt its current ABI/permission setup and the new
+ownership/admission cases proportionately; do not run its default large stress
+or microbenchmark matrix before selecting a useful package.
+
+## Evidence and next action
+
+H is `G:/Temp/Codex/gcnllr/diagnostics/services356-critical-path`.
+H/g01-560/analysis.json and report snapshots retain machine-readable samples,
+actual provider reports, source/binary identities and frame observations.
+H/g01-ab560.py and its job/pool receipt record exact workload/capacity. Its
+post-run parser initially matched the renderer's separate native-gx line; the
+validator repaired analysis from retained logs without rerunning either arm.
+Build/provenance inputs are H/g01-559 and H/g01-build559-pool.json. Prepared
+manifest SHA256 is
+`f54ca16525e9eca9f5fceabcb057c221a2c1a1cf57137f0e52658ed6c468ecdf`.
+
+Next: focused original/native operation comparisons and fixes, then develop
+the cooperating native graphics-job boundary if this path remains useful.
+Normal generalized producer integration and its build-selected reference/mixed
+checks follow a coherent candidate; do not inherit prototype timing as a full
+build result or declare G01 complete from this front-end step. Preserve one
+independent validator, serial measurements/disposition and owner saves. If
+capacity is unavailable, prepare isolated work and exact jobs without claiming
+they are measured or accepted.
+
+Tracking: beads-dvy.1.6 under gcnllr, related to campaign beads-2wy8.1.
+No NEXT_ITEM has been issued. Retain current private evidence outside delivery
+folders. Failed preparation directories g01-548 through g01-556 contain only
+agent-created copies and are cleanup candidates after preserving their small
+failure records; never remove the accepted controls, saves or current evidence.

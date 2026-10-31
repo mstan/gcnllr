@@ -36,7 +36,7 @@ not authorize merging. Larger boundaries within one row remain encouraged.
 | CPU/native execution | C02 | Replace complete SDK/font/GX/math and compiler-ABI operations with native work and batched outputs. | Assessed: whole GPR transfer experiment is deferred/unpromoted (beads-dvy.1.4). Full normal build542 did not reproduce the partial gain:23.54 baseline vs23.08 candidate updates/sec under differing load, neutral/inconclusive. Both provider routes work; accepted runtime/defaults restored. Native SDK operations remain active. See [disposition](C02-ASSESSMENT.md). |
 | CPU/native execution | C03 | Qualify executable code and callable bindings once per relevant code generation/lifetime. | Observed live REL bindings active; loader metadata/code invalidation retained. Further lifetime work is conditional on measured cost. |
 | CPU/native execution | C04 | Consolidate register, guest-time and checkpoint bookkeeping at required operation/event boundaries. | Assessed; standalone admission package deferred/unpromoted (beads-vkf3). Focused contract and real checked-provider route pass. ABBA518 establishes no useful gain under varying load; accepted runtime restored. See [disposition](C04-ASSESSMENT.md). |
-| Graphics | G01 | Run transform -> geometry -> draw submission as one native service, avoiding GX encoding followed by immediate decoding/reconstruction. | P1 |
+| Graphics | **G01** | **Run transform -> geometry -> draw submission as one native service, avoiding GX encoding followed by immediate decoding/reconstruction.** | **Active: beads-dvy.1.6, after C02 validator release546. Assess/adapt complete native SDK graphics preparation/submission transactions; preserve the original native floor and generic runtime contracts. No new gain established.** |
 | Graphics | G02 | Reuse prepared state/shader/uniform/vertex work and fuse compatible draws without losing existing fusion. | P1 - previous replacement sink did not establish a win. |
 | Graphics | G03 | Own packet/upload/submission/completion lifetime together; remove redundant copies, tiny worker handoffs and unnecessary fences. | P1 - substantial batching/completion work already implemented. |
 | Graphics | G04 | Integrate direct Aurora EFB texture copies and reuse native/GPU conversions through valid writer generations and resource lifetimes. | Implemented: GPU502 contracts and guarded real-boot ww505 route pass. Native texture reuse exercised; owner says overall solid, with audio crackle/slowdown. Sustained speed/headroom remains open. |
@@ -73,17 +73,19 @@ tuning or authorize an HD test matrix during another item's qualification.
 
 ## Next action
 
-Finish the **C02 assessment/restoration handoff** with its independent validator
-before activating another row. C04 and the GPR transfer experiment are
-unpromoted and have no optimization PR. The active runtime is byte-identical
-to framework `f07bfb9`; title `8aee768` and private normal cold build
-`G:/Temp/Codex/gcnllr-ww504` are preserved. Full542 measured23.54 baseline
-versus23.08 candidate updates/sec; host load differs and neither normal30Hz
-nor clean audio is established. Do not treat the earlier partial533 result as
-a full-build win. Prefer the next substantial native service-pipeline package
-(G01), rather than more local GPR tuning. G05 is queued, not a parallel task.
-Preserve raw identities and original saves. Broader BIOS qualification is not
-a prerequisite. No second implementation row is active.
+C02's independent validator verified restoration/disposition and explicitly
+released **NEXT_ITEM: G01** in private release546. C04 and the GPR transfer
+experiment remain unpromoted, without optimization PRs. G01 is the current
+qualification item; keep accepted framework `f07bfb9`, title `8aee768` and build
+`G:/Temp/Codex/gcnllr-ww504` as controls. Full542's23.54 baseline/23.08 candidate
+updates/sec establishes neither normal30Hz nor clean audio. Do not repeat GPR
+tuning or inherit the partial533 lead as a full-build win. Prefer one complete
+native graphics-preparation/submission package and proportionate built A/B.
+G05 remains queued. The owner's2026-10-30 work-ahead policy permits useful
+isolated preparation of remaining items if test capacity is unavailable,
+while their prepared/built/tested/accepted states and independent serial
+measurement/disposition gates remain separate. Preserve original saves and
+the accepted BIOS; broader BIOS qualification is not a prerequisite.
 
 ## Superseded BIOS work order
 
