@@ -121,3 +121,44 @@ No NEXT_ITEM has been issued. Retain current private evidence outside delivery
 folders. Failed preparation directories g01-548 through g01-556 contain only
 agent-created copies and are cleanup candidates after preserving their small
 failure records; never remove the accepted controls, saves or current evidence.
+
+## Owned-host boundary candidate (work ahead)
+
+Full normal build572 is now running after its DOL/REL adapters completed;
+continue the same live process rather than restarting it. While it compiles,
+bounded source audit581 found that five graphics chunks retain202 unconverted
+call forms (101 unique sites,17 targets) because the donor compiler scanned
+addresses from BlueWake's old host. The selected machine already exports
+positive callback-free v3 permission for verified main code and an
+address-independent event boundary. The old lexical watch set is unnecessarily
+restrictive under that selected contract. This is an opportunity count, not
+dynamic coverage or a measured gain.
+
+Private580 uses positive host permission for SDK internal boundaries while
+retaining quiet/event/deadline/depth, callback-mode and memory guards. Private
+584 recovers those five chunks' calls with positive site/callee permission,
+original native decline, and return-PC plus caller-SP checks before local
+continuation. The validator required the SP check because some targets can
+switch guest threads. Actual frozen584 templates pass34 synthetic assertions.
+580 passes one exact original/native disabled-fog case through a deliberately
+watched but positively permitted original helper. Enabled fog declines unchanged;
+its native eligibility is unverified. Remaining permission negatives are queued
+in the corrected580-v2 fixture, not counted as passing.
+
+Prepared incremental build588 uses accepted504 compiler/link recipes, rebuilding
+the five chunks, owned-permission kernel and reporting glue. It leaves all
+controls and their Ninja metadata unchanged and records every reused leaf. This
+supports early performance selection; it does not replace normal-workflow
+qualification. Its first reservation was denied by active timing work
+(GPU93%,7% remaining), with zero jobs launched. Prepared ABBA589 compares this
+combined package against504; it is unrun. An aggregate lifetime admission counter
+will establish actual recovered-call use, without claiming timed-only counts.
+Do not impose an idle-machine requirement: reserve measured capacity and record
+competing load, including the full build if the pool permits coexistence.
+
+Evidence: H/g01-validator-585-summary.json, g01-direct581.json,
+g01-580/preparation.json, g01-584/preparation.json, g01-build588-job.json,
+g01-build588-pool.json and g01-ab589-job.json. Framework source checkpoint
+f996d50 and title24258a7 are pushed on private G01 branches; accepted defaults
+and the title's framework pin remain unchanged. These boundary candidates are
+private, unpromoted preparation, with no optimization PR or runtime gain claim.
