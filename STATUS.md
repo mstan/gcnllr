@@ -24,7 +24,12 @@ shows no useful speed gain:27.34 control versus26.96 candidate updates/sec,
 mixed pairs under changing load. It remains unpromoted; normal-workflow patches
 are unapplied. Zero timed GPU materializations shifts the next assessment to
 wider native CPU/MEM1 dataflow, without assuming the per-access guard is the
-entire cost. Static instruction attribution is prepared under beads-dvy.1.8.
+entire cost. SERVER completes69 exact instruction attributions under
+beads-dvy.1.8. Protected-page probe659 completes but causes1,252 materializations
+over250 game updates; reject it and park its eager/faulted build before spending
+on full compilation. Portable exact-byte ownership665 passes163,728 bounded
+comparisons after correcting transient replacement accounting. Host672 builds;
+the actual full static CPU668 is building. No speed result or default adoption.
 See [G01](docs/G01-ASSESSMENT.md) and [S01](docs/S01-ASSESSMENT.md).
 
 Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is

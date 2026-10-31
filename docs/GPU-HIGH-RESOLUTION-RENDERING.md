@@ -85,6 +85,36 @@ Reuse G01-G04, M01-M03 and R01 work where relevant; this package does not close
 those rows by association. Keep game-specific acceleration optional and in
 title packages. Do not expand C02's bounded comparison into this scale matrix.
 
+## Prepared implementation assessment, 2026-10-31
+
+Source inspection only, while M02's full CPU build runs; no G05 candidate,
+build, GPU measurement or acceptance is claimed. The first-class renderer
+already submits native geometry to Aurora. `src/native_services/gx.cpp`
+explicitly fixes its EFB scale to1.0. This is not evidence of a CPU enhanced
+pixel renderer; do not invent that bottleneck here.
+
+Simply raising that scale is insufficient. Our `gpu_bridge.cpp` display-copy
+capture constructs native-sized bands and explicitly rejects a scaled capture
+rectangle. Depth observation also sizes its native readback from the selected
+framebuffer. Enhanced pixels cannot replace the exact native bytes consumed
+by guest copies, peeks and textures.
+
+The coherent candidate must share prepared immutable geometry/state/resource
+jobs between an exact native consumer and an enhanced presentation consumer.
+Keep native EFB/copy ownership and guest-visible results intact; retain enhanced
+GPU bands separately through VI composition, without downloading or uploading
+an enhanced CPU image. Both consumers share source preparation and resident
+resource identities. Replaying CPU draw preparation for the second consumer
+would violate the scale-independent work contract.
+
+Prepare the first measurement around that complete path: native control versus
+shared-job presentation at1x,2x,4x and the admitted target, with actual raster
+dimensions, per-pass GPU timestamps, upload bytes and resident/scratch peaks.
+Use native hashes and copy/readback observations to distinguish visual success
+from canonical correctness. Requested/admitted dimensions and resource limits
+must be explicit; a scale setter alone cannot qualify16x. M02 retains the
+current serial runtime measurement gate; these are work-ahead findings only.
+
 Tracking: central `beads-dvy.1.5` under `beads-dvy.1`, related to campaign
 `beads-2wy8.1`, label `campaign:optimization-campaign`. The existing live server
 and metadata moved to port30835; a process-local client override restored
