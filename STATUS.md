@@ -7,10 +7,13 @@ by omitting `--graphics-operations`; defaults and accepted controls are unchange
 Bounded prototype evidence covers34/35 original/native operations. The full
 929-action CPU build now completes with346 recorded input checks and no
 mismatches; it is built, not runtime-qualified. A separate owned-host boundary
-candidate also builds, with rendered comparison and final permission checks
-pending capacity. This stage still
-publishes FIFO bytes. The earlier28.9953 versus29.9321 updates/sec comparison
-had differing host load and is a provisional lead, not a qualified gain or
+candidate also builds. Rendered ABBA595 now completes real boot and gameplay:
+18.04 control versus18.21 candidate updates/sec under65-68% host CPU load,
+about+0.9% throughput/-1.7% CPU cost, neutral/inconclusive. Zero CPU/DSP
+interpreter/misses and unchanged source/copied cards are retained; audio
+underruns remain substantial. This stage still publishes FIFO bytes. The
+earlier28.9953 versus29.9321 lighter-load comparison is not a matched control.
+Profiling is queued before more local tuning; no default/pin promotion or
 full-speed/headroom result. See [G01](docs/G01-ASSESSMENT.md).
 
 Owner checkpoint, 2026-10-28: **BIOS B01 passes user validation. Wind Waker is

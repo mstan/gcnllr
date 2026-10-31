@@ -1,6 +1,6 @@
 # G01: native graphics preparation and submission
 
-Status, 2026-10-31: active, **provisional first-stage lead only**. No G01
+Status, 2026-10-31: active, **latest first-stage ABBA is neutral/inconclusive**. No G01
 provider is promoted, no optimization PR is ready, and the overall full-speed
 or headroom goal is not met. Accepted framework f07/title8a/build504 remain
 the defaults and controls. BIOS acceptance is unchanged; G05 stays queued.
@@ -190,7 +190,53 @@ compiled input exception is allowed. Both arms use guest endpoint sampling,
 external host1Hz telemetry and the full presentation log. Earlier560 results
 with guest1Hz observation are not matched controls for this mode.
 
-Prepared ABBA595 and final permission fixture580-v3 remain unrun. The coordinated
-capacity retry is not before2026-10-31T10:07:22Z following the recorded busy
-denial; waiter597 will attempt one reservation. There is no new measured gain,
-default change, framework pin promotion or NEXT_ITEM handoff.
+ABBA595 has now completed; final permission fixture580-v3 remains unrun. No
+default change, framework pin promotion or NEXT_ITEM handoff is implied.
+
+## Completed matched rendered comparison595
+
+One granted local lease ran A-B-B-A using the same host executable, real
+reset/IPL/apploader/native-card-load/Outset/controller route,25-second unpaced
+rendered intervals, audio emulation enabled and muted output. Both arms used
+guest endpoint counters and external1Hz host observations.
+
+| Arm | Game updates/sec | Process CPU ms/update | Host CPU busy | Audio underrun requests |
+| --- | ---: | ---: | ---: | ---: |
+| A1, accepted504 | 18.1296 | 57.1546 | 65.25% | 1082 |
+| B1, combined593 | 18.3074 | 55.9050 | 66.11% | 1084 |
+| B2, combined593 | 18.1073 | 56.8244 | 66.78% | 1086 |
+| A2, accepted504 | 17.9546 | 57.5676 | 67.82% | 1083 |
+
+Means are18.0421 versus18.2073 updates/sec, about+0.92% throughput and-1.74%
+CPU cost. Paired throughput ratios are1.0098 and1.0085; CPU-cost ratios are
+0.9781 and0.9871. These small results under varying competing load are
+**neutral/inconclusive**, not a qualified performance win. They do not establish
+normal30Hz,39Hz headroom or clean audio. Earlier quieter560 figures are not
+matched baselines for this host load and observer mode.
+
+All four routes complete with zero CPU/DSP interpreter execution, native misses
+or unsupported operations. Guest cycles/update remain about16.19-16.23million;
+PCM/update remains about1,066-1,069 frames. No stretched pushes or dropped PCM
+frames are reported. Original and copied cards retain their expected SHA256;
+this is read-only card-load evidence, not a new save/reload check. B1/B2 record
+558,920/556,111 recovered-call admissions over their entire process lifetimes
+and positive native SDK work. Six previously absent hot-operation paths still
+mostly decline/skip; do not assume removing the old watch set made them native.
+
+Actual4000-field A1/B1 framebuffer captures show Link on the same Outset beach,
+with terrain, textures, water and HUD present. Clouds/animation differ, so this
+is a bounded visual observation rather than exact reference equivalence.
+H/g01-595-benchmark/analysis606.json retains raw per-arm metrics, guest progress,
+host presentation intervals and paired comparisons; the QA session directories
+retain actual framebuffers, frame CSVs and execution/audio logs. Pool receipt
+H/g01-ab595-pool.json and incremental593 proofs retain host/binary identities.
+
+The next decision needs attribution before more local tuning. One10-second
+native-map profile is prepared. Initial598 was rejected by the harness's
+minimum interval check before any launch; corrected607's reservation was denied
+by GPU capacity. The independent CPU-only601 build request was also denied by
+an active timing lease. No profile or S01 build ran. Respect the coordinated
+retry not before2026-10-31T10:48:58Z. S01 has a separate isolated wider video
+event/empty-beam package [prepared](S01-ASSESSMENT.md); its measurement gate is
+not released. Do not repeat the same SDK-only experiment or enlarge its
+correctness campaign to manufacture a performance result.
