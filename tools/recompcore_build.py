@@ -82,6 +82,10 @@ def machine_sources() -> dict:
     files += list((ROOT/'src/native_services').glob('*.inc'))
     files += list((ROOT/'src/native_services').glob('*.cmake'))
     files += [ROOT/'src/native_services/CMakeLists.txt']
+    files += [p for p in (ROOT/'third_party/lle/runtime/native/gx').glob('*') if p.is_file()]
+    files += list((ROOT/'third_party/lle/runtime/include/gcnllr').glob('*.h'))
+    files += [p for p in (ROOT/'third_party/lle/runtime/dsp_lle/native').rglob('*') if p.is_file()]
+    files += list((ROOT/'third_party/lle/runtime/dsp_lle/include/gcnllr').glob('*.h'))
     files += list((ROOT/'src/software_gx').glob('*'))
     files += [ROOT/'include/gcnllr'/name for name in ('native_audio.h','native_ai.h','native_dsp.h')]
     # Bounded device-only source/header closure. The legacy DSP host/CPU

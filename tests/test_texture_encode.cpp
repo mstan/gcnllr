@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../src/native_services/texture_encode.hpp"
+#include "../third_party/lle/runtime/native/gx/texture_encode.hpp"
 #include <cstdio>
 #include <cstdlib>
 

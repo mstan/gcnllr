@@ -15,6 +15,9 @@ import tempfile
 from common import digest, environment, work_root, write_json
 from check_aurora import Pad
 
+GX_ABI=int(re.search(r'^#define GCNLLR_NATIVE_GX_ABI (\d+)u',
+    (Path(__file__).resolve().parents[1]/'third_party/lle/runtime/include/gcnllr/native_gx.h').read_text(),re.M)[1])
+
 BP=c.CFUNCTYPE(None,c.c_void_p,c.c_uint32,c.c_uint32)
 WRITE=c.CFUNCTYPE(c.c_int,c.c_void_p,c.c_uint32,c.POINTER(c.c_uint8),
                  c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32,c.c_uint32)
@@ -29,7 +32,8 @@ class Config(c.Structure):
     _fields_=[("abi",c.c_uint32),("title",c.c_char_p),("data",c.c_char_p),("cache",c.c_char_p),
               ("hidden",c.c_uint32),("mem1",c.POINTER(c.c_uint8)),("mem1_size",c.c_uint32),
               ("user",c.c_void_p),("bp",BP),("write",WRITE),("epoch",EPOCH),("texture_epoch",EPOCH),
-              ('own',OWN),('pending_read',ACCESS),('prepare_read',ACCESS),('retire_copy',RETIRE)]
+              ('own',OWN),('pending_read',ACCESS),('prepare_read',ACCESS),('retire_copy',RETIRE),
+              ('resolve_memory',c.c_void_p),('locate_memory',c.c_void_p)]
 class Status(c.Structure):
     _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
               ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
@@ -229,7 +233,7 @@ def main():
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
     if dll.gcnllr_native_gx_get_api(999):raise RuntimeError("Unknown native GX ABI accepted")
     if dll.gcnllr_native_gx_get_api(2):raise RuntimeError("Obsolete native GX ABI accepted")
-    header=(Path(__file__).resolve().parents[1]/'include/gcnllr/native_gx.h').read_text()
+    header=(Path(__file__).resolve().parents[1]/'third_party/lle/runtime/include/gcnllr/native_gx.h').read_text()
     abi=int(re.search(r'^#define GCNLLR_NATIVE_GX_ABI (\d+)u',header,re.M)[1])
     pointer=dll.gcnllr_native_gx_get_api(abi)
     if not pointer:raise RuntimeError(f'Library does not implement current native GX ABI {abi}; rebuild it')

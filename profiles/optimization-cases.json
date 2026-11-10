@@ -851,7 +851,7 @@
       "status": "ab_recipe",
       "sources": [
         "src/recompcore/guest_memory_dirty.c",
-        "src/native_services/gx.cpp",
+        "third_party/lle/runtime/native/gx/gx.cpp",
         "src/recompcore/memory_watch.c"
       ],
       "evidence": "Hash and GPU-visible publication choices exist. Host write-watch is another experiment with no established gain; do not conflate it with publication epochs.",
@@ -979,8 +979,8 @@
       "title": "Owner translation versus tiny FIFO worker handoffs",
       "status": "ab_recipe",
       "sources": [
-        "src/native_services/fifo_worker.hpp",
-        "src/native_services/gx.cpp"
+        "third_party/lle/runtime/native/gx/fifo_worker.hpp",
+        "third_party/lle/runtime/native/gx/gx.cpp"
       ],
       "evidence": "Owner translation reduced wait attribution in profiles, but prior paced checks still failed. Aurora render worker remains active in both variants.",
       "ab": {
@@ -1067,8 +1067,8 @@
       "status": "ab_recipe",
       "sources": [
         "src/recompcore/graphics.c",
-        "src/native_services/gx.cpp",
-        "src/native_services/gpu_bridge.cpp"
+        "third_party/lle/runtime/native/gx/gx.cpp",
+        "third_party/lle/runtime/native/gx/gpu_bridge.cpp"
       ],
       "evidence": "Native sliced display ownership removes partial-publication downloads: real route2156->0, total maps2163->13; every timed candidate interval has zero materializations. Four early pairs favor candidate under variable heavy load, but final same-source copy-owner-only Card pair is +3.21% throughput/0.43% CPU savings (small/provisional). Whole owner builds/boots while retaining composed VI and all other services. Exact byte-oracle, real GPU and machine masking/VI/PE checks pass. Cadence/audio remains failed.",
       "ab": {
@@ -1129,8 +1129,8 @@
       "status": "ab_recipe",
       "sources": [
         "src/recompcore/resident_memory.c",
-        "src/native_services/owned_texture.inc",
-        "src/native_services/owned_texture.hpp"
+        "third_party/lle/runtime/native/gx/owned_texture.inc",
+        "third_party/lle/runtime/native/gx/owned_texture.hpp"
       ],
       "evidence": "Immutable display/tiled generations and observation barriers exist; previous readback reductions did not always improve complete runtime.",
       "ab": {
@@ -1174,9 +1174,9 @@
       "title": "Generalized native texture/TLUT conversion and immutable views",
       "status": "needs_implementation",
       "sources": [
-        "src/native_services/texture_encode.hpp",
-        "src/native_services/texture_readback.cpp",
-        "src/native_services/owned_texture.inc"
+        "third_party/lle/runtime/native/gx/texture_encode.hpp",
+        "third_party/lle/runtime/native/gx/texture_readback.cpp",
+        "third_party/lle/runtime/native/gx/owned_texture.inc"
       ],
       "evidence": "Qualified native tiled views already participate in resident group. Broader conversions and remaining synchronous observations need separate attribution.",
       "ab": {
@@ -1213,8 +1213,8 @@
       "title": "Immutable draw/shader/uniform plans instead of repeated preparation",
       "status": "needs_implementation",
       "sources": [
-        "src/native_services/gx.cpp",
-        "src/native_services/adapt_window.cmake"
+        "third_party/lle/runtime/native/gx/gx.cpp",
+        "third_party/lle/runtime/native/gx/adapt_window.cmake"
       ],
       "evidence": "DrawPlan translation is native already; repeated preparation/state checks remain possible costs. Whole-plan reuse is a stronger boundary than local flag tuning.",
       "ab": {
@@ -1253,7 +1253,7 @@
       "title": "Native vertex/index decoding and topology batches",
       "status": "needs_implementation",
       "sources": [
-        "src/native_services/gx.cpp",
+        "third_party/lle/runtime/native/gx/gx.cpp",
         "src/native_services/fifo.c"
       ],
       "evidence": "GXCore prepares geometry for Aurora. A larger reusable decoder/batch may avoid repeated per-vertex interpretation; no current gain is established.",
@@ -1295,7 +1295,7 @@
       "sources": [
         "src/cpu/fifo_submit.c",
         "src/recompcore/graphics.c",
-        "src/native_services/fifo_worker.hpp"
+        "third_party/lle/runtime/native/gx/fifo_worker.hpp"
       ],
       "evidence": "Gather batching and incremental trace drain already exist. Further full-pipeline fusion should target actual remaining copies/parses rather than repeat earlier unproven microchanges.",
       "ab": {
@@ -1334,7 +1334,7 @@
       "title": "Shader/pipeline/texture cache and asynchronous preparation",
       "status": "needs_fixture",
       "sources": [
-        "src/native_services/gx.cpp",
+        "third_party/lle/runtime/native/gx/gx.cpp",
         "tools/native_services_build.py"
       ],
       "evidence": "Per-session caches are currently isolated. Functional route elapsed time includes shader startup and must not be reported as steady throughput.",
@@ -1423,8 +1423,8 @@
       "title": "DSP HLE versus static-native DSP correctness floor",
       "status": "ab_recipe",
       "sources": [
-        "src/native_dsp/hle_engine.cpp",
-        "src/native_dsp/lle_engine.cpp",
+        "third_party/lle/runtime/dsp_lle/native/hle_engine.cpp",
+        "third_party/lle/runtime/dsp_lle/native/lle_engine.cpp",
         "src/native_audio/audio.c",
         "tools/dsp_aot.py"
       ],
@@ -1470,8 +1470,8 @@
       "status": "needs_implementation",
       "sources": [
         "tools/dsp_aot.py",
-        "src/native_dsp/lle_engine.cpp",
-        "src/native_dsp/hle_engine.cpp",
+        "third_party/lle/runtime/dsp_lle/native/lle_engine.cpp",
+        "third_party/lle/runtime/dsp_lle/native/hle_engine.cpp",
         "docs/DONOR-COMPARISON.md"
       ],
       "evidence": "AOT DSP already exists; another interpreter-to-native claim would be false. SA2B AX cannot replace BIOS/JAudio indiscriminately; explicit microcode identification is required.",
@@ -1634,7 +1634,7 @@
       "sources": [
         "src/recompcore/machine.c",
         "src/recompcore/debug.cpp",
-        "src/native_services/gx.cpp",
+        "third_party/lle/runtime/native/gx/gx.cpp",
         "tools/profile_native.py"
       ],
       "evidence": "Debug execution-state observations synchronize services, and diagnostics can perturb timing. Existing bounded frame-time buffering avoids per-frame disk writes.",
@@ -1766,10 +1766,10 @@
       "title": "Ordered in-packet display encoding and resource publication",
       "status": "ab_recipe",
       "sources": [
-        "src/native_services/gpu_bridge.cpp",
-        "src/native_services/ordered_encode.inc",
-        "src/native_services/ordered_effects.hpp",
-        "src/native_services/gx.cpp"
+        "third_party/lle/runtime/native/gx/gpu_bridge.cpp",
+        "third_party/lle/runtime/native/gx/ordered_encode.inc",
+        "third_party/lle/runtime/native/gx/ordered_effects.hpp",
+        "third_party/lle/runtime/native/gx/gx.cpp"
       ],
       "evidence": "Batched in-packet copy encoding, immutable resource publication without a worker join and one-handoff blocking completion implemented. Current-source segmented/whole and batched/sliced builds boot Card; GPU batched/whole, filter/clear/halo, early reads, mixed VI, texture/overwrite and ordering pass. Ten reset routes retain zero CPU/DSP interpreter/misses and unchanged source cards. Loaded720-field pairs: Card throughput+13.68/+6.77%,CPU savings9.99/2.61%; Options throughput+14.81%,CPU saving9.60%. Candidate publication joins0 and timed materializations0. Paced Card29.51->34.92VIHz still515underruns each. Not quiet-host/full-speed/game qualification. Frozen-baseline measurements include all three fixes; current-source N31 isolates packet/publication because one-handoff completion is shared. Evidence docs/BIOS-LOAD-RESULTS.md and private diagnostics/services354-batched-submission/campaign-results.json.",
       "ab": {
@@ -1824,8 +1824,8 @@
       "sources": [
         "tools/firmware_services.py",
         "src/firmware_services/bridge.c",
-        "src/native_services/gpu_bridge.cpp",
-        "src/native_services/ordered_encode.inc",
+        "third_party/lle/runtime/native/gx/gpu_bridge.cpp",
+        "third_party/lle/runtime/native/gx/ordered_encode.inc",
         "tests/test_firmware_services_access.c"
       ],
       "evidence": "Four same-source configurations build and boot;16 real BIOS routes have zero CPU/DSP interpreter/misses and unchanged source cards. Actual exact-binary GPU contracts cover queued VI/transient input/geometry/mixed rows, early CPU reads, filters/clears/textures and queued+whole ownership. Native effects pass checked/spans. Explicit VI joins3602->0, call~0.9-1.0ms->0.07ms. Initial Card bundle pairs+8.2/+11.0pct throughput, laterneutral with greater CPU cost; Options changes direction with load. Isolated spans small/mixed, no convincing win. Queued VI isolates+4.4pct Card throughput butnear-neutralCPU; exact total gain unqualified. Both pacedCardfail~39.2-39.5VIHz,513/510underruns. End timing includes real GPU scanout observation, not credited queued work. No default/title/game qualification. docs/BIOS-LOAD-RESULTS.md and diagnostics/services355-native-present/campaign-results.json retain all raw/package/identity/load/contract evidence.",
@@ -1930,8 +1930,8 @@
       "title": "Immutable owned-generation PE completion",
       "status": "ab_recipe",
       "sources": [
-        "src/native_services/gx.cpp",
-        "src/native_services/gpu_bridge.cpp",
+        "third_party/lle/runtime/native/gx/gx.cpp",
+        "third_party/lle/runtime/native/gx/gpu_bridge.cpp",
         "tests/test_ordered_effects.cpp"
       ],
       "evidence": "Physical/owned copies and actual GPU contracts passed initial binaries; fully asynchronous prototype removed1.76ms completion service but did not qualify Card. Current provider additionally awaits host encoding acknowledgement before PE; requires fresh measurement. No default promotion.",

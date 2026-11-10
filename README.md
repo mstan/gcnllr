@@ -1,10 +1,12 @@
 # gcnllr
 
 The PowerPC compiler and low-level device/DSP implementations come from pinned
-private `powerpc-recomp-core`, `gc-wii-core` and `gc-dsp-core` packages at the
+`powerpc-recomp-core`, `gc-wii-core` and `gc-dsp-core` packages at the
 established `third_party/lle` paths. Initialize submodules recursively after
 checkout. Console composition, boot policy and native service integration remain
-owned here.
+owned here. Native GX and DSP engine implementations also come from those
+packages; consumer adapters retain no separate implementation copies. The
+software GX reference and build-selected DSP floors remain available.
 
 GameCube low-level recompiler: a maintained real-IPL machine reference and
 build-selected native/HLE implementations for practical play.

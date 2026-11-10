@@ -8,7 +8,7 @@ import argparse,ctypes as c,_ctypes,hashlib,json,os,pathlib,struct,sys
 sys.dont_write_bytecode=True
 P=pathlib.Path;ROOT=P(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from check_native_services import Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE,OwnedCopy,ScanoutSpan
+from check_native_services import GX_ABI,Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE,OwnedCopy,ScanoutSpan
 from common import environment,digest
 BASE=(0,0,21,22,21,0,0);TAPS=(4,8,10,12,10,12,8)
 W,STRIDE=8,32
@@ -32,7 +32,7 @@ def run(library,out):
     os.environ.update(SDL_AUDIO_DRIVER='dummy',SDL_VIDEO_WINDOW_ACTIVATE_WHEN_SHOWN='0',GCNLLR_GPU_VALIDATE='1')
     directory=os.add_dll_directory(str(library.parent));dll=c.CDLL(str(library))
     dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32];dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
-    api=dll.gcnllr_native_gx_get_api(10).contents;mem=(c.c_uint8*(24*1024*1024))()
+    api=dll.gcnllr_native_gx_get_api(GX_ABI).contents;mem=(c.c_uint8*(24*1024*1024))()
     events=[];owned={};errors=[];copies=[];rows={};stream=[];force_pending=[False];prepares=[]
     @BP
     def notify(user,reg,value):
@@ -58,7 +58,7 @@ def run(library,out):
         return 1
     for name in ('data','cache'):(out/name).mkdir(exist_ok=True)
     def config(resident):
-        return Config(10,b'GameCube filter boundary contract',str(out/'data').encode(),str(out/'cache').encode(),
+        return Config(GX_ABI,b'GameCube filter boundary contract',str(out/'data').encode(),str(out/'cache').encode(),
             1,mem,len(mem),None,notify,write,EPOCH(),EPOCH(),own if resident else OWN(),pending if resident else ACCESS(),prepare if resident else ACCESS(),retire)
     def send(items,drain=True):
         raw=fifo(items);stream.append(raw)

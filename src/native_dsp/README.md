@@ -1,6 +1,8 @@
 # Build-selected DSP engines
 
-Both engines implement `include/gcnllr/native_dsp.h` over the machine's MEM1,
+Both engines are provided by the pinned `gc-dsp-core` package at
+`third_party/lle/runtime/dsp_lle/native`; this directory retains only the
+consumer build adapter. They implement `include/gcnllr/native_dsp.h` over the machine's MEM1,
 ARAM, timebase and synchronous memory/interrupt callbacks. HLE retains the
 BlueWake/Dolphin native microcode services. The floor uses the maintained
 Dolphin DSP device and a private static code catalog; it stops on missing
@@ -14,7 +16,7 @@ and native misses latch a terminal error and return failure through the C ABI.
 ARAM is a separate address domain. Only one engine instance may be alive in a
 process because the borrowed DSP services use process-local host callbacks.
 
-`adapt_hle.cmake` derives a single ROM-service translation unit inside the
+The package's `adapt_hle.cmake` derives a single ROM-service translation unit inside the
 build directory and leaves donor sources untouched. Official DSP ROM AOT and
 development-interpreter probes reproduce a mailbox echo discrepancy in donor
 HLE: the ROM echoes the published high half while HLE echoed the low half.

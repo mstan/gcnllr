@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from common import digest,write_json
-from check_native_services import Api,Config,Status,OwnedCopy,ScanoutSpan,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE
+from check_native_services import GX_ABI,Api,Config,Status,OwnedCopy,ScanoutSpan,BP,WRITE,EPOCH,OWN,ACCESS,RETIRE
 from check_native_owned_textures import Rows,Copy,MAT,REL,ManagerConfig,manager_api
 
 
@@ -27,8 +27,8 @@ def check(library,owner_library,out,sliced_owner=False):
     directory=os.add_dll_directory(str(library.parent)) if os.name=='nt' else None
     dll=c.CDLL(str(library));dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
-    pointer=dll.gcnllr_native_gx_get_api(10)
-    if not pointer or not pointer.contents.capabilities&4:raise ValueError('Build the ABI10 streamed-copy provider')
+    pointer=dll.gcnllr_native_gx_get_api(GX_ABI)
+    if not pointer or not pointer.contents.capabilities&4:raise ValueError('Build the ABI11 streamed-copy provider')
     api=pointer.contents;mapi=manager_api(owner_library)
     mem=(c.c_uint8*(24*1024*1024))();pages=(c.c_uint8*(len(mem)//4096))()
     timeline=[];errors=[];owned=[];expected={};finishes=[];early_reads=[];retained_at_finish=[]
@@ -97,7 +97,7 @@ def check(library,owner_library,out,sliced_owner=False):
                     errors.append('PE completion preceded correct RAM/padding at '+hex(address))
         finishes.append(len(timeline));timeline.append(('finish',value))
     data=out/'data';cache=out/'cache';data.mkdir();cache.mkdir()
-    cfg=Config(10,b'GameCube streamed copy contract',str(data).encode(),str(cache).encode(),1,
+    cfg=Config(GX_ABI,b'GameCube streamed copy contract',str(data).encode(),str(cache).encode(),1,
         mem,len(mem),None,bp,write,EPOCH(),EPOCH(),own,pending,prepare,retire)
     started=False
     def send(pairs):
@@ -207,7 +207,7 @@ def check(library,owner_library,out,sliced_owner=False):
             observed=mapi.stats(manager).materializations
             assert not mapi.stats(manager).owned
         require_clean()
-        result={'result':'passed','abi':10,'library':{'path':str(library),'sha256':digest(library)},
+        result={'result':'passed','abi':GX_ABI,'library':{'path':str(library),'sha256':digest(library)},
             'owner_library':{'path':str(owner_library),'sha256':digest(owner_library)},
             'timeline':timeline,'deferred_ownership_at_finish':retained_at_finish,
             'published_generations':len(owned),'observed_generations':observed,

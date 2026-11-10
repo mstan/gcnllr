@@ -14,7 +14,7 @@ import time
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
-from check_native_services import Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS
+from check_native_services import GX_ABI,Api,Config,Status,BP,WRITE,EPOCH,OWN,ACCESS
 from common import digest,environment
 
 BASELINE=(0,0,21,22,21,0,0)
@@ -66,7 +66,7 @@ def worker(library,out):
     directory=os.add_dll_directory(str(library.parent)) if os.name=='nt' else None
     dll=c.CDLL(str(library));dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
-    api=dll.gcnllr_native_gx_get_api(10).contents
+    api=dll.gcnllr_native_gx_get_api(GX_ABI).contents
     mem=(c.c_uint8*(24*1024*1024))();events=[];copies=[];errors=[]
     @BP
     def observe_bp(user,reg,value):
@@ -81,7 +81,7 @@ def worker(library,out):
         copies.append({'address':address,'size':size,'flags':flags,'width':width,'height':height,'stride':stride,'bytes':raw})
         events.append('copy');return 1
     for folder in ('data','cache'):(out/folder).mkdir(exist_ok=True)
-    config=Config(10,b'GameCube filter contract',str(out/'data').encode(),str(out/'cache').encode(),
+    config=Config(GX_ABI,b'GameCube filter contract',str(out/'data').encode(),str(out/'cache').encode(),
         1,mem,len(mem),None,observe_bp,write,EPOCH(),EPOCH(),OWN(),ACCESS(),ACCESS())
     result={'scope':'Synthetic ABI8 display-copy filter only; no title/boot/performance claim',
         'library':str(library),'sha256':digest(library),'abi':8,'source_peeks':{},'cases':[],

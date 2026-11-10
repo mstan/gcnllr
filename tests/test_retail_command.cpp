@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../src/native_services/retail_command.hpp"
+#include "../third_party/lle/runtime/native/gx/retail_command.hpp"
 #include <array>
 #include <cstdio>
 int main() {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../src/native_services/retail_vertex_plan.hpp"
+#include "../third_party/lle/runtime/native/gx/retail_vertex_plan.hpp"
 #include <cstdio>
 #include <vector>
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}}while(0)

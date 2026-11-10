@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../src/native_services/retail_texture_identity.hpp"
+#include "../third_party/lle/runtime/native/gx/retail_texture_identity.hpp"
 #include <cstdio>
 int main(){
     gcnllr::RetailTextureIdentity cache;

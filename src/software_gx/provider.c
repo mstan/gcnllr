@@ -235,4 +235,4 @@ SWGX_API int gcnllr_software_gx_bind_display_v1(const GcnllrDisplayApi* value) {
     if(s.active || (value && (value->abi!=GCNLLR_DISPLAY_ABI || !value->start || !value->publish || !value->status || !value->stop)))return 0;
     display=value;return 1;
 }
-SWGX_API const char* gcnllr_software_gx_identity_v1(void) {return "software-gx-abi10-serial-eager-v1";}
+SWGX_API const char* gcnllr_software_gx_identity_v1(void) {return "software-gx-abi11-serial-eager-v1";}

@@ -140,7 +140,7 @@ def worker(library,manager_path,out):
     directory=os.add_dll_directory(str(library.parent)) if os.name=='nt' else None
     dll=c.CDLL(str(library));dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
-    abi=int(re.search(r'^#define GCNLLR_NATIVE_GX_ABI (\d+)u',(ROOT/'include/gcnllr/native_gx.h').read_text(),re.M)[1])
+    abi=int(re.search(r'^#define GCNLLR_NATIVE_GX_ABI (\d+)u',(ROOT/'third_party/lle/runtime/include/gcnllr/native_gx.h').read_text(),re.M)[1])
     pointer=dll.gcnllr_native_gx_get_api(abi)
     if not pointer:raise RuntimeError('Rebuild the native GX provider for its current ABI')
     api=pointer.contents;mapi=manager_api(manager_path)
