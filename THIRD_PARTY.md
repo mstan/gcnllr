@@ -6,6 +6,11 @@ code-generation changes. Its GPL license, DolRecomp ancestry, upstream notices
 and extraction provenance are preserved in the package. It is not covered by
 this repository's MIT license.
 
+`third_party/lle/runtime` is the pinned `mstan/gc-wii-core` package. Its DSP
+submodule comes from `mstan/gc-dsp-core`; shared IPL descrambler and trace-format
+sources are included in the machine package. Original source notices and GPL
+terms remain in effect. Extraction does not relicense the imported code.
+
 `tools/firmware_direct_calls.py` and its generated runtime adapt the generic
 call/return preparation from BlueWake `scripts/windows/direct_calls.py` and
 `cmake/composite/direct_calls.h` at

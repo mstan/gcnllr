@@ -3,27 +3,48 @@
   "powerpc_core": {
     "url": "git@github.com:mstan/powerpc-recomp-core.git",
     "commit": "adadc2a331804b490168ed093ebdaed4b73e3dbd",
-    "path": "third_party/lle/recompiler", "license": "GPL-3.0-or-later",
+    "path": "third_party/lle/recompiler",
+    "license": "GPL-3.0-or-later",
     "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9"
   },
   "aurora": {
     "url": "https://github.com/encounter/aurora.git",
     "commit": "8e356df6ea1882bbcd551d0b913ff4993cfab309",
-    "path": "third_party/aurora", "license": "MIT",
+    "path": "third_party/aurora",
+    "license": "MIT",
     "role": "Preferred native graphics/service foundation; not ModernGekko"
   },
   "bluewake": {
     "url": "https://github.com/chrissotraidis/bluewake.git",
     "commit": "99ac007bd73477aa617f237c695cc27759135d9f",
-    "path": "third_party/bluewake", "license": "GPL-3.0-or-later",
+    "path": "third_party/bluewake",
+    "license": "GPL-3.0-or-later",
     "role": "Separate Wind Waker comparison runtime and real source builder; not the machine foundation",
     "dependencies": "third_party/bluewake/config/dependencies.lock.json"
   },
   "lle": {
     "url": "https://github.com/mstan/gcnlle.git",
     "commit": "7587800726afe815ceaca0e75c50fc66a783a8b4",
-    "path": "third_party/lle", "license": "GPL-3.0 with component exceptions",
+    "path": "third_party/lle",
+    "license": "GPL-3.0 with component exceptions",
     "role": "Selected reference CPU, devices, DSP, renderer and tests",
-    "imported": ["runtime", "tools/ipl_descramble", "oracle/trace_format.h", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+    "imported": [
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
+    ]
+  },
+  "machine_core": {
+    "url": "git@github.com:mstan/gc-wii-core.git",
+    "commit": "c42042b715715d266efbfe204ec53fe093c650d2",
+    "path": "third_party/lle/runtime",
+    "license": "GPL-3.0-or-later with retained imported notices",
+    "role": "Shared low-level machine and device floor"
+  },
+  "dsp_core": {
+    "url": "git@github.com:mstan/gc-dsp-core.git",
+    "commit": "a40adb7730c14efc9058e87b1e6c33b41b8e41af",
+    "path": "third_party/lle/runtime/dsp_lle",
+    "license": "GPL-3.0-or-later with retained imported notices",
+    "role": "Shared low-level DSP interpreter and static AOT"
   }
 }

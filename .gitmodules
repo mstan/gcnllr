@@ -7,3 +7,6 @@
 [submodule "third_party/lle/recompiler"]
 	path = third_party/lle/recompiler
 	url = git@github.com:mstan/powerpc-recomp-core.git
+[submodule "third_party/lle/runtime"]
+	path = third_party/lle/runtime
+	url = git@github.com:mstan/gc-wii-core.git
