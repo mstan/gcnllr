@@ -2,7 +2,7 @@
   "version": 1,
   "powerpc_core": {
     "url": "git@github.com:mstan/powerpc-recomp-core.git",
-    "commit": "adadc2a331804b490168ed093ebdaed4b73e3dbd",
+    "commit": "4fe554ed8ba6cfc30d2c89b0f7939c7cc1a8543a",
     "path": "third_party/lle/recompiler",
     "license": "GPL-3.0-or-later",
     "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9"
@@ -35,14 +35,14 @@
   },
   "machine_core": {
     "url": "git@github.com:mstan/gc-wii-core.git",
-    "commit": "c42042b715715d266efbfe204ec53fe093c650d2",
+    "commit": "fea95b0ed75c768bf43062328b1937d21996ebf8",
     "path": "third_party/lle/runtime",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level machine and device floor"
   },
   "dsp_core": {
     "url": "git@github.com:mstan/gc-dsp-core.git",
-    "commit": "a40adb7730c14efc9058e87b1e6c33b41b8e41af",
+    "commit": "6cc82e9667010c2b06fa82137f9e0ff0e3b05b01",
     "path": "third_party/lle/runtime/dsp_lle",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level DSP interpreter and static AOT"
