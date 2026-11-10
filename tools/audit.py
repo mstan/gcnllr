@@ -14,7 +14,7 @@ def main():
     failures = [path for path in files if path and
                 (Path(path).suffix.lower() in forbidden or ".rep/" in path or "/generated/" in path)]
     lock = json.loads((ROOT / "donors.lock.json").read_text())
-    for name in ("aurora", "bluewake"):
+    for name in ("aurora", "bluewake", "powerpc_core"):
         donor = lock[name]
         path = ROOT / donor["path"]
         actual = subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()

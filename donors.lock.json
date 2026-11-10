@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "powerpc_core": {
+    "url": "git@github.com:mstan/powerpc-recomp-core.git",
+    "commit": "adadc2a331804b490168ed093ebdaed4b73e3dbd",
+    "path": "third_party/lle/recompiler", "license": "GPL-3.0-or-later",
+    "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9"
+  },
   "aurora": {
     "url": "https://github.com/encounter/aurora.git",
     "commit": "8e356df6ea1882bbcd551d0b913ff4993cfab309",
@@ -18,6 +24,6 @@
     "commit": "7587800726afe815ceaca0e75c50fc66a783a8b4",
     "path": "third_party/lle", "license": "GPL-3.0 with component exceptions",
     "role": "Selected reference CPU, devices, DSP, renderer and tests",
-    "imported": ["runtime", "recompiler", "tools/ipl_descramble", "oracle/trace_format.h", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+    "imported": ["runtime", "tools/ipl_descramble", "oracle/trace_format.h", "LICENSE", "THIRD_PARTY_NOTICES.md"]
   }
 }

@@ -1,5 +1,10 @@
 # gcnllr
 
+The PowerPC compiler is revision-pinned from the private shared
+`powerpc-recomp-core` package at `third_party/lle/recompiler`. Initialize
+submodules after checkout. Its initial extraction preserves instruction and
+code-generation sources; console boot and devices remain owned here.
+
 GameCube low-level recompiler: a maintained real-IPL machine reference and
 build-selected native/HLE implementations for practical play.
 

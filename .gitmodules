@@ -4,3 +4,6 @@
 [submodule "third_party/aurora"]
 	path = third_party/aurora
 	url = https://github.com/encounter/aurora.git
+[submodule "third_party/lle/recompiler"]
+	path = third_party/lle/recompiler
+	url = git@github.com:mstan/powerpc-recomp-core.git

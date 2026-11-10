@@ -1,5 +1,11 @@
 # Licensing and provenance
 
+`third_party/lle/recompiler` is the pinned `mstan/powerpc-recomp-core` source
+package, extracted from this repository at `f07bfb9` without instruction or
+code-generation changes. Its GPL license, DolRecomp ancestry, upstream notices
+and extraction provenance are preserved in the package. It is not covered by
+this repository's MIT license.
+
 `tools/firmware_direct_calls.py` and its generated runtime adapt the generic
 call/return preparation from BlueWake `scripts/windows/direct_calls.py` and
 `cmake/composite/direct_calls.h` at
