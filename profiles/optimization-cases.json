@@ -618,7 +618,7 @@
       "sources": [
         "src/firmware_services/bridge.c",
         "src/cpu/ipl_font.c",
-        "src/cpu/write_epoch.c",
+        "third_party/lle/runtime/src/write_epoch.c",
         "src/recompcore/module.c"
       ],
       "evidence": "Repeated live-code checks exist; their current cost is not isolated. Code/alias writes can invalidate a cached binding.",
