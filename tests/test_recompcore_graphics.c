@@ -158,6 +158,21 @@ int main(void) {
     assert(submitted==before_submitted+32 && !pending_copy);
     assert(g.xfb_generation==before_generation+1 && g.presented_generation==g.xfb_generation);
     assert(!memcmp(cpu.ram+0x2000,expected,8));g.renderer=&api;
+    /* The final bytes of an already-written command can be stranded behind
+     * the physical 32-byte gather boundary. A native draw handoff publishes
+     * that earlier command and alignment padding in order, without duplicate
+     * prefix bytes or invented geometry. The ordinary drain stays unchanged. */
+    u8 split_command[36]={0};split_command[31]=0x61;split_command[32]=0x45;split_command[35]=2;
+    const u32 native_before=submitted;
+    assert(gcn_native_graphics_gather_bytes(&g,split_command,sizeof(split_command)) && g.gather_size==4);
+    assert(gcn_native_graphics_drain(&g) && submitted==native_before+32 && g.gather_size==4);
+    assert(gcn_native_graphics_native_boundary(&g) && submitted==native_before+64);
+    assert(!memcmp(received+native_before,split_command,sizeof(split_command)));
+    for(u32 i=36;i<64;++i)assert(!received[native_before+i]);
+    assert(!g.gather_size && !g.batch_size && !gcn_cp_fifo_rw_distance(&g.cp));
+    assert(gcn_cp_fifo_read_pointer(&g.cp)==pi[5] && g.native_boundaries==1 && g.native_boundary_padding==28);
+    const u32 native_after=submitted;
+    assert(gcn_native_graphics_native_boundary(&g) && submitted==native_after && g.native_boundary_padding==28);
     assert(!config.write_copy(config.user,cpu.ram_size-4,expected,8,0,0,0,0) && g.failed);
     gcn_native_graphics_stop(&g);cpu_free(&cpu);
 #ifdef _WIN32

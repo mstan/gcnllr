@@ -243,6 +243,14 @@ static void module_gather_bytes(const u8* bytes,u32 size) {
     gcn_domains_changed(&machine.domains,GCN_DOMAIN_GPU);
 #endif
 }
+static int module_render_boundary(void* user) {
+    GcnNativeMachine* m=user;
+    if(m->failed || !gcn_native_graphics_native_boundary(&m->graphics)){m->failed=true;return 0;}
+#if GCNLLR_INDEPENDENT_SERVICES
+    gcn_domains_changed(&m->domains,GCN_DOMAIN_GPU);
+#endif
+    return 1;
+}
 #if GCNLLR_FIRMWARE_SERVICES
 static bool firmware_service_write(void* user,CPUState* cpu,u32 address,u32 size) {
     GcnNativeMachine* m=user;
@@ -936,6 +944,7 @@ int main(int argc, char** argv) {
         machine.graphics.renderer?module_gather_word:NULL,machine.graphics.renderer?module_gather_bytes:NULL,
         GCNLLR_NATIVE_SDK!=0,true,GCNLLR_TITLE_MATH_HLE!=0};
     gcn_native_module_set_fast_paths(machine.module,&fast);
+    gcn_native_module_set_render_boundary(machine.module,machine.graphics.renderer?module_render_boundary:NULL,&machine);
 #if GCNLLR_FIRMWARE_SERVICES
     const GcnFirmwareServices fs={&machine,firmware_service_write,firmware_service_fifo,
 #if GCNLLR_FIRMWARE_SPANS

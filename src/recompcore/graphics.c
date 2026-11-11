@@ -321,6 +321,23 @@ static bool observe_cp(GcnNativeGraphics* g,u32 reason) {
 bool gcn_native_graphics_drain(GcnNativeGraphics* g) {
     return drain_reason(g,DRAIN_EXTERNAL);
 }
+bool gcn_native_graphics_native_boundary(GcnNativeGraphics* g) {
+    if(g->failed || !g->renderer)return false;
+    ++g->native_boundaries;
+    if(g->gather_size) {
+        if(!g->cp.gp_link_enable || !g->cp.gp_read_enable || gcn_cp_at_breakpoint(&g->cp))return fail(g);
+        const u32 padding=32u-g->gather_size;
+        /* The earlier guest calls have completed their commands, but their
+         * final bytes may still occupy a partial physical gather burst. Fill
+         * its unused alignment tail with NOPs through the same ring/CP path.
+         * No native geometry or material command is constructed here. */
+        memset(g->gather+g->gather_size,0,padding);g->gather_size=0;
+        g->bytes+=padding;g->native_boundary_padding+=padding;
+        if(!burst(g))return false;
+    }
+    if(!drain_reason(g,DRAIN_EXTERNAL))return false;
+    return !gcn_cp_fifo_rw_distance(&g->cp) || fail(g);
+}
 bool gcn_native_graphics_gather_bytes(GcnNativeGraphics* g,const u8* bytes,u32 size) {
     if(g->failed)return false;
     if((!bytes && size) || !g->renderer)return fail(g);
@@ -502,6 +519,8 @@ bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 
     return presented(g,address,width,height,stride,generation);
 }
 void gcn_native_graphics_stop(GcnNativeGraphics* g) {
+    if(g->native_boundaries)fprintf(stderr,"[native-render-ingress] boundaries=%llu alignment-padding=%llu\n",
+        (unsigned long long)g->native_boundaries,(unsigned long long)g->native_boundary_padding);
     if(trace)fprintf(stderr,"[native-gp] bytes=%llu bursts=%llu gather=%u batch=%u distance=%u finish=%llu\n",
         (unsigned long long)g->bytes,(unsigned long long)g->bursts,g->gather_size,g->batch_size,
         gcn_cp_fifo_rw_distance(&g->cp),(unsigned long long)g->finish_signals);

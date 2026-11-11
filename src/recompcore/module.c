@@ -61,6 +61,9 @@ struct GcnNativeModule {
     const bool* failed;
     bool main_verified;
     u32 sdk_used;
+    GcnBindNativeRenderBoundary set_render_boundary;
+    GcnNativeRenderBoundary render_boundary;
+    void* render_boundary_user;
 };
 static int chunk(const GcnNativeModule* m,u32 address) {
     u32 lo=0,hi=m->descriptor->num_chunk_ranges;
@@ -260,6 +263,7 @@ static GcnNativeModule* module_open(const char* path,const char* game_id,const c
     m->set_gather_word=(SetWord)symbol(m->library,"bluewake_composite_set_gather_pipe");
     m->set_gather_bytes=(SetBytes)symbol(m->library,"bluewake_composite_set_gather_pipe_bytes");
     m->set_memory=(u8*(*)(GcnNativeMemoryPrepare,void*))symbol(m->library,"gcnllr_module_memory_v1");
+    m->set_render_boundary=(GcnBindNativeRenderBoundary)symbol(m->library,"gcnllr_module_native_render_boundary_v1");
     static const char* const sdk_names[]={"math","vec","j3d","skin","game_math"};
     for(u32 i=0;i<5;i++) {
         char name[96];
@@ -319,9 +323,15 @@ void gcn_native_module_state_loaded(GcnNativeModule* m) {
     if(!m)return;
     gcn_native_module_invalidate(m,0x80000000u,m->cpu->ram_size);
     if(m->descriptor->on_state_loaded)m->descriptor->on_state_loaded(m->cpu);
+    if(m->set_render_boundary)m->set_render_boundary(m->render_boundary,m->render_boundary_user);
 }
 void gcn_native_module_set_boundary(GcnNativeModule* m,GcnNativeModuleBoundary fn,void* user) {
     if(m){m->skip_fast.simple=0;m->stats.inline_boundary=false;m->boundary=fn;m->boundary_user=user;}
+}
+void gcn_native_module_set_render_boundary(GcnNativeModule* m,GcnNativeRenderBoundary fn,void* user) {
+    if(!m)return;m->render_boundary=fn;m->render_boundary_user=user;
+    if(m->set_render_boundary)m->set_render_boundary(fn,user);
+    fprintf(stderr,"[system-module-native-render] boundary=%u\n",m->set_render_boundary && fn?1u:0u);
 }
 void gcn_native_module_set_fast_paths(GcnNativeModule* m,const GcnNativeModuleFastConfig* config) {
     if(!m)return;
@@ -388,6 +398,7 @@ GcnNativeModuleStats gcn_native_module_stats(const GcnNativeModule* m) {
 }
 void gcn_native_module_close(GcnNativeModule* m) {
     if(!m)return;
+    if(m->set_render_boundary)m->set_render_boundary(NULL,NULL);
     typedef u64 (*DirectEdges)(void);
     DirectEdges direct_edges=(DirectEdges)symbol(m->library,"gcnllr_firmware_direct_calls");
     if(direct_edges)fprintf(stderr,"[system-firmware-native-calls] approved-edges=%llu\n",

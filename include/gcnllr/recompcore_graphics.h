@@ -35,6 +35,7 @@ typedef struct GcnNativeGraphics {
     u64 drain_calls[9],drain_ns[9],profile_report_ns;
     bool profile;
     bool failed;
+    u64 native_boundaries,native_boundary_padding;
 } GcnNativeGraphics;
 void gcn_native_graphics_init(GcnNativeGraphics*,CPUState*,u32* pi);
 bool gcn_native_graphics_start(GcnNativeGraphics*,const GcnllrNativeGxApi*,const char* data,const char* cache,bool hidden);
@@ -47,6 +48,9 @@ bool gcn_native_graphics_write(GcnNativeGraphics*,u32 address,u8 size,u64 value)
 bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
+/* Transitional mixed-renderer handoff: complete only earlier legacy ingress,
+ * keeping real 32-byte ring/CP effects, before a command-free typed draw. */
+bool gcn_native_graphics_native_boundary(GcnNativeGraphics*);
 bool gcn_native_graphics_present(GcnNativeGraphics*,u32 address,u32 width,u32 height,u32 stride);
 void gcn_native_graphics_stop(GcnNativeGraphics*);
 #ifdef __cplusplus

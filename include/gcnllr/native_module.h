@@ -5,6 +5,7 @@
 #include "gcnllr/memory_access.h"
 #include "gcnllr/firmware_module.h"
 #include "gcnllr/firmware_services.h"
+#include "gcnllr/native_render_boundary.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +53,9 @@ void gcn_native_module_set_boundary(GcnNativeModule*,GcnNativeModuleBoundary,voi
 /* Bind once to the actual machine's flags/writers. NULL drains and detaches.
  * Direct calls still verify code and query the machine before skipping an edge. */
 void gcn_native_module_set_fast_paths(GcnNativeModule*,const GcnNativeModuleFastConfig*);
+/* Optional build-selected title renderer. Modules without this extension keep
+ * their existing CPU/graphics path. Rebinding resets its native resource cache. */
+void gcn_native_module_set_render_boundary(GcnNativeModule*,GcnNativeRenderBoundary,void*);
 bool gcn_native_module_call(GcnNativeModule*);
 /* Revoke observed REL metadata permission and make the target writable before
  * kernel I/O/DMA. Unlike native stores, kernel writes cannot take our VEH. */
