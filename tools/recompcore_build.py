@@ -65,7 +65,7 @@ def machine_sources() -> dict:
               ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h']
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
-    files += [ROOT/'include/gcnllr/device_domains.h']
+    files += [ROOT/'third_party/lle/runtime/include/gcnllr/device_domains.h']
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
     files += [ROOT/'tools/firmware_services.py',ROOT/'tools/firmware_native_gx.py',ROOT/'include/gcnllr/firmware_services.h']
@@ -239,7 +239,7 @@ def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')-
         'third_party/bluewake/runtime/host/src/cycle_domain.c','third_party/bluewake/runtime/host/src/cycle_domain.h')]
     files += [dependency/'GXRuntime/include/core/cpu.h',dependency/'GXRuntime/src/core/cpu_exception.c']
     if service_stack in ('independent','native-video','native-memory'):
-        files += [ROOT/'src/recompcore/device_domains.c',ROOT/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
+        files += [ROOT/'third_party/lle/runtime/src/device_domains.c',ROOT/'third_party/lle/runtime/include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
     elif service_stack!='coupled':raise ValueError('Unknown cooperating service stack')
     if service_stack=='native-memory':files += [ROOT/'src/recompcore/guest_memory_dirty.c',ROOT/'src/firmware_services/bridge.c']
     return {'selection':selection,'service_stack':service_stack,'identity':('owner-published-native-memory-v1' if service_stack=='native-memory' else 'native-video-register-view-v1' if service_stack=='native-video' else 'bluewake-independent-device-domains-v1' if service_stack=='independent' else
