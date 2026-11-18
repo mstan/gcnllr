@@ -49,6 +49,7 @@ typedef struct GcnNativeMachine {
     u8 resident_flags[GCN_NATIVE_MEMORY_PAGE_COUNT];
     GcnNativeDebug* debug;
     GcnllrNativeGxStatus host_graphics;
+    u32 pixel_aspect_address;
     u32 controller_overrides;
     GcnNativeAudio* native_audio;
     bool aram_live;
@@ -122,6 +123,13 @@ static bool dma_memory_written(void* user,u32 offset,u32 size) {
     if(size)dol_guest_memory_dirty_mark(offset,size);
     return true;
 }
+#if defined(GCNLLR_NATIVE_DEBUG) || (defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS))
+static bool host_write_ram(GcnNativeMachine* m,u32 offset,const u8* data,u32 size) {
+    if(m->failed || !image_writing(m,offset,size) || !dma_memory_written(m,offset,size))return false;
+    memcpy(m->cpu->ram+offset,data,size);
+    return true;
+}
+#endif
 static bool audio_ok(GcnNativeMachine* m) {
     if(m->native_audio && !gcn_native_audio_stats(m->native_audio).failed)return true;
     m->failed=true;if(m->cpu)m->cpu->exception|=PPC_EXC_PROGRAM;return false;
@@ -316,6 +324,8 @@ static void machine_cpu_free(GcnNativeMachine* m) {
 extern const GcnllrNativeGxApi* gcnllr_native_gx_get_api(u32 abi);
 #ifndef GCNLLR_SOFTWARE_GRAPHICS
 extern int gcnllr_native_gx_gamecube_input(u32 abi,GcnllrGameCubeInput* output);
+extern int gcnllr_native_gx_output_size(u32* width,u32* height);
+extern int gcnllr_native_gx_resize_window(u32 width,u32 height);
 #endif
 #endif
 #ifdef GCNLLR_SOFTWARE_GRAPHICS
@@ -355,6 +365,24 @@ static void si_poll(void* user, u32 halfline, int field) {
     GcnNativeMachine* m=user;
     gcn_native_peripherals_beam_poll(&m->peripherals,halfline,field);peripheral_irqs(m);
 }
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanout_height) {
+    if(!m->pixel_aspect_address || !m->title_entered || !scanout_width || !scanout_height)return true;
+    u32 width,height;
+    if(!gcnllr_native_gx_output_size(&width,&height))return true;
+    const float ratio=((float)width*scanout_height)/((float)height*scanout_width);
+    u32 word;
+    memcpy(&word,&ratio,sizeof(word));
+    const u8 data[]={(u8)(word>>24),(u8)(word>>16),(u8)(word>>8),(u8)word};
+    const u32 offset=m->pixel_aspect_address&0x1fffffffu;
+    if(offset>m->cpu->ram_size || sizeof(data)>m->cpu->ram_size-offset)return false;
+    u8* target=m->cpu->ram+offset;
+    if(!gcn_native_memory_prepare_pointer(m->cpu->ram,m->cpu->ram_size,target,sizeof(data),false))
+        return false;
+    return !memcmp(target,data,sizeof(data)) || host_write_ram(m,offset,data,sizeof(data));
+}
+#endif
+
 static void field_present(void* user,double seconds) {
     (void)seconds;
     GcnNativeMachine* m=user;
@@ -368,8 +396,12 @@ static void field_present(void* user,double seconds) {
     if (!gcn_native_audio_host_present()) {m->failed=true;return;}
 #endif
     u32 address,width,height,stride;
-    if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
-        !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride)) {
+        if(!gcn_native_graphics_present(&m->graphics,address,width,height,stride))m->failed=true;
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+        if(!m->failed && !update_pixel_aspect(m,width,height))m->failed=true;
+#endif
+    }
     m->graphics.renderer->status(&m->host_graphics);
     apply_host_pads(m);
     if (m->host_graphics.failed) m->failed=true;
@@ -430,10 +462,16 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     return apply_pad(m,port,connected ? pad:NULL,false);
 }
 static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
-    GcnNativeMachine* m=user;
-    if(m->failed || !image_writing(m,offset,size) || !dma_memory_written(m,offset,size))return false;
-    memcpy(m->cpu->ram+offset,data,size);
-    return true;
+    return host_write_ram(user,offset,data,size);
+}
+static bool debug_resize_window(void* user,u32 width,u32 height) {
+    (void)user;
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    return gcnllr_native_gx_resize_window(width,height)!=0;
+#else
+    (void)width;(void)height;
+    return false;
+#endif
 }
 static bool debug_disc(void* user,const char* path) {
     GcnNativeMachine* m=user;
@@ -886,6 +924,17 @@ int main(int argc, char** argv) {
     }
     if (start_paused && !debug_port) return 2;
     if (play && (!disc || !module_path || !data || !cache)) return 2;
+    const char* aspect=getenv("GCNLLR_DISPLAY_PIXEL_ASPECT");
+    if(aspect) {
+        char* end;
+        const unsigned long address=strtoul(aspect,&end,0);
+        if(!disc || !module_path || !data || *end || address<0x80003100ul ||
+           address>=0x81800000ul || address%4u) {
+            fprintf(stderr,"[system-native] invalid title display pixel-aspect address\n");
+            return 2;
+        }
+        machine.pixel_aspect_address=(u32)address;
+    }
     if (!play) {
         if (!dispatch_limit) dispatch_limit=5000000u;
         if (!guest_seconds) guest_seconds=8;
@@ -1072,7 +1121,7 @@ int main(int argc, char** argv) {
     if (debug_port) {
 #ifdef GCNLLR_NATIVE_DEBUG
         const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb,
-                                       debug_controller,debug_write_ram};
+                                       debug_controller,debug_write_ram,debug_resize_window};
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}

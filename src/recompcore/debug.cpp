@@ -203,6 +203,11 @@ struct GcnNativeDebug {
             }
             if(!config.write_ram(config.user,offset,bytes.data(),length))return error("RAM write failed");
             result["wrote"]=number(length);
+        } else if(*cmd=="resize_window") {
+            u32 width=0,height=0;
+            if(!config.resize_window || !uint_field(r,"width",16384,width) ||
+               !uint_field(r,"height",16384,height) || width<64 || height<64 ||
+               !config.resize_window(config.user,width,height))return error("window resize failed");
         } else if(*cmd=="set_input" || *cmd=="set_controller") {
             const bool per_port=*cmd=="set_controller";
             u32 buttons=0,x=128,y=128,cx=128,cy=128,l=0,rr=0;bool enabled=true;
