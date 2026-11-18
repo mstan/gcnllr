@@ -28,7 +28,8 @@ class ReferenceBuild:
     def __init__(self, work: Path, jobs: int = 2, vulkan: bool = True, aurora: Path | None = None,
                  coverage: bool = True, native_gx: Path | None = None, lle=(),
                  dsp: str = "lle", dsp_aot_dir: Path | None = None, fast_title: Path | None = None,
-                 fast_clang: Path | None = None):
+                 fast_clang: Path | None = None, title_hook: Path | None = None,
+                 direct_title: bool = False):
         self.work = work
         self.base = work / "reference"
         self.build = self.base / "build"
@@ -47,9 +48,15 @@ class ReferenceBuild:
         self.dsp_aot_dir=dsp_aot_dir.resolve() if dsp_aot_dir else None
         self.fast_title=fast_title.resolve() if fast_title else None
         self.fast_clang=fast_clang.resolve() if fast_clang else None
+        self.title_hook = title_hook.resolve() if title_hook else None
+        self.direct_title = direct_title
         if self.fast_clang and not self.fast_title:
             raise ValueError("An alternate native compiler requires a native title module")
         if dsp=="aot":self.variant+="-dsp-aot"
+        if self.title_hook:
+            self.variant += "-title-hook"
+        if self.direct_title:
+            self.variant += "-direct-title"
         self.suffix = ".exe" if os.name == "nt" else ""
         self.cmake = shutil.which("cmake", path=self.env["PATH"])
         if not self.cmake:
@@ -86,6 +93,8 @@ class ReferenceBuild:
             vector_receipt = self.base / ("vectors" if title else "vectors-bios") / "identity.json"
             args += [f"-DGCNLLR_VECTORS_DIR={vector_receipt.parent if vector_receipt.is_file() else ''}"]
         args += [f"-DGCN_TITLE_GENERATED_DIR={title or ''}", f"-DGCN_TITLE_DOL={dol or ''}"]
+        args += [f"-DGCN_TITLE_NATIVE_HOOK={self.title_hook.as_posix() if title and self.title_hook else ''}"]
+        args += [f"-DGCN_TITLE_DIRECT_DISPATCH={'ON' if title and self.direct_title else 'OFF'}"]
         boot_module = self.base / "bootmodules/module"
         args += [f"-DGCN_OVERLAY_GENERATED_DIR={boot_module if generated and title and (boot_module / 'overlay_module_tables.inc').is_file() else ''}"]
         rel_module = self.base / "rels"
@@ -115,6 +124,13 @@ class ReferenceBuild:
                              if line.startswith("GCNLLR_FAST_TITLE_CLANG:FILEPATH=")), "")
             if (Path(compiler).resolve() if compiler else None) != self.fast_clang:
                 raise ValueError("Configure the requested native title compiler before compiling its receipt")
+            hook = next((line.split("=", 1)[1] for line in cache.splitlines()
+                         if line.startswith("GCN_TITLE_NATIVE_HOOK:FILEPATH=")), "")
+            if (Path(hook).resolve() if hook else None) != self.title_hook:
+                raise ValueError("Configure the requested native title hook before compiling its receipt")
+            direct = "GCN_TITLE_DIRECT_DISPATCH:BOOL=ON" in cache.splitlines()
+            if direct != self.direct_title:
+                raise ValueError("Configure the requested title dispatch before compiling its receipt")
             if self.fast_title:native_before=native_identity(self.fast_title)
         args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
         if target:
@@ -136,6 +152,9 @@ class ReferenceBuild:
                 "native_gx": {"path": str(self.native_gx), "sha256": digest(self.native_gx)} if self.native_gx else None,
                 "native_title_compiler": {"path": str(self.fast_clang), "sha256": digest(self.fast_clang),
                     "target": "x86_64-w64-windows-gnu", "optimization": "O3;ffp-contract=off"} if self.fast_clang else {"mode": "parent compiler"},
+                "native_title_hook": {"path": str(self.title_hook), "sha256": digest(self.title_hook)}
+                    if self.title_hook else None,
+                "direct_title_dispatch": self.direct_title,
                 "experimental_native_title": native_before})
 
     @property
