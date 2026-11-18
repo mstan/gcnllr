@@ -364,6 +364,9 @@ static void field_present(void* user,double seconds) {
      * register access. Those frequent observations keep their own cursor. */
     if(!services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
 #endif
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    if (!gcn_native_audio_host_present()) {m->failed=true;return;}
+#endif
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
         !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
@@ -371,9 +374,6 @@ static void field_present(void* user,double seconds) {
     apply_host_pads(m);
     if (m->host_graphics.failed) m->failed=true;
     m->quit = m->host_graphics.quit;
-#ifdef GCNLLR_NATIVE_AUDIO_HOST
-    if (gcn_native_audio_host_stats().failed) m->failed=true;
-#endif
 }
 
 #ifdef GCNLLR_NATIVE_DEBUG

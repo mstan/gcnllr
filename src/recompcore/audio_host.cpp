@@ -23,8 +23,8 @@ int g_audio_prebuffer_ms=40,g_audio_max_queue_ms=250;
 namespace {
 bool installed{},muted{},mute_output_device{},unpaced{},failed{};
 uint64_t producer_frames{};
-/* The GameCube AID produces eight stereo frames per transfer. Buffer these
- * before entering SDL's queue locks, adding at most 2 ms at 32 kHz. */
+/* Buffer the GameCube AID's eight-frame transfers before entering SDL's
+ * queue locks. A continuous 32 kHz stream submits at least every 2 ms. */
 constexpr u32 submission_frames=64;
 s16 pending_pcm[submission_frames*2]{};
 u32 pending_frames{};
@@ -93,6 +93,10 @@ extern "C" bool gcn_native_audio_host_start(bool silent,bool unlimited) {
     g_audio_sample_rate=32000;g_audio_playing=false;g_audio_discard=false;
     DolPlatformOps ops{};ops.audio_push=push;ops.audio_set_sample_rate=set_rate;
     dol_platform_install(&ops);installed=true;return true;
+}
+extern "C" bool gcn_native_audio_host_present(void) {
+    /* Drain a short tail even if the guest stops sending AID transfers. */
+    submit_pending();return !failed;
 }
 extern "C" GcnNativeAudioHostStats gcn_native_audio_host_stats(void) {
     using namespace gx_aurora;

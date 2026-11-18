@@ -41,12 +41,15 @@ int main() {
     const auto rate_change=gcn_native_audio_host_stats();
     assert(rate_change.sample_rate==48000 && rate_change.pushes==5);
     dol_platform_audio_push(pcm+16,8);
+    assert(gcn_native_audio_host_present());
+    assert(gcn_native_audio_host_stats().pushes==6);
+    dol_platform_audio_push(pcm+32,8);
     gcn_native_audio_host_stop();
     assert(!gx_aurora::g_audio_stream && !dol_platform_available());
     std::ifstream input(capture,std::ios::binary);
     input.read(reinterpret_cast<char*>(actual),sizeof(actual));
     assert(input.gcount()==sizeof(actual) && !std::memcmp(actual,pcm,sizeof(actual)));
-    const size_t tail_bytes=32*sizeof(s16);
+    const size_t tail_bytes=48*sizeof(s16);
     input.read(reinterpret_cast<char*>(actual),tail_bytes);
     assert(input.gcount()==tail_bytes && !std::memcmp(actual,pcm,tail_bytes));
     assert(input.peek()==std::ifstream::traits_type::eof());input.close();
