@@ -6,6 +6,7 @@
 #include "audio_host_private.hpp"
 #include <SDL3/SDL.h>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 
 namespace gx_aurora {
@@ -20,8 +21,13 @@ bool g_audio_playing{};
 int g_audio_prebuffer_ms=40,g_audio_max_queue_ms=250;
 }
 namespace {
-bool installed{},muted{},unpaced{},failed{};
+bool installed{},muted{},mute_output_device{},unpaced{},failed{};
 uint64_t producer_frames{};
+/* The GameCube AID produces eight stereo frames per transfer. Buffer these
+ * before entering SDL's queue locks, adding at most 2 ms at 32 kHz. */
+constexpr u32 submission_frames=64;
+s16 pending_pcm[submission_frames*2]{};
+u32 pending_frames{};
 SDL_AudioStream* observed{};
 std::atomic_uint64_t requested{},missing{},underruns{};
 /* SDL reports the input bytes needed for the current output request. This
@@ -35,31 +41,57 @@ void SDLCALL requested_data(void*,SDL_AudioStream*,int additional,int total) {
         underruns.fetch_add(1,std::memory_order_relaxed);
     }
 }
+void submit_pending() {
+    if (!pending_frames) return;
+    aurora_backend_audio_push(pending_pcm,pending_frames);
+    pending_frames=0;
+}
 void push(const s16* samples,u32 frames) {
+    if (!samples || !frames) return;
     producer_frames+=frames;
-    aurora_backend_audio_push(samples,frames);
+    if (frames>submission_frames-pending_frames) submit_pending();
+    if (frames>=submission_frames) {
+        aurora_backend_audio_push(samples,frames);
+        return;
+    }
+    std::memcpy(pending_pcm+2*pending_frames,samples,2*frames*sizeof(s16));
+    pending_frames+=frames;
+    if (pending_frames==submission_frames) submit_pending();
+}
+void set_rate(u32 rate) {
+    const u32 next=rate==48000 ? 48000 : 32000;
+    if (next==gx_aurora::g_audio_sample_rate) return;
+    submit_pending();
+    aurora_backend_audio_set_sample_rate(next);
 }
 }
 extern "C" bool gcn_native_audio_host_unpaced(void) {return unpaced;}
-extern "C" void gcn_native_audio_host_observe_stream(void* value) {
+extern "C" bool gcn_native_audio_host_observe_stream(void* value) {
     auto* stream=static_cast<SDL_AudioStream*>(value);
-    if (!stream) return;
-    if (!SDL_SetAudioStreamGetCallback(stream,requested_data,nullptr)) {failed=true;return;}
+    if (!stream) return true;
+    if ((mute_output_device && !SDL_SetAudioStreamGain(stream,0.0f)) ||
+        !SDL_SetAudioStreamGetCallback(stream,requested_data,nullptr)) {
+        failed=true;
+        return false;
+    }
     observed=stream;
+    return true;
 }
 extern "C" bool gcn_native_audio_host_start(bool silent,bool unlimited) {
     if (installed) return false;
     /* A process-local SDL hint is set before audio initialization. Owner
      * handoffs omit this flag and use their normal playback device. */
-    if (silent && (SDL_WasInit(SDL_INIT_AUDIO) ||
+    const char* test_device = std::getenv("GCNLLR_TEST_MUTED_AUDIO_DEVICE");
+    mute_output_device = silent && test_device && !std::strcmp(test_device,"1");
+    if (silent && !mute_output_device && (SDL_WasInit(SDL_INIT_AUDIO) ||
         !SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"dummy",SDL_HINT_OVERRIDE))) return false;
-    muted=silent;unpaced=unlimited;failed=false;producer_frames=0;observed=nullptr;
+    muted=silent;unpaced=unlimited;failed=false;producer_frames=0;pending_frames=0;observed=nullptr;
     requested=0;missing=0;underruns=0;
     using namespace gx_aurora;
     g_audio_push_count=g_audio_throttle_count=g_audio_dropped_count=g_audio_dropped_frames=0;
     g_audio_low_log_push=g_audio_starved_count=g_audio_stretched_count=0;
     g_audio_sample_rate=32000;g_audio_playing=false;g_audio_discard=false;
-    DolPlatformOps ops{};ops.audio_push=push;ops.audio_set_sample_rate=aurora_backend_audio_set_sample_rate;
+    DolPlatformOps ops{};ops.audio_push=push;ops.audio_set_sample_rate=set_rate;
     dol_platform_install(&ops);installed=true;return true;
 }
 extern "C" GcnNativeAudioHostStats gcn_native_audio_host_stats(void) {
@@ -80,7 +112,7 @@ extern "C" GcnNativeAudioHostStats gcn_native_audio_host_stats(void) {
 }
 extern "C" void gcn_native_audio_host_stop(void) {
     if (!installed) return;
-    dol_platform_reset();gx_aurora::close_audio_capture();
+    dol_platform_reset();submit_pending();gx_aurora::close_audio_capture();
     if (gx_aurora::g_audio_stream) SDL_DestroyAudioStream(gx_aurora::g_audio_stream);
     gx_aurora::g_audio_stream=nullptr;gx_aurora::g_audio_playing=false;observed=nullptr;
     SDL_QuitSubSystem(SDL_INIT_AUDIO);installed=false;
