@@ -167,7 +167,8 @@ if(GCNLLR_PROFILE STREQUAL "reference")
     target_sources(gcn_boot PRIVATE ${GCNLLR_REL_SOURCES})
     set_source_files_properties(${GCNLLR_REL_SOURCES} TARGET_DIRECTORY gcn_boot
       PROPERTIES COMPILE_OPTIONS "-O2;-g0")
-    target_compile_definitions(gcn_boot PRIVATE GCNLLR_RELS=1)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/boot.c"
+      TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_RELS=1)
   endif()
   if(TARGET gcn_boot AND GCNLLR_HOST STREQUAL "AURORA")
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/aurora/host_window.c"

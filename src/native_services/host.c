@@ -18,6 +18,9 @@
 static CPUState* machine_cpu;
 static HMODULE library;
 static const GcnllrNativeGxApi* api;
+static GcnllrNativeGxGameCubeInput gamecube_input;
+static GcnllrGameCubeInput gamecube_previous;
+static int gamecube_input_started;
 static int failed,quit;
 static u64 posts;
 static GcnNativeFifo fifo;
@@ -67,6 +70,8 @@ static int write_copy(void* user,uint32_t address,const uint8_t* bytes,uint32_t 
 void gcn_native_gx_machine_shutdown(void) {
     if (api) api->stop();
     api=NULL;
+    gamecube_input=NULL;
+    gamecube_input_started=0;
     if (library) FreeLibrary(library);
     library=NULL;
 }
@@ -74,6 +79,26 @@ static void poll(void) {
     if (!api) return;
     GcnllrNativeGxStatus status={0};api->status(&status);
     failed|=status.failed;quit|=status.quit;
+    GcnllrGameCubeInput pads;
+    if (gamecube_input && gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI, &pads)) {
+        for (u32 port = 0; port < GCN_SI_CHANNELS; ++port) {
+            const u32 bit = 1u << port;
+            const GcnllrPad* pad = &pads.ports[port];
+            const GcnllrPad* before = &gamecube_previous.ports[port];
+            if (gamecube_input_started && !((pads.connected ^ gamecube_previous.connected) & bit) &&
+                pad->buttons == before->buttons &&
+                pad->stick_x == before->stick_x && pad->stick_y == before->stick_y &&
+                pad->substick_x == before->substick_x && pad->substick_y == before->substick_y &&
+                pad->trigger_l == before->trigger_l && pad->trigger_r == before->trigger_r)
+                continue;
+            const GcnSiPadInput input = {(u16)pad->buttons, pad->stick_x, pad->stick_y,
+                pad->substick_x, pad->substick_y, pad->trigger_l, pad->trigger_r};
+            gcn_si_host_set_port(port, pads.connected & bit ? &input : NULL);
+        }
+        gamecube_previous = pads;
+        gamecube_input_started = 1;
+        return;
+    }
     if (status.pad.buttons!=previous.buttons || status.pad.stick_x!=previous.stick_x ||
         status.pad.stick_y!=previous.stick_y || status.pad.substick_x!=previous.substick_x ||
         status.pad.substick_y!=previous.substick_y || status.pad.trigger_l!=previous.trigger_l ||
@@ -116,6 +141,12 @@ void gcn_host_window_start(CPUState* cpu) {
     api=get ? get(GCNLLR_NATIVE_GX_ABI) : NULL;
     if (!api) { fprintf(stderr,"gcnllr: native GX library missing/ABI mismatch (error %lu)\n",GetLastError());failed=1;return; }
     const char* hidden=getenv("GCNLLR_BACKGROUND");
+    gamecube_input=(GcnllrNativeGxGameCubeInput)(void*)GetProcAddress(library,"gcnllr_native_gx_gamecube_input");
+    const char* controller_profile=getenv("GCNLLR_CONTROLLER_PROFILE");
+    if (controller_profile && *controller_profile && !(hidden && *hidden && *hidden!='0') && !gamecube_input) {
+        fprintf(stderr,"gcnllr: this native GX library does not support GameCube controller profiles\n");
+        failed=1;gcn_native_gx_machine_shutdown();return;
+    }
     const char* title=getenv("GCN_WINDOW_TITLE");
     GcnllrNativeGxConfig config={GCNLLR_NATIVE_GX_ABI,
         title && *title ? title : "Nintendo GameCube",
