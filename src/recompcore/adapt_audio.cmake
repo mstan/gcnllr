@@ -27,7 +27,7 @@ if(_gcnllr_stream_found EQUAL -1)
   message(FATAL_ERROR "Pinned audio stream-open observation differs")
 endif()
 string(REPLACE "${_gcnllr_stream}"
-  "    g_audio_playing = false;\n    gcn_native_audio_host_observe_stream(g_audio_stream);\n    if (!g_audio_stream) {"
+  "    g_audio_playing = false;\n    if (g_audio_stream && !gcn_native_audio_host_observe_stream(g_audio_stream)) {\n        SDL_DestroyAudioStream(g_audio_stream);\n        g_audio_stream = nullptr;\n    }\n    if (!g_audio_stream) {"
   _gcnllr_audio "${_gcnllr_audio}")
 string(REPLACE "#include \"aurora_backend_private.h\"" "#include \"audio_host_private.hpp\""
   _gcnllr_audio "${_gcnllr_audio}")

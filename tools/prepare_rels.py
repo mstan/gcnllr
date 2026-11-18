@@ -34,19 +34,25 @@ def array(name, values):
 
 
 def prepare(work, compiler, files, jobs=2):
-    base = work / "reference/rels"
-    base.mkdir(parents=True, exist_ok=True)
-    env = environment(work)
     modules = collect(files)
     if len(modules) != 415:
         raise ValueError(f"GZLE01 requires 415 REL modules, found {len(modules)}")
+    return prepare_modules(work, compiler, modules, jobs)
+
+
+def prepare_modules(work, compiler, modules, jobs=2):
+    if not modules:
+        raise ValueError("No retail REL modules to compile")
+    base = work / "reference/rels"
+    base.mkdir(parents=True, exist_ok=True)
+    env = environment(work)
     identity = {"compiler": digest(compiler), "version": 1,
                 "modules": {n: __import__('hashlib').sha256(b).hexdigest() for n, b in modules.items()}}
     stamp = base / "identity.json"
     if stamp.is_file() and json.loads(stamp.read_text()) == identity and (base / "sources.cmake").is_file():
         return base
     descriptors, sources, used_ids = [], [], set()
-    for name, data in modules.items():
+    for name, data in sorted(modules.items()):
         module_id, sections = executable_sections(data)
         if module_id in used_ids:
             raise ValueError(f"Duplicate REL module ID: {module_id}")

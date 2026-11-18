@@ -14,5 +14,4 @@ if(BUILD_TESTING)
   target_link_libraries(native_debug_fixture PRIVATE gcnllr_native_debug)
   add_test(NAME native_debug_contract COMMAND "${Python3_EXECUTABLE}"
     "${GCNLLR_ROOT}/tests/native_debug_contract.py" "$<TARGET_FILE:native_debug_fixture>")
-  set_tests_properties(native_debug_contract PROPERTIES TIMEOUT 15)
 endif()

@@ -22,7 +22,7 @@ int main() {
 #endif
     assert(gcn_native_audio_host_start(true,true));
     s16 pcm[512];for(int i=0;i<512;i++)pcm[i]=s16((i*61)%20000-10000);
-    dol_platform_audio_push(pcm,256); /* stays below the playback prebuffer */
+    for (int first=0;first<256;first+=8) dol_platform_audio_push(pcm+2*first,8);
     auto* stream=gx_aurora::g_audio_stream;assert(stream && !gx_aurora::g_audio_playing);
     s16 actual[512]{};
     assert(SDL_GetAudioStreamData(stream,actual,sizeof(actual))==sizeof(actual));
@@ -32,17 +32,26 @@ int main() {
     while (SDL_GetAudioStreamData(stream,exhausted,sizeof(exhausted))>0) assert(++drained<8);
     assert(SDL_GetAudioStreamData(stream,exhausted,sizeof(exhausted))==0);
     const auto stats=gcn_native_audio_host_stats();
-    assert(stats.producer_frames==256 && stats.pushes==1 && stats.muted && !stats.failed);
+    assert(stats.producer_frames==256 && stats.pushes==4 && stats.muted && !stats.failed);
     assert(!std::strcmp(stats.driver,"dummy"));
     assert(stats.stretched_pushes==0 && stats.dropped_frames==0);
     assert(stats.underrun_requests && stats.missing_bytes && stats.requested_bytes);
+    dol_platform_audio_push(pcm,8);
     dol_platform_audio_set_sample_rate(48000);
-    assert(gcn_native_audio_host_stats().sample_rate==48000);
+    const auto rate_change=gcn_native_audio_host_stats();
+    assert(rate_change.sample_rate==48000 && rate_change.pushes==5);
+    dol_platform_audio_push(pcm+16,8);
+    assert(gcn_native_audio_host_present());
+    assert(gcn_native_audio_host_stats().pushes==6);
+    dol_platform_audio_push(pcm+32,8);
     gcn_native_audio_host_stop();
     assert(!gx_aurora::g_audio_stream && !dol_platform_available());
     std::ifstream input(capture,std::ios::binary);
     input.read(reinterpret_cast<char*>(actual),sizeof(actual));
     assert(input.gcount()==sizeof(actual) && !std::memcmp(actual,pcm,sizeof(actual)));
+    const size_t tail_bytes=48*sizeof(s16);
+    input.read(reinterpret_cast<char*>(actual),tail_bytes);
+    assert(input.gcount()==tail_bytes && !std::memcmp(actual,pcm,tail_bytes));
     assert(input.peek()==std::ifstream::traits_type::eof());input.close();
     assert(std::filesystem::remove(capture));
     std::puts("donor native audio: exact PCM, original cadence, measured missing requests, rate and lifecycle passed (dummy device)");

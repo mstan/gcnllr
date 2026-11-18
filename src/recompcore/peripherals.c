@@ -123,7 +123,6 @@ void gcn_native_peripherals_init(GcnNativePeripherals* p) {
     memset(p,0,sizeof(*p));
     dol_di_init(&p->di);gcn_si_init(&p->si);
     dol_di_set_command_callback(&p->di,di_command,p);
-    p->pad_connected[0]=true;
     gcn_native_peripherals_reset_drive(p,false);
 }
 void gcn_native_peripherals_reset_drive(GcnNativePeripherals* p,bool spinup) {
@@ -157,20 +156,7 @@ void gcn_native_peripherals_close(GcnNativePeripherals* p) {
     dol_di_set_disc_present(&p->di,false);
     gcn_native_peripherals_reset_drive(p,false);
 }
-static void pad_input(GcnNativePeripherals* p) {
-    /* The maintained SI floor currently models one controller input. The
-     * native machine exposes port zero; the other three ports are absent. */
-    for(u32 n=0;n<4;n++)p->si.ch[n].connected=p->pad_connected[n];
-    const DolPadState* pad=&p->pads[0];
-    const GcnSiPadInput input={pad->button,
-        (u8)((int)pad->stick_x+128),(u8)((int)pad->stick_y+128),
-        (u8)((int)pad->substick_x+128),(u8)((int)pad->substick_y+128),
-        (pad->button&GCN_SI_PAD_L) ? 255:pad->trigger_left,
-        (pad->button&GCN_SI_PAD_R) ? 255:pad->trigger_right};
-    gcn_si_set_input(&p->si,&input);
-}
 void gcn_native_peripherals_beam_poll(GcnNativePeripherals* p,u32 halfline,int field) {
-    pad_input(p);
     if(halfline==p->si.next_poll_halfline)p->pad_polls++;
     gcn_si_beam_poll(&p->si,halfline,field);
 }
@@ -187,7 +173,6 @@ bool gcn_native_peripherals_read(GcnNativePeripherals* p, u32 address, u8 size, 
 bool gcn_native_peripherals_write(GcnNativePeripherals* p, CPUState* cpu, u32 address, u8 size, u64 value) {
     if (dol_di_mmio_contains(address)) {dol_di_mmio_write(&p->di,cpu,address,size,value);return true;}
     if (address<GCN_SI_BASE || address>=GCN_SI_BASE+GCN_SI_SIZE) return false;
-    pad_input(p);
     gcn_si_write(&p->si,cpu,address,(u32)value,size);
     if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART))
         p->pad_transfers++;

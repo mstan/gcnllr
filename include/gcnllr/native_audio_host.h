@@ -13,11 +13,12 @@ typedef struct GcnNativeAudioHostStats {
     char driver[32];
 } GcnNativeAudioHostStats;
 bool gcn_native_audio_host_start(bool muted,bool unpaced);
+bool gcn_native_audio_host_present(void);
 void gcn_native_audio_host_stop(void);
 GcnNativeAudioHostStats gcn_native_audio_host_stats(void);
 /* Used by the adapted donor sink, not a product provider selector. */
 bool gcn_native_audio_host_unpaced(void);
-void gcn_native_audio_host_observe_stream(void* stream);
+bool gcn_native_audio_host_observe_stream(void* stream);
 #ifdef __cplusplus
 }
 #endif

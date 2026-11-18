@@ -11,4 +11,7 @@ GcnMemcard* gcn_native_card_device(GcnNativeCard*);
  * A failed flush retains dirty data and preserves the previous backing file. */
 bool gcn_native_card_flush(GcnNativeCard*);
 bool gcn_native_card_close(GcnNativeCard*);
+/* Use the same exclusive temporary file and atomic replacement for other
+ * native console persistence. The caller owns any profile-level lock. */
+bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size);
 #endif

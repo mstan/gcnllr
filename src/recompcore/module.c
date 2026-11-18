@@ -388,6 +388,13 @@ GcnNativeModuleStats gcn_native_module_stats(const GcnNativeModule* m) {
 }
 void gcn_native_module_close(GcnNativeModule* m) {
     if(!m)return;
+    const char* profile = getenv("GCNLLR_NATIVE_COMPILER_PROFILE");
+    if (m->initialized && profile && *profile) {
+        typedef int (*WriteProfile)(const char*);
+        WriteProfile write_profile = (WriteProfile)symbol(m->library,"gcnllr_native_write_profile");
+        if (write_profile && write_profile(profile) != 0)
+            fprintf(stderr, "[system-module] compiler profile write failed\n");
+    }
     typedef u64 (*DirectEdges)(void);
     DirectEdges direct_edges=(DirectEdges)symbol(m->library,"gcnllr_firmware_direct_calls");
     if(direct_edges)fprintf(stderr,"[system-firmware-native-calls] approved-edges=%llu\n",

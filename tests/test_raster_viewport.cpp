@@ -2,6 +2,11 @@
 #include "../third_party/lle/runtime/native/gx/raster_viewport.hpp"
 #include <cstdio>
 #include <cmath>
+
+static_assert(gcnllr::normalized_viewport_depth(0.f) == 0.f);
+static_assert(gcnllr::normalized_viewport_depth(16777215.f) == 1.f);
+static_assert(gcnllr::normalized_viewport_depth(16777216.f) == 1.f);
+
 int main() {
     float viewport[6]={296,-224,16777215,638,566,16777215};
     const unsigned tl=(342u<<12)|342u,br=(933u<<12)|791u;

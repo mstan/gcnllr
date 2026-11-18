@@ -9,6 +9,7 @@
 #include "exi/exi.h"
 #include "gxruntime/guest_memory_dirty.h"
 #include "ipl_sram.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -84,6 +85,17 @@ static void written(void* user, u32 address, u32 size) {
     if (f->config.written) f->config.written(f->config.user, address, size);
 }
 
+static void persist_sram(void* user) {
+    GcnRecompcoreFirmware* f = user;
+    u8 image[GCN_EXI_PERSIST_FILE_SIZE];
+    write_be32(image, f->exi.rtc.counter);
+    memcpy(image + 4, f->exi.sram, GCN_SRAM_SIZE_BYTES);
+    if (!gcn_native_persist_bytes(f->config.sram_path, image, sizeof(image))) {
+        f->stats.persistence_failed = true;
+        fprintf(stderr, "[system-sram] write failed: %s\n", f->config.sram_path);
+    }
+}
+
 GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config) {
     if (!config || !config->cpu || !config->cpu->ram ||
         !config->scrambled_ipl || config->ipl_size != 0x200000u) return NULL;
@@ -96,6 +108,26 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
      * still reads these over EXI and initializes every guest RAM global. */
     bluewake_ipl_sram_defaults(f->exi.sram);
     gcn_exi_sync_rtc_from_host(&f->exi,0);
+    if (config->sram_path) {
+        FILE* saved = fopen(config->sram_path, "rb");
+        if (saved) {
+            u8 sram[GCN_SRAM_SIZE_BYTES];
+            u32 rtc;
+            fclose(saved);
+            if (!gcn_exi_persist_load(config->sram_path, &rtc, sram)) {
+                fprintf(stderr, "[system-native] invalid SRAM image: %s\n", config->sram_path);
+                gcn_recompcore_firmware_destroy(f);
+                return NULL;
+            }
+            gcn_exi_set_sram(&f->exi, sram);
+            gcn_exi_set_rtc(&f->exi, rtc);
+        } else if (errno != ENOENT) {
+            fprintf(stderr, "[system-sram] open failed: %s\n", config->sram_path);
+            gcn_recompcore_firmware_destroy(f);
+            return NULL;
+        }
+        gcn_exi_set_persist(&f->exi, persist_sram, f);
+    }
     if (!gcn_exi_set_rom_scrambled(&f->exi, config->scrambled_ipl, config->ipl_size)) {
         free(f);
         return NULL;
@@ -133,7 +165,11 @@ bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool forc
         if(!gcn_native_card_flush(f->cards[slot])){f->stats.persistence_failed=true;return false;}
         f->stats.card_flushes++;
     }
-    return true;
+    if (force && f->config.sram_path) {
+        gcn_exi_rtc_latch(&f->exi, cycles);
+        persist_sram(f);
+    }
+    return !f->stats.persistence_failed;
 }
 
 void gcn_recompcore_firmware_reset_cpu(GcnRecompcoreFirmware* f) {

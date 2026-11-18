@@ -3,7 +3,6 @@
 #define GCNLLR_RECOMPCORE_PERIPHERALS_H
 #include "gxruntime/di.h"
 #include "si/si.h"
-#include "gxruntime/headless_backend.h"
 #include <stdio.h>
 #ifdef __cplusplus
 extern "C" {
@@ -11,14 +10,12 @@ extern "C" {
 typedef struct GcnNativePeripherals {
     DolDi di;
     GcnSi si;
-    DolPadState pads[4];
     FILE* disc;
     u64 disc_size;
     u64 disc_reads, disc_bytes, pad_transfers, pad_polls;
     u32 drive_error;
     u8 drive_state;
     bool streaming_enabled;
-    bool pad_connected[4];
     void* written_user;
     void (*written)(void*,u32 address,u32 size);
     bool (*writing)(void*,u32 address,u32 size);

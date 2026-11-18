@@ -192,7 +192,8 @@ bool gcn_native_graphics_start(GcnNativeGraphics* g,const GcnllrNativeGxApi* ren
                                const char* data,const char* cache,bool hidden) {
     if (!renderer || renderer->abi!=GCNLLR_NATIVE_GX_ABI || g->renderer) return false;
     GcnllrNativeGxConfig config={0};
-    config.abi=GCNLLR_NATIVE_GX_ABI;config.title="Nintendo GameCube";
+    const char* title = getenv("GCN_WINDOW_TITLE");
+    config.abi=GCNLLR_NATIVE_GX_ABI;config.title=title && *title ? title:"Nintendo GameCube";
     config.data_directory=data;config.cache_directory=cache;config.hidden=hidden;
     config.mem1=g->cpu->ram;config.mem1_size=g->cpu->ram_size;
     config.user=g;config.bp_write=bp_write;config.write_copy=write_copy;
