@@ -12,6 +12,7 @@ typedef struct GcnNativeClock {
 } GcnNativeClock;
 void gcn_native_clock_init(GcnNativeClock*);
 void gcn_native_clock_advance(GcnNativeClock*,CPUState*,u64 cycles);
+bool gcn_native_clock_peek_timebase(const GcnNativeClock*,const CPUState*,u64* timebase);
 void gcn_native_clock_write_decrementer(GcnNativeClock*,u32 value);
 bool gcn_native_clock_deliver(GcnNativeClock*,CPUState*);
 u64 gcn_native_clock_deadline(const GcnNativeClock*);

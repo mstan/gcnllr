@@ -700,10 +700,16 @@ static void write_io(CPUState* cpu, u32 address, u64 value, u8 size) {
 static u32 spr_read(CPUState* cpu, u16 spr, u32 cia) {
     (void)cia;
     GcnNativeMachine* m = cpu->external_user_data;
+    if (spr == 268 || spr == 269) {
+        u64 timebase;
+        if (!gcn_native_clock_peek_timebase(&m->clock_registers,cpu,&timebase)) {
+            observe(cpu);
+            timebase=cpu->timebase;
+        }
+        return spr == 268 ? (u32)timebase:(u32)(timebase >> 32);
+    }
     observe(cpu);
     if (spr == 22) return m->clock_registers.decrementer;
-    if (spr == 268) return (u32)cpu->timebase;
-    if (spr == 269) return (u32)(cpu->timebase >> 32);
     return m->spr[spr & 1023u];
 }
 

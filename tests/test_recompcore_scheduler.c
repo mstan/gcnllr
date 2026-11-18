@@ -127,6 +127,26 @@ static void test_real_cycle_domain(void) {
     assert(floor.cpu.pc==hle.cpu.pc && hle.cpu.pc==0x500u);
     assert(floor.cpu.srr0==hle.cpu.srr0 && hle.cpu.srr0==0x81234560 && !(hle.cpu.msr&PPC_MSR_EE));
 }
+static void test_timebase_peek(void) {
+    static Fixture f;
+    init(&f,GCN_NATIVE_SCHEDULER_IMMEDIATE);
+    gcn_native_clock_advance(&f.clock,&f.cpu,9);
+    f.cpu.timebase=0xFFFFFFFFu;
+    f.cpu.downcount=-16;
+    f.cpu.cycle_observation_suffix=5;
+    f.cpu.cycle_deadline_budget=12;
+
+    u64 value=0;
+    assert(gcn_native_clock_peek_timebase(&f.clock,&f.cpu,&value) && value==0x100000000ull);
+    assert(f.cpu.timebase==0xFFFFFFFFu && f.cpu.downcount==-16 && f.clock.remainder==9);
+    assert(f.clock.decrementer==0xFFFFFFFFu && !f.advance_calls);
+
+    f.cpu.cycle_observation_suffix=4;
+    assert(!gcn_native_clock_peek_timebase(&f.clock,&f.cpu,&value));
+
+    f.cpu.cycle_observation_suffix=20;
+    assert(gcn_native_clock_peek_timebase(&f.clock,&f.cpu,&value) && value==f.cpu.timebase);
+}
 static void test_decrementer(void) {
     static Fixture floor,hle;
     init(&floor,GCN_NATIVE_SCHEDULER_IMMEDIATE);init(&hle,GCN_NATIVE_SCHEDULER_LAGGED);
@@ -159,7 +179,7 @@ static void test_failures_and_no_deadline(void) {
     assert(!gcn_native_scheduler_barrier(&f.scheduler,0));
 }
 int main(void) {
-    test_real_cycle_domain();test_decrementer();test_failures_and_no_deadline();
+    test_real_cycle_domain();test_timebase_peek();test_decrementer();test_failures_and_no_deadline();
     puts("Scheduler prefix/TB/DEC, lag/MMIO/deadline/IRQ, end-turn and failure contracts passed");
     return 0;
 }

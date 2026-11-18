@@ -18,6 +18,18 @@ void gcn_native_clock_advance(GcnNativeClock* c,CPUState* cpu,u64 cycles) {
     if (ticks>=(u64)c->decrementer+1u) {c->decrementer_pending=true;c->expiries++;}
     c->decrementer-=(u32)ticks;
 }
+bool gcn_native_clock_peek_timebase(const GcnNativeClock* c,const CPUState* cpu,u64* timebase) {
+    if(cpu->cycle_deadline_budget<=0)return false;
+    const u64 charged=cpu->downcount<0 ? (u64)(-(cpu->downcount+1))+1u:0;
+    const u32 suffix=cpu->cycle_observation_suffix;
+    const u64 elapsed=charged>suffix ? charged-suffix:0;
+    /* The published clock and the dispatch budget share an origin. A pure
+     * TB read can include elapsed guest cycles before the next device deadline
+     * without running device services. The normal observer handles the boundary. */
+    if(elapsed>=(u64)cpu->cycle_deadline_budget)return false;
+    *timebase=cpu->timebase+(elapsed+c->remainder)/12u;
+    return true;
+}
 void gcn_native_clock_write_decrementer(GcnNativeClock* c,u32 value) {
     c->decrementer=value;
     if (!(value&0x80000000u)) c->decrementer_pending=false;
