@@ -3,6 +3,7 @@
  */
 #include "gcnllr/recompcore_debug.h"
 #include <cstdio>
+#include <cstring>
 static CPUState cpu{};
 static u8 ram[4096]{};
 static u64 fields{};
@@ -17,11 +18,15 @@ static bool controller(void*,u32 port,const GcnllrPad* pad,bool connected) {
     return true;
 }
 static bool xfb(void*,u32* a,u32* w,u32* h,u32* stride) {*a=0;*w=2;*h=1;*stride=4;return true;}
+static bool write_ram(void*,u32 offset,const u8* bytes,u32 size) {
+    std::memcpy(ram+offset,bytes,size);return true;
+}
 int main() {
     cpu.ram=ram;cpu.ram_size=sizeof(ram);cpu.pc=0x81300000;
     ram[0]=82;ram[1]=90;ram[2]=82;ram[3]=240;
     GcnNativeDebugConfig config{};config.cpu=&cpu;config.state=state;config.input=input;config.xfb=xfb;
     config.controller=controller;
+    config.write_ram=write_ram;
     auto* server=gcn_native_debug_start(&config,0);if(!server)return 2;
     std::printf("%u\n",gcn_native_debug_port(server));std::fflush(stdout);
     while(!gcn_native_debug_quit(server)) {

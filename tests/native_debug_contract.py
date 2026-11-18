@@ -21,6 +21,7 @@ try:
         assert call('get_registers')['pc']==0x81300000
         assert call('read_ram',addr=0x80000000,len=4)['data']=='525a52f0'
         assert not call('read_ram',addr=4095,len=2)['ok']
+        assert not call('write_ram',addr=4094,hex='a1b2')['ok']
         assert not call('set_input',buttons=-1)['ok']
         assert not call('set_input',stick_x=128.5)['ok']
         assert call('set_input',buttons=255,stick_x=200,substick_y=20)['input_api']==2
@@ -35,6 +36,11 @@ try:
         assert call('set_controller',port=3,connected=0)['connected']==0
         assert call('read_ram',addr=40,len=16)['data']=='01be0001000000000000000000800000'
         assert call('pause')['ok']
+        assert not call('write_ram',addr=4095,hex='a1b2')['ok']
+        assert not call('write_ram',addr=4094,hex='a1g2')['ok']
+        assert call('read_ram',addr=4094,len=2)['data']=='0000'
+        assert call('write_ram',addr=0x80000ffe,hex='a1B2')['wrote']==2
+        assert call('read_ram',addr=4094,len=2)['data']=='a1b2'
         before=call('execution_state')['cycles'];time.sleep(.02)
         assert call('execution_state')['cycles']==before
         assert call('resume')['ok']

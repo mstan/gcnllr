@@ -429,6 +429,12 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     m->controller_overrides|=1u<<port;
     return apply_pad(m,port,connected ? pad:NULL,false);
 }
+static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
+    GcnNativeMachine* m=user;
+    if(m->failed || !image_writing(m,offset,size) || !dma_memory_written(m,offset,size))return false;
+    memcpy(m->cpu->ram+offset,data,size);
+    return true;
+}
 static bool debug_disc(void* user,const char* path) {
     GcnNativeMachine* m=user;
     if(!services_observe(m,GCN_DOMAIN_STORAGE))return false;
@@ -1065,7 +1071,8 @@ int main(int argc, char** argv) {
 #endif
     if (debug_port) {
 #ifdef GCNLLR_NATIVE_DEBUG
-        const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb,debug_controller};
+        const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb,
+                                       debug_controller,debug_write_ram};
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}

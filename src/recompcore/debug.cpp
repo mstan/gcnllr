@@ -32,6 +32,7 @@ static bool nonblocking(Socket s) {return fcntl(s,F_SETFL,fcntl(s,F_GETFL,0)|O_N
 #include "gcnllr/recompcore_debug.h"
 #include <picojson.h>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -186,6 +187,22 @@ struct GcnNativeDebug {
             constexpr char hex[]="0123456789abcdef";std::string bytes;bytes.resize(size_t(length)*2);
             for(u32 i=0;i<length;i++){u8 v=cpu->ram[offset+i];bytes[i*2]=hex[v>>4];bytes[i*2+1]=hex[v&15];}
             result["data"]=Value(bytes);
+        } else if(*cmd=="write_ram") {
+            if(!paused || !config.write_ram)return error("paused RAM writes unavailable");
+            const auto* hex=string_field(r,"hex");u32 address=0;
+            if(!uint_field(r,"addr",UINT32_MAX,address) || !hex || hex->empty() ||
+               hex->size()>4096 || hex->size()%2)return error("invalid RAM write");
+            const u32 offset=address&0x1FFFFFFFu,length=u32(hex->size()/2);
+            if(offset>cpu->ram_size || length>cpu->ram_size-offset)return error("outside MEM1");
+            std::vector<u8> bytes(length);
+            for(u32 i=0;i<length;i++) {
+                const char* pair=hex->data()+2*i;unsigned value=0;
+                const auto decoded=std::from_chars(pair,pair+2,value,16);
+                if(decoded.ec!=std::errc{} || decoded.ptr!=pair+2)return error("invalid RAM write bytes");
+                bytes[i]=u8(value);
+            }
+            if(!config.write_ram(config.user,offset,bytes.data(),length))return error("RAM write failed");
+            result["wrote"]=number(length);
         } else if(*cmd=="set_input" || *cmd=="set_controller") {
             const bool per_port=*cmd=="set_controller";
             u32 buttons=0,x=128,y=128,cx=128,cy=128,l=0,rr=0;bool enabled=true;
