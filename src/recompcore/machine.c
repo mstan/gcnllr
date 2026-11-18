@@ -104,13 +104,13 @@ static bool image_writing(void* user,u32 address,u32 size) {
     }
     return true;
 }
-static bool audio_written(void* user,u32 offset,u32 size) {
+static bool dma_memory_written(void* user,u32 offset,u32 size) {
     GcnNativeMachine* m=user;CPUState* cpu=m->cpu;
     if(!cpu || offset>cpu->ram_size || size>cpu->ram_size-offset ||
        !gcn_memory_watch_prepare_write(m->memory_watch,offset,size)) {
         m->failed=true;if(cpu)cpu->exception|=PPC_EXC_PROGRAM;return false;
     }
-    /* The common device calls prepare before this sized, pre-write effect.
+    /* The caller prepares GPU memory before this sized, pre-write effect.
      * Capture old bytes before any HLE/DMA store and revoke native code and
      * the matching 32-byte reservation, including interior overlap. */
     if(g_mem_write_journal && size)g_mem_write_journal(offset,size,g_mem_write_journal_user);
@@ -713,6 +713,40 @@ static u32 spr_read(CPUState* cpu, u16 spr, u32 cia) {
     return m->spr[spr & 1023u];
 }
 
+static void locked_cache_dma(GcnNativeMachine* m, u32 lower) {
+    CPUState* cpu = m->cpu;
+    const u32 upper = m->spr[922];
+    const u32 lines = ((upper & 31u) << 2) | ((lower >> 2) & 3u);
+    const u32 size = (lines ? lines : 128u) * 32u;
+    const u32 offset = upper & 0x1FFFFFE0u;
+    const bool load = (lower & 16u) != 0;
+    if (offset > cpu->ram_size || size > cpu->ram_size - offset) {
+        io_failure(cpu, "locked-cache DMA", offset, 32);
+        return;
+    }
+    if (!memory_prepare(m, offset, size, !load)) return;
+    if (!load && (!gcn_native_module_prepare_write(m->module, offset, size) ||
+                  !dma_memory_written(m, offset, size))) {
+        m->failed = true;
+        cpu->exception |= PPC_EXC_PROGRAM;
+        return;
+    }
+
+    /* The locked-cache address wraps independently of the linear RAM range.
+     * Complete the command synchronously, as the reference provider does. */
+    const u32 cache_size = sizeof(m->locked_cache);
+    const u32 cache_offset = lower & ((cache_size - 1u) & ~31u);
+    const u32 remaining = cache_size - cache_offset;
+    const u32 first = size < remaining ? size : remaining;
+    if (load) {
+        memcpy(m->locked_cache + cache_offset, cpu->ram + offset, first);
+        if (size > first) memcpy(m->locked_cache, cpu->ram + offset + first, size - first);
+    } else {
+        memcpy(cpu->ram + offset, m->locked_cache + cache_offset, first);
+        if (size > first) memcpy(cpu->ram + offset + first, m->locked_cache, size - first);
+    }
+}
+
 static void spr_write(CPUState* cpu, u16 spr, u32 value, u32 cia) {
     (void)cia;
     GcnNativeMachine* m = cpu->external_user_data;
@@ -722,6 +756,14 @@ static void spr_write(CPUState* cpu, u16 spr, u32 value, u32 cia) {
     }
     if (spr == 284 || spr == 285) {
         bluewake_cycle_domain_write_timebase(&m->clock, cpu, spr, value);
+        return;
+    }
+    if (spr == 923) {
+        m->spr[923] = value & ~2u;
+        if (value & 2u) {
+            observe(cpu);
+            if (!m->failed) locked_cache_dma(m, value);
+        }
         return;
     }
     m->spr[spr & 1023u] = value;
@@ -791,7 +833,7 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 #else
     (void)ipl;
 #endif
-    c.engine.user=m;c.engine.prepare=memory_prepare;c.engine.written=audio_written;
+    c.engine.user=m;c.engine.prepare=memory_prepare;c.engine.written=dma_memory_written;
     c.engine.timebase=audio_timebase;c.irq=audio_irq;
     m->native_audio=gcn_native_audio_create(&c);return m->native_audio && audio_ok(m);
 }
