@@ -21,7 +21,7 @@ MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
 PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
 
 
-def request(port: int, command: str, **params):
+def request(port: int, /, command: str, **params):
     with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
         sock.settimeout(30)
         sock.sendall((json.dumps({"id": 1, "cmd": command, **params}) + "\n").encode())
