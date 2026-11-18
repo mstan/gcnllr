@@ -17,7 +17,7 @@ typedef HANDLE Lock;
 typedef int Lock;
 #define NO_LOCK (-1)
 #endif
-struct GcnNativeCard {GcnMemcard device;char *path,*temporary,*lock_path;Lock lock;};
+struct GcnNativeCard {GcnMemcard device;char *path,*lock_path;Lock lock;};
 static char* suffix(const char* path,const char* extra) {
     const size_t a=strlen(path),b=strlen(extra);if(a>SIZE_MAX-b-1)return NULL;
     char* result=malloc(a+b+1);if(result){memcpy(result,path,a);memcpy(result+a,extra,b+1);}return result;
@@ -46,8 +46,8 @@ static void unlock_writer(Lock lock) {
 GcnNativeCard* gcn_native_card_open(const char* path) {
     if(!path || !*path)return NULL;
     GcnNativeCard* s=calloc(1,sizeof(*s));if(!s)return NULL;s->lock=NO_LOCK;
-    s->path=suffix(path,"");s->temporary=suffix(path,".gcnllr-tmp");s->lock_path=suffix(path,".gcnllr-lock");
-    if(!s->path || !s->temporary || !s->lock_path || (s->lock=lock_writer(s->lock_path))==NO_LOCK)goto failed;
+    s->path=suffix(path,"");s->lock_path=suffix(path,".gcnllr-lock");
+    if(!s->path || !s->lock_path || (s->lock=lock_writer(s->lock_path))==NO_LOCK)goto failed;
     FILE* file=fopen(path,"rb");if(!file)goto failed;
     if(fseek(file,0,SEEK_END)){fclose(file);goto failed;}
     const long length=ftell(file);
@@ -64,30 +64,37 @@ failed:
     gcn_native_card_close(s);return NULL;
 }
 GcnMemcard* gcn_native_card_device(GcnNativeCard* s) {return s?&s->device:NULL;}
-bool gcn_native_card_flush(GcnNativeCard* s) {
-    if(!s || !s->device.dirty)return true;
+bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size) {
+    char* temporary=suffix(path,".gcnllr-tmp");
+    if(!temporary)return false;
     bool ok=false;
 #ifdef _WIN32
-    HANDLE file=CreateFileA(s->temporary,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
-    if(file==INVALID_HANDLE_VALUE)return false;
+    HANDLE file=CreateFileA(temporary,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(file==INVALID_HANDLE_VALUE){free(temporary);return false;}
     DWORD written=0;
-    ok=WriteFile(file,s->device.data,s->device.size_bytes,&written,NULL) && written==s->device.size_bytes && FlushFileBuffers(file);
+    ok=WriteFile(file,bytes,size,&written,NULL) && written==size && FlushFileBuffers(file);
     if(!CloseHandle(file))ok=false;
-    if(ok)ok=MoveFileExA(s->temporary,s->path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
-    if(!ok)DeleteFileA(s->temporary); /* only the scratch file created above */
+    if(ok)ok=MoveFileExA(temporary,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+    if(!ok)DeleteFileA(temporary); /* only the scratch file created above */
 #else
-    int fd=open(s->temporary,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0)return false;
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0){free(temporary);return false;}
     size_t done=0;
-    while(done<s->device.size_bytes) {
-        ssize_t n=write(fd,s->device.data+done,s->device.size_bytes-done);
+    while(done<size) {
+        ssize_t n=write(fd,bytes+done,size-done);
         if(n<0 && errno==EINTR)continue;
         if(n<=0)break;done+=(size_t)n;
     }
-    ok=done==s->device.size_bytes && fsync(fd)==0;
+    ok=done==size && fsync(fd)==0;
     if(close(fd))ok=false;
-    if(ok)ok=rename(s->temporary,s->path)==0;
-    if(!ok)unlink(s->temporary);
+    if(ok)ok=rename(temporary,path)==0;
+    if(!ok)unlink(temporary);
 #endif
+    free(temporary);
+    return ok;
+}
+bool gcn_native_card_flush(GcnNativeCard* s) {
+    if(!s || !s->device.dirty)return true;
+    const bool ok=gcn_native_persist_bytes(s->path,s->device.data,s->device.size_bytes);
     if(ok)s->device.dirty=0;
     else fprintf(stderr,"[system-card] persistence failed, old image retained: %s\n",s->path);
     return ok;
@@ -95,5 +102,5 @@ bool gcn_native_card_flush(GcnNativeCard* s) {
 bool gcn_native_card_close(GcnNativeCard* s) {
     if(!s)return true;const bool ok=gcn_native_card_flush(s);
     gcn_memcard_free(&s->device);unlock_writer(s->lock);
-    free(s->path);free(s->temporary);free(s->lock_path);free(s);return ok;
+    free(s->path);free(s->lock_path);free(s);return ok;
 }

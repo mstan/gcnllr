@@ -68,6 +68,7 @@ typedef struct GcnNativeMachine {
     u32 last_interrupt;
     bool vi_asserted;
     bool failed;
+    bool quit;
     bool bs1_transferred;
     bool title_entered;
     bool firmware_gx_edge;
@@ -368,7 +369,8 @@ static void field_present(void* user,double seconds) {
         !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
     m->graphics.renderer->status(&m->host_graphics);
     apply_host_pads(m);
-    if (m->host_graphics.failed || m->host_graphics.quit) m->failed=true;
+    if (m->host_graphics.failed) m->failed=true;
+    m->quit = m->host_graphics.quit;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if (gcn_native_audio_host_stats().failed) m->failed=true;
 #endif
@@ -840,14 +842,18 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 
 int main(int argc, char** argv) {
     mmio_profile_init();
-    bool boot=false,hidden=false,muted=false,unpaced=false,start_paused=false;
+    const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
+    const bool capture_misses = !capture || strcmp(capture,"0");
+    bool boot=false,play=false,hidden=false,muted=false,unpaced=false,start_paused=false;
     u16 debug_port=0;
-    u64 dispatch_limit=5000000u,guest_seconds=8;
+    u64 dispatch_limit=0,guest_seconds=0;
     const char* data=NULL;const char* cache=NULL;const char* disc=NULL;const char* module_path=NULL;
     const char* card_paths[2]={NULL,NULL};
+    const char* sram_path=NULL;
     if (argc<2) return 2;
     for (int i=2;i<argc;i++) {
         if (!strcmp(argv[i],"--boot")) boot=true;
+        else if (!strcmp(argv[i],"--play")) play=boot=true;
         else if (!strcmp(argv[i],"--hidden")) hidden=true;
         else if (!strcmp(argv[i],"--mute")) muted=true;
         else if (!strcmp(argv[i],"--unpaced")) unpaced=true;
@@ -865,13 +871,19 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i],"--module") && i+1<argc) module_path=argv[++i];
         else if (!strcmp(argv[i],"--disc") && i+1<argc) disc=argv[++i];
+        else if (!strcmp(argv[i],"--sram") && i+1<argc) sram_path=argv[++i];
         else if ((!strcmp(argv[i],"--card-a") || !strcmp(argv[i],"--card-b")) && i+1<argc) {
             const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
         }
         else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
-        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
     }
     if (start_paused && !debug_port) return 2;
+    if (play && (!disc || !module_path || !data || !cache)) return 2;
+    if (!play) {
+        if (!dispatch_limit) dispatch_limit=5000000u;
+        if (!guest_seconds) guest_seconds=8;
+    }
     FILE* file = fopen(argv[1], "rb");
     if (!file) return 2;
     u8* raw = malloc(0x200000u);
@@ -900,6 +912,7 @@ int main(int argc, char** argv) {
     config.exi_irq = exi_irq;
     config.written = image_written;
     config.memory_card[0]=card_paths[0];config.memory_card[1]=card_paths[1];
+    config.sram_path=sram_path;
     machine.firmware = gcn_recompcore_firmware_create(&config);
     free(raw);
     if (!machine.firmware || !gcn_native_firmware_identity(machine.firmware)) {
@@ -1061,8 +1074,9 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[system-native] no debug transport in this build\n");machine.failed=true;
 #endif
     }
-    while (!machine.failed && machine.dispatches < dispatch_limit &&
-           machine.clock.absolute_cycles < 486000000ull * guest_seconds) {
+    while (!machine.failed && !machine.quit &&
+           (!dispatch_limit || machine.dispatches < dispatch_limit) &&
+           (!guest_seconds || machine.clock.absolute_cycles < 486000000ull * guest_seconds)) {
 #ifdef GCNLLR_NATIVE_DEBUG
         if (machine.debug) {
             if (!(machine.dispatches&127u) || gcn_native_debug_paused(machine.debug)) gcn_native_debug_pump(machine.debug);
@@ -1070,7 +1084,8 @@ int main(int argc, char** argv) {
             if (gcn_native_debug_paused(machine.debug)) {
                 if (machine.graphics.renderer) {
                     machine.graphics.renderer->status(&machine.host_graphics);
-                    if (machine.host_graphics.quit || machine.host_graphics.failed) machine.failed=true;
+                    if (machine.host_graphics.failed) machine.failed=true;
+                    machine.quit = machine.host_graphics.quit;
                 }
                 gcn_native_debug_idle();continue;
             }
@@ -1105,7 +1120,7 @@ int main(int argc, char** argv) {
         if (!dispatched) {
             fprintf(stderr, "[system-native] native-miss pc=%08X\n", cpu->pc);
             const u32 offset=cpu->pc&0x1FFFFFFFu;
-            if(offset<cpu->ram_size && gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,
+            if(capture_misses && offset<cpu->ram_size && gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,
                     cpu->ram+(offset&~127u),cpu->ram_size-(offset&~127u)<128 ? cpu->ram_size-(offset&~127u):128,false)) {
                 const u32 at=offset&~127u;
                 const u32 length=cpu->ram_size-at<128 ? cpu->ram_size-at:128;
@@ -1185,12 +1200,13 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_NATIVE_DEBUG
     gcn_native_debug_stop(machine.debug);machine.debug=NULL;
 #endif
-    bool passed = !machine.failed && !boot && cpu->pc == 0x81300000u && machine.bs1_transferred;
+    bool passed = !machine.failed && machine.bs1_transferred &&
+                  (play ? machine.title_entered : !boot && cpu->pc == 0x81300000u);
     printf("{\"route\":\"%s\",\"passed\":%s,\"pc\":%u,"
            "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":0,"
            "\"native_misses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
            "\"exi_dma_bytes\":%llu,\"dma_matches_original\":%s,\"dma_crc32\":%u}\n",
-           boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
+           play ? "native-title-play" : boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
            passed ? "true" : "false", cpu->pc, (unsigned long long)machine.dispatches,
            (unsigned long long)machine.clock.absolute_cycles, (unsigned long long)machine.native_misses,
            (unsigned long long)machine.unsupported_instructions, (unsigned long long)machine.unsupported_io,
@@ -1230,5 +1246,5 @@ int main(int argc, char** argv) {
     gcn_native_peripherals_close(&machine.peripherals);
     machine_cpu_free(&machine);
     fprintf(stderr,"[system-native-stop] failed=%u\n",machine.failed);
-    return !machine.failed && (passed || (boot && machine.bs1_transferred)) ? 0 : 1;
+    return !machine.failed && (machine.quit || passed || (boot && machine.bs1_transferred)) ? 0 : 1;
 }
