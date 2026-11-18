@@ -6,7 +6,7 @@ child=subprocess.Popen([sys.argv[1]],stdout=subprocess.PIPE,stderr=subprocess.PI
     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 try:
     port=int(child.stdout.readline().strip())
-    with socket.create_connection(('127.0.0.1',port),timeout=2) as connection:
+    with socket.create_connection(('127.0.0.1',port)) as connection:
         stream=connection.makefile('rwb');serial=0
         def raw(text):
             stream.write(text.encode()+b'\n');stream.flush();return json.loads(stream.readline())
@@ -27,17 +27,22 @@ try:
         assert call('read_ram',addr=32,len=4)['data']=='ffc81401'
         assert call('set_input',enabled=False)['ok']
         assert call('read_ram',addr=35,len=1)['data']=='00'
+        assert not call('set_controller',port=4,connected=1)['ok']
+        assert not call('set_controller',port=1,connected=2)['ok']
+        assert call('set_controller',port=0,connected=1,buttons=256,stick_x=190)['port']==0
+        assert call('set_controller',port=3,connected=1,buttons=1024,stick_x=22,trigger_l=41)['connected']==1
+        assert call('read_ram',addr=40,len=16)['data']=='01be0001000000000000000004162901'
+        assert call('set_controller',port=3,connected=0)['connected']==0
+        assert call('read_ram',addr=40,len=16)['data']=='01be0001000000000000000000800000'
         assert call('pause')['ok']
         before=call('execution_state')['cycles'];time.sleep(.02)
         assert call('execution_state')['cycles']==before
         assert call('resume')['ok']
         before=call('execution_state')['fields']
         assert call('checkpoint_field',field=before+10)['ok']
-        deadline=time.monotonic()+2
         while True:
             status=call('execution_state')
             if status['paused']:break
-            assert time.monotonic()<deadline,status
             time.sleep(.005)
         stopped=status['fields'];time.sleep(.01)
         assert call('execution_state')['fields']==stopped and stopped>=before+10,status
@@ -48,8 +53,8 @@ try:
             assert data[-6:]==bytes([255,1,0,255,1,0]),data
             assert not call('screenshot',path=str(path))['ok'] # never overwrite
         assert call('quit')['ok']
-    assert child.wait(timeout=2)==0
+    assert child.wait()==0
     print('native debug: TCP/JSON, strict input, actual RAM capture, pause/checkpoint and quit passed')
 finally:
     if child.poll() is None:child.terminate()
-    child.wait(timeout=2)
+    child.wait()

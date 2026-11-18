@@ -31,6 +31,7 @@ typedef struct GcnNativeDebugConfig {
     void (*input)(void*,const GcnllrPad*,bool enabled);
     bool (*disc)(void*,const char* path); /* NULL ejects */
     bool (*xfb)(void*,u32* address,u32* width,u32* height,u32* stride);
+    bool (*controller)(void*,u32 port,const GcnllrPad* pad,bool connected);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

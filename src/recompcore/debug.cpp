@@ -186,15 +186,29 @@ struct GcnNativeDebug {
             constexpr char hex[]="0123456789abcdef";std::string bytes;bytes.resize(size_t(length)*2);
             for(u32 i=0;i<length;i++){u8 v=cpu->ram[offset+i];bytes[i*2]=hex[v>>4];bytes[i*2+1]=hex[v&15];}
             result["data"]=Value(bytes);
-        } else if(*cmd=="set_input") {
+        } else if(*cmd=="set_input" || *cmd=="set_controller") {
+            const bool per_port=*cmd=="set_controller";
             u32 buttons=0,x=128,y=128,cx=128,cy=128,l=0,rr=0;bool enabled=true;
-            auto en=r.find("enabled");if(en!=r.end()){if(!en->second.is<bool>())return error("enabled must be boolean");enabled=en->second.get<bool>();}
-            if(!config.input || !uint_field(r,"buttons",65535,buttons,false) ||
+            u32 port=0,connected=0;
+            if (per_port) {
+                if (!config.controller || !uint_field(r,"port",3,port) ||
+                    !uint_field(r,"connected",1,connected)) return error("invalid controller port or presence");
+            } else {
+                auto en=r.find("enabled");
+                if(en!=r.end()){if(!en->second.is<bool>())return error("enabled must be boolean");enabled=en->second.get<bool>();}
+                if (!config.input) return error("input service unavailable");
+            }
+            if(!uint_field(r,"buttons",65535,buttons,false) ||
                !uint_field(r,"stick_x",255,x,false) || !uint_field(r,"stick_y",255,y,false) ||
                !uint_field(r,"substick_x",255,cx,false) || !uint_field(r,"substick_y",255,cy,false) ||
                !uint_field(r,"trigger_l",255,l,false) || !uint_field(r,"trigger_r",255,rr,false))return error("invalid controller state");
             GcnllrPad pad{buttons,u8(x),u8(y),u8(cx),u8(cy),u8(l),u8(rr)};
-            config.input(config.user,&pad,enabled);result["input_api"]=number(2);
+            if (per_port) {
+                if (!config.controller(config.user,port,&pad,connected!=0)) return error("controller input failed");
+                result["port"]=number(port);result["connected"]=number(connected);
+            } else {
+                config.input(config.user,&pad,enabled);result["input_api"]=number(2);
+            }
         } else if(*cmd=="screenshot")return screenshot(r);
         else if(*cmd=="insert_disc" || *cmd=="eject_disc") {
             const auto* path=string_field(r,"path");

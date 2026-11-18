@@ -78,7 +78,8 @@ int main(int argc,char** argv) {
     assert((p.di.status&DOL_DI_STATUS_DEINT) && cpu.ram[128]==0xE7);
     p.writing=NULL;
     /* SI origin stays neutral even while movement is held; absent ports fail. */
-    p.pads[0].stick_x=64;p.pads[0].substick_y=-20;p.pads[0].button=0x100;
+    const GcnSiPadInput port_one={0x100,192,128,128,108,0,0};
+    assert(gcn_si_set_port(&p.si,0,&port_one));
     transfer(0,0x41,10);
     assert(si_read(GCN_SI_IOBUF)==0x00008080 && si_read(GCN_SI_IOBUF+4)==0x80800000);
     assert(!(si_read(GCN_SI_SISR)&GCN_SI_RDST_BIT(0))); /* transfer is not a poll */
@@ -90,6 +91,15 @@ int main(int argc,char** argv) {
     transfer(0,0,3);
     assert(!(si_read(GCN_SI_COMCSR)&GCN_SI_CSR_COMERR));
     assert(si_read(GCN_SI_IOBUF)>>8==0x090000);
+    const GcnSiPadInput port_four={0x400,64,128,128,128,41,0};
+    assert(gcn_si_set_port(&p.si,3,&port_four));
+    transfer(3,0x40,8);
+    assert(si_read(GCN_SI_IOBUF)==0x04804080 && si_read(GCN_SI_IOBUF+4)==0x80802900);
+    transfer(0,0x40,8);
+    assert(si_read(GCN_SI_IOBUF)==0x0180C080);
+    assert(gcn_si_set_port(&p.si,3,NULL));
+    transfer(3,0,3);
+    assert(si_read(GCN_SI_SISR)&GCN_SI_NOREP_BIT(3));
     /* A transfer/error cannot permanently poison live PAD polling. Input
      * reads clear RDST; register reads cannot rearm it before the beam. */
     const u32 first=p.si.next_poll_halfline;

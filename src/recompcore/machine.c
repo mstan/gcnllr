@@ -49,8 +49,7 @@ typedef struct GcnNativeMachine {
     u8 resident_flags[GCN_NATIVE_MEMORY_PAGE_COUNT];
     GcnNativeDebug* debug;
     GcnllrNativeGxStatus host_graphics;
-    GcnllrPad scripted_pad;
-    bool scripted_input;
+    u32 controller_overrides;
     GcnNativeAudio* native_audio;
     bool aram_live;
     u8 dsp_rom[8192],dsp_coef[4096];
@@ -314,20 +313,37 @@ static void machine_cpu_free(GcnNativeMachine* m) {
 }
 #ifdef GCNLLR_NATIVE_RENDERER
 extern const GcnllrNativeGxApi* gcnllr_native_gx_get_api(u32 abi);
+#ifndef GCNLLR_SOFTWARE_GRAPHICS
+extern int gcnllr_native_gx_gamecube_input(u32 abi,GcnllrGameCubeInput* output);
+#endif
 #endif
 #ifdef GCNLLR_SOFTWARE_GRAPHICS
 #include "provider.h"
 #include "sdl_display.h"
 #endif
 
-static void apply_pad(GcnNativeMachine* m,const GcnllrPad* pad) {
-    m->peripherals.pads[0].button=(u16)pad->buttons;
-    m->peripherals.pads[0].stick_x=(s8)((int)pad->stick_x-128);
-    m->peripherals.pads[0].stick_y=(s8)((int)pad->stick_y-128);
-    m->peripherals.pads[0].substick_x=(s8)((int)pad->substick_x-128);
-    m->peripherals.pads[0].substick_y=(s8)((int)pad->substick_y-128);
-    m->peripherals.pads[0].trigger_left=pad->trigger_l;
-    m->peripherals.pads[0].trigger_right=pad->trigger_r;
+static bool apply_pad(GcnNativeMachine* m,u32 port,const GcnllrPad* pad,bool legacy_triggers) {
+    if (!pad) return gcn_si_set_port(&m->peripherals.si,port,NULL);
+    const GcnSiPadInput input={(u16)pad->buttons,pad->stick_x,pad->stick_y,
+        pad->substick_x,pad->substick_y,
+        (legacy_triggers && (pad->buttons&GCN_SI_PAD_L)) ? 255:pad->trigger_l,
+        (legacy_triggers && (pad->buttons&GCN_SI_PAD_R)) ? 255:pad->trigger_r};
+    return gcn_si_set_port(&m->peripherals.si,port,&input);
+}
+
+static void apply_host_pads(GcnNativeMachine* m) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    GcnllrGameCubeInput input;
+    if (gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&input)) {
+        for (u32 port=0;port<GCN_SI_CHANNELS;port++) {
+            const u32 bit=1u<<port;
+            if (!(m->controller_overrides&bit))
+                apply_pad(m,port,(input.connected&bit) ? &input.ports[port]:NULL,false);
+        }
+        return;
+    }
+#endif
+    if (!(m->controller_overrides&1u)) apply_pad(m,0,&m->host_graphics.pad,true);
 }
 
 static void peripheral_irqs(GcnNativeMachine* m) {
@@ -351,7 +367,7 @@ static void field_present(void* user,double seconds) {
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
         !gcn_native_graphics_present(&m->graphics,address,width,height,stride)) m->failed=true;
     m->graphics.renderer->status(&m->host_graphics);
-    apply_pad(m,m->scripted_input ? &m->scripted_pad : &m->host_graphics.pad);
+    apply_host_pads(m);
     if (m->host_graphics.failed || m->host_graphics.quit) m->failed=true;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if (gcn_native_audio_host_stats().failed) m->failed=true;
@@ -397,8 +413,19 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
 static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
     GcnNativeMachine* m=user;
     if(!services_observe(m,GCN_DOMAIN_VIDEO))return;
-    m->scripted_pad=*pad;m->scripted_input=enabled;
-    apply_pad(m,enabled ? pad : &m->host_graphics.pad);
+    if (enabled) {
+        m->controller_overrides|=1u;
+        apply_pad(m,0,pad,true);
+    } else {
+        m->controller_overrides&=~1u;
+        apply_host_pads(m);
+    }
+}
+static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool connected) {
+    GcnNativeMachine* m=user;
+    if (port>=GCN_SI_CHANNELS || !services_observe(m,GCN_DOMAIN_VIDEO)) return false;
+    m->controller_overrides|=1u<<port;
+    return apply_pad(m,port,connected ? pad:NULL,false);
 }
 static bool debug_disc(void* user,const char* path) {
     GcnNativeMachine* m=user;
@@ -977,7 +1004,7 @@ int main(int argc, char** argv) {
 #endif
     if (debug_port) {
 #ifdef GCNLLR_NATIVE_DEBUG
-        const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb};
+        const GcnNativeDebugConfig dc={cpu,&machine,debug_state,debug_input,debug_disc,debug_xfb,debug_controller};
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
