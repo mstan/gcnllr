@@ -86,7 +86,7 @@ if(GCNLLR_PROFILE STREQUAL "reference")
     if(GCNLLR_GRAPHICS STREQUAL "HLE")
       set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/native_services/host.c"
         TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_NATIVE_GX=1)
-    foreach(GCNLLR_NATIVE_SOURCE gx.c pe.c)
+    foreach(GCNLLR_NATIVE_SOURCE gx.c pe.c vi.c)
       set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/${GCNLLR_NATIVE_SOURCE}"
         TARGET_DIRECTORY gcn_boot APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_NATIVE_GX=1)
       set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lle/runtime/src/${GCNLLR_NATIVE_SOURCE}"
