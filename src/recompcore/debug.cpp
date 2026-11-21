@@ -80,6 +80,10 @@ struct GcnNativeDebug {
     u16 port{};
     bool quit{},paused{},checkpoint{};
     u32 checkpoint_field{};
+    struct ReplayInput { u32 tick,port; GcnllrPad pad; bool connected; };
+    std::vector<ReplayInput> replay_inputs;
+    size_t replay_next{};
+    u32 replay_tick{},checkpoint_tick{};
     Clock::time_point next_poll{};
     ~GcnNativeDebug() {
         for(auto& c:clients) close_client(c);
@@ -121,6 +125,71 @@ struct GcnNativeDebug {
     }
     Object command(const Object& r) {
         const auto* cmd=string_field(r,"cmd");if(!cmd)return error("missing cmd");
+        if (*cmd=="request_present_capture") {
+            if (!config.request_present || !config.request_present())
+                return error("composed present capture unavailable");
+            return {{"ok",Value(true)}};
+        }
+        if (*cmd=="take_present_capture") {
+            const auto* path=string_field(r,"path");
+            if (!path || path->empty() || path->find('\0')!=std::string::npos || !config.take_present)
+                return error("invalid composed capture request");
+            const u8* rgba=nullptr;u32 width=0,height=0;
+            if (!config.take_present(&rgba,&width,&height))
+                return {{"ok",Value(true)},{"pending",Value(true)}};
+            if (!rgba || !width || !height || width>16384 || height>16384)
+                return error("invalid composed frame bounds");
+            FILE* file=exclusive_file(path->c_str());
+            if (!file)return error("capture path exists or cannot be created");
+            std::vector<u8> row(size_t(width)*3);
+            bool good=std::fprintf(file,"P6\n%u %u\n255\n",width,height)>0;
+            for (u32 y=0;good && y<height;++y) {
+                for (u32 x=0;x<width;++x) {
+                    std::memcpy(row.data()+size_t(x)*3,rgba+(size_t(y)*width+x)*4,3);
+                }
+                good=std::fwrite(row.data(),1,row.size(),file)==row.size();
+            }
+            if (std::fclose(file))good=false;
+            if (!good)return error("capture write failed");
+            return {{"ok",Value(true)},{"pending",Value(false)},
+                    {"width",number(width)},{"height",number(height)}};
+        }
+        if(*cmd=="frame_costs") {
+            const auto* ring=config.frame_cost;
+            if(!ring)return error("frame costs unavailable");
+            u32 first=0,limit=64;
+            if(!uint_field(r,"first_field",UINT32_MAX,first,false) ||
+               !uint_field(r,"limit",256,limit,false) || !limit)
+                return error("invalid frame cost window");
+            const u64 last=ring->last_field;
+            const u64 oldest=!last ? 0 : last<GCN_FRAME_COST_CAPACITY ? 1 : last-GCN_FRAME_COST_CAPACITY+1;
+            u64 begin=first ? first : last>=limit ? last-limit+1 : oldest;
+            if(begin<oldest)begin=oldest;
+            static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
+                "copy_ns","present_ns","audio_present_ns","debug_ns"};
+            static_assert(sizeof(keys)/sizeof(*keys)==GCN_FRAME_PHASE_COUNT);
+            picojson::array samples;
+            for(u64 field=begin;field && field<=last && field-begin<limit;field++) {
+                const auto& sample=ring->samples[field%GCN_FRAME_COST_CAPACITY];
+                if(sample.field!=field)continue;
+                Object row{{"field",number(field)},{"xfb_generation",number(sample.xfb_generation)},
+                    {"fifo_bytes",number(sample.work.fifo_bytes)},
+                    {"draws",number(sample.work.draws)},{"display_copies",number(sample.work.display_copies)},
+                    {"texture_copies",number(sample.work.texture_copies)},
+                    {"resident_materializations",number(sample.work.resident_materializations)},
+                    {"gx_readback_ns",number(sample.work.gx_readback_ns)}};
+                for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++)
+                    row[keys[phase]]=number(sample.phase_ns[phase]);
+                samples.emplace_back(row);
+            }
+            // gx_readback_ns is renderer telemetry. It may overlap machine phases.
+            return {{"ok",Value(true)},{"first_available",number(oldest)},
+                    {"last_available",number(last)},{"samples",Value(samples)}};
+        }
+        if(*cmd=="replay_state")
+            return {{"ok",Value(true)},{"active",Value(config.replay_ticks)},
+                    {"tick",number(replay_tick)},{"paused",Value(paused)},
+                    {"applied",number(replay_next)},{"queued",number(replay_inputs.size())}};
         CPUState* cpu=config.cpu;auto s=state();Object result{{"ok",Value(true)}};
         if(*cmd=="ping") {result["runtime"]=Value(std::string("gcnllr-recompcore"));result["protocol"]=number(1);result["cpu_abi"]=number(GXRUNTIME_CPU_ABI_VERSION);}
         else if(*cmd=="get_registers") {
@@ -157,6 +226,9 @@ struct GcnNativeDebug {
             result["pe_finish_signals"]=number(s.pe_finish_signals);result["pe_finish_interrupts"]=number(s.pe_finish_interrupts);
             result["vi_halfline"]=number(s.vi_halfline);
             picojson::array regs;for(u16 v:s.vi_registers)regs.push_back(number(v));result["vi_registers"]=Value(regs);
+        } else if(*cmd=="controller_state") {
+            result["connected"]=number(s.connected_controllers);
+            result["overridden"]=number(s.overridden_controllers);
         } else if(*cmd=="audio_state") {
             result["dsp_provider"]=Value(std::string(s.dsp_provider==1 ? "native-hle" : s.dsp_provider==2 ? "native-aot" : s.dsp_provider==3 ? "interpreter-development" : "absent"));
             result["dsp_provider_id"]=number(s.dsp_provider);
@@ -203,13 +275,23 @@ struct GcnNativeDebug {
             }
             if(!config.write_ram(config.user,offset,bytes.data(),length))return error("RAM write failed");
             result["wrote"]=number(length);
+        } else if(*cmd=="fullscreen") {
+            const auto enabled=r.find("enabled");
+            if (!config.fullscreen || enabled==r.end() || !enabled->second.is<bool>() ||
+                !config.fullscreen(enabled->second.get<bool>()))return error("fullscreen change failed");
         } else if(*cmd=="resize_window") {
             u32 width=0,height=0;
             if(!config.resize_window || !uint_field(r,"width",16384,width) ||
                !uint_field(r,"height",16384,height) || width<64 || height<64 ||
                !config.resize_window(config.user,width,height))return error("window resize failed");
-        } else if(*cmd=="set_input" || *cmd=="set_controller") {
-            const bool per_port=*cmd=="set_controller";
+        } else if(*cmd=="clear_controller") {
+            u32 port=0;
+            if (!config.controller || !uint_field(r,"port",3,port) ||
+                !config.controller(config.user,port,nullptr,false))
+                return error("could not restore host input for controller port");
+        } else if(*cmd=="set_input" || *cmd=="set_controller" || *cmd=="queue_replay_input") {
+            const bool queued=*cmd=="queue_replay_input";
+            const bool per_port=*cmd!="set_input";
             u32 buttons=0,x=128,y=128,cx=128,cy=128,l=0,rr=0;bool enabled=true;
             u32 port=0,connected=0;
             if (per_port) {
@@ -225,7 +307,14 @@ struct GcnNativeDebug {
                !uint_field(r,"substick_x",255,cx,false) || !uint_field(r,"substick_y",255,cy,false) ||
                !uint_field(r,"trigger_l",255,l,false) || !uint_field(r,"trigger_r",255,rr,false))return error("invalid controller state");
             GcnllrPad pad{buttons,u8(x),u8(y),u8(cx),u8(cy),u8(l),u8(rr)};
-            if (per_port) {
+            if (queued) {
+                u32 tick=0;
+                if(!config.replay_ticks || !paused || !uint_field(r,"tick",UINT32_MAX,tick) ||
+                   tick<=replay_tick || (!replay_inputs.empty() && tick<replay_inputs.back().tick) ||
+                   replay_inputs.size()>=65536)
+                    return error("queue replay inputs in future tick order while paused");
+                replay_inputs.push_back({tick,port,pad,connected!=0});
+            } else if (per_port) {
                 if (!config.controller(config.user,port,&pad,connected!=0)) return error("controller input failed");
                 result["port"]=number(port);result["connected"]=number(connected);
             } else {
@@ -238,9 +327,14 @@ struct GcnNativeDebug {
                 !config.disc(config.user,*cmd=="eject_disc" ? nullptr:path->c_str()))return error("disc operation failed");
         } else if(*cmd=="checkpoint_field") {
             u32 field=0;if(!uint_field(r,"field",UINT32_MAX,field) || field<=s.fields)return error("field must be in the future");
-            checkpoint=true;checkpoint_field=field;paused=false;
+            checkpoint=true;checkpoint_field=field;checkpoint_tick=0;paused=false;
+        } else if(*cmd=="checkpoint_tick") {
+            u32 tick=0;
+            if(!config.replay_ticks || !uint_field(r,"tick",UINT32_MAX,tick) || tick<=replay_tick)
+                return error("tick must be in the future");
+            checkpoint_tick=tick;checkpoint=false;paused=false;
         } else if(*cmd=="pause")paused=true;
-        else if(*cmd=="checkpoint_resume" || *cmd=="resume") {checkpoint=false;paused=false;}
+        else if(*cmd=="checkpoint_resume" || *cmd=="resume") {checkpoint=false;checkpoint_tick=0;paused=false;}
         else if(*cmd=="quit")quit=true;
         else return error("unsupported cmd");
         return result;
@@ -273,7 +367,19 @@ extern "C" GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig* co
 extern "C" u16 gcn_native_debug_port(const GcnNativeDebug* s) {return s ? s->port:0;}
 extern "C" bool gcn_native_debug_quit(const GcnNativeDebug* s) {return s && s->quit;}
 extern "C" bool gcn_native_debug_paused(const GcnNativeDebug* s) {return s && s->paused;}
-extern "C" void gcn_native_debug_set_paused(GcnNativeDebug* s,bool paused) {if(s){s->paused=paused;s->checkpoint=false;}}
+extern "C" void gcn_native_debug_set_paused(GcnNativeDebug* s,bool paused) {if(s){s->paused=paused;s->checkpoint=false;s->checkpoint_tick=0;}}
+extern "C" void gcn_native_debug_replay_tick(GcnNativeDebug* s) {
+    if(!s || !s->config.replay_ticks)return;
+    ++s->replay_tick;
+    while(s->replay_next<s->replay_inputs.size() && s->replay_inputs[s->replay_next].tick==s->replay_tick) {
+        const auto& input=s->replay_inputs[s->replay_next++];
+        if(!s->config.controller(s->config.user,input.port,&input.pad,input.connected))s->quit=true;
+    }
+    if(s->checkpoint_tick==s->replay_tick) {
+        s->paused=true;
+        s->checkpoint_tick=0;
+    }
+}
 extern "C" void gcn_native_debug_idle(void) {std::this_thread::sleep_for(std::chrono::milliseconds(1));}
 extern "C" void gcn_native_debug_stop(GcnNativeDebug* s) {delete s;}
 extern "C" void gcn_native_debug_pump(GcnNativeDebug* s) {

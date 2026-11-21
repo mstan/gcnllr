@@ -96,7 +96,20 @@ extern "C" bool gcn_native_audio_host_start(bool silent,bool unlimited) {
 }
 extern "C" bool gcn_native_audio_host_present(void) {
     /* Drain a short tail even if the guest stops sending AID transfers. */
-    submit_pending();return !failed;
+    submit_pending();
+    using namespace gx_aurora;
+    if (failed || unpaced || !g_audio_playing || !g_audio_stream) return !failed;
+
+    /* The output device is the pacing clock. Batch backpressure at VI
+     * publication so AID/DSP callbacks never sleep between PCM transfers. */
+    const int bytes_per_second = static_cast<int>(g_audio_sample_rate) * 2 * sizeof(s16);
+    const int max_queued = bytes_per_second * g_audio_max_queue_ms / 1000;
+    const int queued = SDL_GetAudioStreamQueued(g_audio_stream);
+    if (queued > max_queued && !SDL_AudioStreamDevicePaused(g_audio_stream)) {
+        ++g_audio_throttle_count;
+        SDL_DelayNS(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);
+    }
+    return true;
 }
 extern "C" GcnNativeAudioHostStats gcn_native_audio_host_stats(void) {
     using namespace gx_aurora;

@@ -16,6 +16,7 @@ static bool target(GcnDeviceDomains* d,uint64_t now) {
 }
 static bool refresh(GcnDeviceDomains* d) {
     if(d->failed)return false;
+    if(!d->dirty)return true;
     for(unsigned i=0;i<4;i++)if((d->dirty&~d->active)&(1u<<i)) {
         const uint64_t distance=d->deadline(d->user,1u<<i,d->cursor[i]);
         if(d->failed)return false;
@@ -23,6 +24,8 @@ static bool refresh(GcnDeviceDomains* d) {
             UINT64_MAX:d->cursor[i]+distance;
         d->dirty&=~(1u<<i);
     }
+    d->next_due=d->due[0];
+    for(unsigned i=1;i<4;i++)if(d->due[i]<d->next_due)d->next_due=d->due[i];
     return true;
 }
 static bool service(GcnDeviceDomains* d,unsigned i,uint64_t now) {
@@ -57,6 +60,7 @@ bool gcn_domains_credit(GcnDeviceDomains* d,uint64_t now) {
     if(d && d->active)return fail(d);
     if(!target(d,now) || !refresh(d))return false;
     ++d->credits;
+    if(now<d->next_due)return true;
     /* Fixed observable order matches the functioning combined floor. Actual
      * dependencies (e.g. VI consuming completed audio/GX) are explicit in the
      * machine callback, not a synchronization of every device per MMIO. */
@@ -78,8 +82,7 @@ bool gcn_domains_observe(GcnDeviceDomains* d,uint32_t mask,uint64_t now) {
 }
 uint64_t gcn_domains_deadline(GcnDeviceDomains* d,uint64_t now) {
     if(!target(d,now) || !refresh(d))return 1;
-    uint64_t due=UINT64_MAX;
-    for(unsigned i=0;i<4;i++)if(d->due[i]<due)due=d->due[i];
+    const uint64_t due=d->next_due;
     return due==UINT64_MAX?UINT64_MAX:(due>now?due-now:1);
 }
 bool gcn_domains_observe_events(GcnDeviceDomains* d,uint32_t mask,uint64_t now) {

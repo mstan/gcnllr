@@ -52,6 +52,21 @@ try:
             time.sleep(.005)
         stopped=status['fields'];time.sleep(.01)
         assert call('execution_state')['fields']==stopped and stopped>=before+10,status
+        last_tick=call('replay_state')['tick']
+        assert not call('queue_replay_input',tick=last_tick,port=1,connected=1)['ok']
+        assert call('queue_replay_input',tick=last_tick+2,port=1,connected=1,buttons=512)['ok']
+        assert call('queue_replay_input',tick=last_tick+3,port=2,connected=1,stick_x=75)['ok']
+        assert call('read_ram',addr=44,len=4)['data']=='00000000'
+        assert call('checkpoint_tick',tick=last_tick+2)['ok']
+        while not (replay:=call('replay_state'))['paused']:
+            time.sleep(.005)
+        assert replay['tick']==last_tick+2 and replay['applied']==1,replay
+        assert call('read_ram',addr=44,len=8)['data']=='0280000100000000'
+        frame=call('execution_state')['fields']
+        costs=call('frame_costs',first_field=frame-1,limit=2)
+        assert costs['last_available']==frame and [row['field'] for row in costs['samples']]==[frame-1,frame]
+        assert all(row['guest_ns']==100 and row['draws']==2 for row in costs['samples'])
+        assert not call('frame_costs',limit=0)['ok']
         with tempfile.TemporaryDirectory(prefix='gcnllr-debug-') as directory:
             path=Path(directory)/'frame.ppm';capture=call('screenshot',path=str(path))
             assert capture['ok'] and capture['format']=='PPM',capture

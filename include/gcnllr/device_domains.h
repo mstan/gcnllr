@@ -16,7 +16,7 @@ typedef uint64_t (*GcnDomainDeadline)(void*,uint32_t domain,uint64_t cursor);
  * Callback dependencies may observe OTHER domains; a dependency cycle fails.
  * A failed partial advance is terminal, never retried as a fresh delta. */
 typedef struct GcnDeviceDomains {
-    uint64_t cursor[4],due[4],now;
+    uint64_t cursor[4],due[4],now,next_due;
     uint64_t credits,services[4],observations,failures,event_observations;
     uint32_t dirty,active;
     bool failed;

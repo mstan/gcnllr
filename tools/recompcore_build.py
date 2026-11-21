@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -62,18 +63,20 @@ def machine_sources() -> dict:
     files = list((ROOT/'src/recompcore').glob('*'))
     files += list((ROOT/'include/gcnllr').glob('recompcore*.h'))
     files += [ROOT/'include/gcnllr/native_card.h',ROOT/'include/gcnllr/memory_watch.h',
-              ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h']
+              ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h',ROOT/'include/gcnllr/gx_fifo_owner.h']
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
     files += [ROOT/'include/gcnllr/device_domains.h']
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
+    files += [ROOT/'cmake/RecompNet.cmake']
     files += [ROOT/'tools/firmware_services.py',ROOT/'tools/firmware_native_gx.py',ROOT/'include/gcnllr/firmware_services.h']
     files += [ROOT/'tools/firmware_gx_staged.py']
     files += [ROOT/'tools/firmware_font_plan.py',ROOT/'tools/aurora_retail.py']
     files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
     files += [ROOT/'tools/firmware_module_build.py']
     files += [ROOT/'tools/bios_module_build.py']
+    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
     files += [ROOT/f'src/cpu/{name}.c' for name in ('ipl_math','ipl_gx','ipl_font')]
@@ -248,12 +251,49 @@ def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')-
             'files':{str(path):digest(path) for path in files}}}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference") -> Path:
+def function_source_identity(directory: Path, manifest: Path) -> dict:
+    index = directory / 'gcnllr-system/function_sources.list'
+    sources = [Path(path) for path in index.read_text(encoding='utf-8').splitlines() if path]
+    if not sources:
+        raise ValueError('Configured function-native source list is empty')
+    backend = ROOT / 'third_party/lle/recompiler/src/backend'
+    inputs = [manifest, index, backend / 'native_function_abi.h', backend / 'native_function_fp.h', *sources]
+    hashes = hashlib.sha256()
+    for path in inputs:
+        hashes.update(bytes.fromhex(digest(path)))
+    return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
+
+
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None) -> Path:
+    function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
+    if netplay and (not function_manifest or graphics!='aurora'):
+        raise ValueError('Netplay requires a function-native title with Aurora graphics')
+    net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
+    if function_stack_spans and not function_manifest:
+        raise ValueError('Function stack spans require a function-native source manifest')
     if firmware_sampler not in ('reference','native'):raise ValueError('Unknown firmware sampler')
     if firmware_sampler=='native' and firmware_services not in ('native-gx','native-gx-inline'):
         raise ValueError('Native sampler requires the verified native GX caller provider')
     if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
     if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' else 'packet'
+    if gx_one_copy and (not gpu_frame_packets or protected_xfb_memory or render_pipeline!='retail'):
+        raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
+    if gpu_frame_packets and not gpu_owned_textures:
+        raise ValueError('Single frame packets require GPU ownership of display and texture copies')
+    gpu_owned_display=gpu_owned_display or gpu_owned_textures
+    if gpu_owned_display:
+        if graphics!='aurora' or direct_display_copy or streamed_copies or composed_scanout:
+            raise ValueError('GPU-owned display requires the Aurora display-only ownership provider')
+        resident_xfb=True;cooperative_vi=True;fifo_worker=False;gx_submission='queued'
+    if protected_xfb_memory and (not gpu_owned_display or os.name!='nt' or memory_watch or native_rel!='checked'):
+        raise ValueError('Protected XFB memory requires a Windows GPU-owned display with no competing memory observer')
+    if persistent_geometry:
+        if graphics!='aurora' or not gpu_visible_cache:
+            raise ValueError('Persistent geometry requires Aurora and visible memory epochs')
+        compiled_surfaces=True
+    if compiled_surfaces and render_pipeline!='retail':raise ValueError('Prepared surfaces require the Aurora retail renderer')
+    if direct_display_copy and (graphics!='aurora' or resident_xfb or gx_submission!='segmented'):
+        raise ValueError('Direct display copies require eager Aurora graphics')
     if render_pipeline=='retail':fifo_worker=False
     else:vertex_preparation='reference'
     if render_pipeline not in ('packet','retail'):raise ValueError('Unknown render pipeline')
@@ -266,12 +306,12 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if gx_completion not in ('physical','owned'):raise ValueError('Unknown graphics completion provider')
     if gx_completion=='owned' and not composed_scanout:raise ValueError('Owned completion requires composed graphics')
     if gx_submission not in ('segmented','batched','queued'):raise ValueError('Unknown graphics submission provider')
-    if gx_submission!='segmented' and not composed_scanout:raise ValueError('Batched/queued submission requires composed graphics')
+    if gx_submission!='segmented' and not (composed_scanout or gpu_owned_display):raise ValueError('Batched/queued submission requires GPU ownership')
     if firmware_access not in ('checked','spans'):raise ValueError('Unknown firmware access provider')
     if firmware_access=='spans' and firmware_services not in ('sdk','native-gx','native-gx-inline','module-native'):raise ValueError('Firmware spans require native SDK services')
     if copy_owner not in ('auto','whole','sliced'):raise ValueError('Unknown copy ownership provider')
-    if copy_owner=='auto':copy_owner='sliced' if composed_scanout else 'whole'
-    if copy_owner=='sliced' and not composed_scanout:raise ValueError('Sliced ownership requires composed graphics')
+    if copy_owner=='auto':copy_owner='sliced' if composed_scanout or gpu_owned_display else 'whole'
+    if copy_owner=='sliced' and not (composed_scanout or gpu_owned_display):raise ValueError('Sliced ownership requires GPU-owned display')
     if composed_scanout:
         streamed_copies=True;fifo_worker=False
     if service_stack=='native-memory' and fifo_worker:raise ValueError('Native memory publisher requires machine-thread FIFO translation')
@@ -347,6 +387,14 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_GRAPHICS_PROVIDER='+graphics,
         '-DGCNLLR_RENDER_PIPELINE='+render_pipeline,
         '-DGCNLLR_VERTEX_PREPARATION='+vertex_preparation,
+        '-DGCNLLR_COMPILED_SURFACES='+('ON' if compiled_surfaces else 'OFF'),
+        '-DGCNLLR_PERSISTENT_GEOMETRY='+('ON' if persistent_geometry else 'OFF'),
+        '-DGCNLLR_DIRECT_DISPLAY_COPY='+('ON' if direct_display_copy else 'OFF'),
+        '-DGCNLLR_GPU_OWNED_DISPLAY='+('ON' if gpu_owned_display else 'OFF'),
+        '-DGCNLLR_GPU_OWNED_TEXTURES='+('ON' if gpu_owned_textures else 'OFF'),
+        '-DGCNLLR_GPU_FRAME_PACKETS='+('ON' if gpu_frame_packets else 'OFF'),
+        '-DGCNLLR_GX_ONE_COPY='+('ON' if gx_one_copy else 'OFF'),
+        '-DGCNLLR_PROTECTED_XFB_MEMORY='+('ON' if protected_xfb_memory else 'OFF'),
         '-DGCNLLR_DSP_PROVIDER='+dsp,
         '-DGCNLLR_DSP_AOT_DIR='+(str(dsp_aot_dir.resolve()) if dsp_aot_dir else ''),
         '-DGCNLLR_DSP_BIOS_DIR='+(str(bios.resolve()) if bios else ''),
@@ -382,6 +430,11 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_GPU_VISIBLE_CACHE='+('ON' if gpu_visible_cache else 'OFF'),
         '-DGCNLLR_COPY_OWNER='+copy_owner,
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
+    configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
+    configure.extend(('-DGCNLLR_RECOMP_NETPLAY='+('ON' if netplay else 'OFF'),
+                      '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
+    if function_manifest:
+        configure.append('-DGCNLLR_FUNCTION_STACK_SPANS='+('ON' if function_stack_spans else 'OFF'))
     if not (directory/'CMakeCache.txt').is_file():
         configure += ['-DCMAKE_C_COMPILER=clang','-DCMAKE_CXX_COMPILER=clang++',
             '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_FLAGS=-march=x86-64',
@@ -389,6 +442,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,/OPT:REF -Wl,/OPT:ICF',
             '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
     run(configure,env=env,log=logs/'configure-native-system.log')
+    function_identity = function_source_identity(directory, function_manifest) if function_manifest else None
     derived=[directory/'gcnllr-system/dsp_input_identity.h']
     if dsp=='hle':derived.append(directory/'gcnllr-dsp/adapted/ROM.cpp')
     derived.extend(configured_tools(directory,env))
@@ -401,6 +455,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise RuntimeError('Apploader identity changed during compilation')
     if machine_sources() != own_sources:
         raise RuntimeError('Machine sources changed during compilation; rerun the build to verify the current candidate')
+    if function_manifest and function_source_identity(directory, function_manifest)!=function_identity:
+        raise RuntimeError('Function-native compile inputs changed during compilation')
     if scheduler_inputs(dependency,scheduler,service_stack)!=scheduler_before:
         raise RuntimeError('Scheduler source inputs changed during compilation')
     if audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)!=audio or any(digest(Path(path))!=sha for path,sha in derived_audio.items()):
@@ -421,12 +477,17 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         'audio':audio,
         'audio_derived_inputs':{'files':derived_audio,'verified_after_build':True},
         'scheduler':scheduler_before,
-        'configuration':{'graphics':graphics,'gpu_copies':'composed' if composed_scanout else 'streamed' if streamed_copies else 'resident' if resident_xfb else 'eager',
-            'copy_owner':copy_owner,
+        'configuration':{'graphics':graphics,'gpu_copies':'gpu-owned' if gpu_owned_textures else 'gpu-owned-display' if gpu_owned_display else 'composed' if composed_scanout else 'streamed' if streamed_copies else 'resident' if resident_xfb else 'eager',
+            'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
+            'title_cpu':'function-native' if function_manifest else 'chassis',
+            'function_native_sources':function_identity,
+            'function_stack_spans':function_stack_spans,
             'render_pipeline':render_pipeline,
-            'vertex_preparation':vertex_preparation,
+            'vertex_preparation':vertex_preparation,'compiled_surfaces':compiled_surfaces,'persistent_geometry':persistent_geometry,'direct_display_copy':direct_display_copy,
             'firmware_sampler':firmware_sampler,
             'gx_submission':gx_submission,
+            'scanout_interpolation':graphics=='aurora' and gx_submission=='queued',
+            'netplay':netplay,
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',
@@ -458,13 +519,16 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
                 'ordered streamed GPU completion; demand RAM publication; native VI composition' if composed_scanout else
                 'ordered streamed batches at earned GPU boundaries' if streamed_copies else
                 'nonblocking PE completion + completed scanout/recording ownership' if cooperative_vi else 'full observation barriers'),
-            'xfb_memory':'immutable GPU generations with CPU/DMA observations' if resident_xfb else 'eager MEM1 materialization',
+            'xfb_memory':('retained display color with demand guest bytes' if gpu_owned_display else
+                'immutable GPU generations with CPU/DMA observations' if resident_xfb else 'eager MEM1 materialization'),
             'xfb_ownership':'bounded GPU slices with masked observation' if copy_owner=='sliced' else 'whole-copy materialization floor',
-            'graphics_completion':('ordered immutable generation; physical wait on observation' if gx_completion=='owned' else 'physical host GPU completion'),
+            'graphics_completion':('ordered immutable display and texture generations' if gpu_owned_textures else
+                'ordered immutable display generation and eager texture completion' if gpu_owned_display else
+                'ordered immutable generation; physical wait on observation' if gx_completion=='owned' else 'physical host GPU completion'),
             'graphics_submission':('ordered copy encoding and queued in-packet VI' if gx_submission=='queued' else
                 'ordered in-packet GPU encoding with observation submission' if gx_submission=='batched' else 'segmented copy submission floor'),
             'texture_copy_memory':('immutable GPU tile rows; exact I4/I8/RGB565/RGBA8 and Z16-to-IA8 views before RAM observation'
-                if resident_xfb else 'eager MEM1 materialization'),
+                if resident_xfb and not gpu_owned_display else 'eager MEM1 materialization'),
             'sdk':'native matrix/vector/J3D' if sdk_hle else 'original native guest bodies',
             'title_math':'optional title-native geometry/math' if title_math else 'original native guest bodies',
             'memory_generations':'host write-watch with actual-content fallback' if memory_watch else 'actual-content hashing'},
@@ -479,16 +543,24 @@ def main():
     parser.add_argument('--work-root', required=True)
     parser.add_argument('--firmware-native', type=Path, required=True)
     parser.add_argument('--apploader-native', type=Path)
+    parser.add_argument('--function-native-sources', type=Path,
+                        help='Build the host-function DOL and REL manifest produced by the title')
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--cycle-cap',type=int,default=16384)
     parser.add_argument('--scheduler',choices=('immediate','lagged'),default='immediate',help='Build-time device scheduler; lagged is the unqualified HLE candidate')
+    parser.add_argument('--xfb-memory',choices=('checked','protected'),default='checked',
+        help='Observe retained XFB through checked CPU access or protected raw Windows views')
     parser.add_argument('--native-rel',choices=('checked','observed'),default='checked',help='Build-time REL validation/dispatch provider; observed requires a compatible native module')
     parser.add_argument('--sdk',choices=('hle','lle'),default='hle')
     parser.add_argument('--title-math',action='store_true',help='Test the title module optional geometry/math provider')
     parser.add_argument('--memory-cache',choices=('watch','hash','visible'),default='hash')
     parser.add_argument('--gx-worker',choices=('threaded','synchronous'),default='threaded')
     parser.add_argument('--gx-sync',choices=('barrier','cooperative'),default='barrier')
-    parser.add_argument('--gx-copies',choices=('eager','resident','streamed','composed'),default='eager')
+    parser.add_argument('--gx-one-copy',action='store_true',
+        help='Feed gather writes directly into guarded host-native command storage')
+    parser.add_argument('--gx-frame-packets',action='store_true',
+        help='Queue GPU-owned display and texture copies together until the consuming frame or a real byte observer')
+    parser.add_argument('--gx-copies',choices=('eager','resident','streamed','composed','gpu-owned-display','gpu-owned'),default='eager')
     parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
     parser.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented',help='Build-time graphics packet and resource publication provider')
     parser.add_argument('--gx-completion',choices=('physical','owned'),default='physical',help='Build-time PE completion provider; owned retains physical waits on actual observations')
@@ -499,6 +571,13 @@ def main():
     parser.add_argument('--firmware-access',choices=('checked','spans'),default='checked')
     parser.add_argument('--firmware-sampler',choices=('reference','native'),default='reference')
     parser.add_argument('--firmware-timing',choices=('strict','bounded'),default='strict',help='Experimental bounded native operations, with full guest-cycle charge and deferred interior events')
+    parser.add_argument('--persistent-geometry',action='store_true',
+        help='Retain GX geometry across frames using visible memory epochs')
+    parser.add_argument('--function-stack-spans',action='store_true',
+        help='Use one ordinary RAM admission check for each generated stack access span')
+    parser.add_argument('--compiled-surfaces',action='store_true',help='Compile geometry-only display lists into reusable host surfaces')
+    parser.add_argument('--direct-display-copy',action='store_true',
+                        help='Encode eager display copies directly from the resolved Aurora EFB')
     parser.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     parser.add_argument('--render-pipeline',choices=('auto','retail','packet'),default='auto',help='Native Aurora command/batch owner by default; packet is a legacy comparison')
     parser.add_argument('--firmware-cpu',choices=('reference','module'),default='reference')
@@ -507,9 +586,13 @@ def main():
     parser.add_argument('--dsp-aot-dir',type=Path,help='Private catalog with original parent preparation.json; required for AOT')
     parser.add_argument('--bios',type=Path,help='Original BIOS directory; required by floor DSP engines')
     parser.add_argument('--native-pipeline',action='store_true',help='Experimental consolidated draw and FIFO ingress provider')
+    parser.add_argument('--netplay',action='store_true',help='Build the shared Recomp Net delay-sync provider')
+    parser.add_argument('--recomp-net-root',type=Path,help='Use a local Recomp Net checkout with startup profile negotiation')
     args = parser.parse_args()
     if args.jobs < 1: parser.error('jobs must be positive')
-    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler))
+    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
+        direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
+        function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root))
 
 
 if __name__ == '__main__': main()

@@ -37,6 +37,19 @@ bool gcn_memory_watch_epoch(GcnMemoryWatch*,uint32_t offset,uint32_t size,uint64
 bool gcn_memory_watch_prepare_write(GcnMemoryWatch*,uint32_t offset,uint32_t size);
 GcnMemoryWatchStats gcn_memory_watch_stats(const GcnMemoryWatch*);
 bool gcn_memory_watch_close(GcnMemoryWatch*);
+
+typedef struct GcnMemoryGuards GcnMemoryGuards;
+typedef bool (*GcnGuardResolve)(void* user,uint32_t offset,bool writing);
+/* One physical page table shared by every raw CPU view. Other clients
+ * resolve actual byte observations on the machine owner before accessing
+ * the unprotected backing. The page table stays alive until close. */
+GcnMemoryGuards* gcn_memory_guards_open(uint8_t* const* views,uint32_t count,uint32_t size,
+                                      const uint8_t* pending,GcnGuardResolve,void* user);
+bool gcn_memory_guards_refresh(GcnMemoryGuards*);
+/* Only for the owner publishing already-observed bytes into a view that is
+ * also protected. Refresh reapplies any surviving logical ownership. */
+bool gcn_memory_guards_allow_write(GcnMemoryGuards*,const uint8_t* view,uint32_t offset,uint32_t size);
+bool gcn_memory_guards_close(GcnMemoryGuards*);
 #ifdef __cplusplus
 }
 #endif

@@ -16,5 +16,16 @@ int main(){
     bytes[2]=7;auto d=cache.identify(key,bytes.data(),unknown);if(d.second==c.second)return 4;
     ++key[4];if(cache.identify(key,bytes.data(),tracked).first==a.first)return 5;
     cache.clear();--key[4];if(cache.identify(key,bytes.data(),tracked).first==a.first)return 6;
-    puts("retail texture identity: tracked writes, unknown-writer exact comparison, format and owner lifetime pass");
+    const auto prefix=cache.array_prefix(256,bytes.data(),2,1);
+    if(cache.array_prefix(256,bytes.data(),4,1)!=prefix ||
+       cache.array_prefix(256,bytes.data(),1,1)!=prefix || cache.scope_hits!=1)return 7;
+    // A new FIFO call can first request a short, unchanged prefix, then
+    // encounter a write in its tail when a later draw uses more vertices.
+    bytes[3]^=1;
+    if(cache.array_prefix(256,bytes.data(),2,2)!=prefix)return 8;
+    const auto updated=cache.array_prefix(256,bytes.data(),4,2);
+    if(updated.first!=prefix.first || updated.second==prefix.second)return 9;
+    bytes[0]^=1;
+    if(cache.array_prefix(256,bytes.data(),1,3)==updated)return 10;
+    puts("Retail texture and vertex array identity checks passed");
 }

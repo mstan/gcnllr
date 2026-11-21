@@ -66,9 +66,11 @@ def verified_binary(receipt, key):
 
 
 def closure(host_path, module_path, bios, disc):
-    host, module = read(host_path), read(module_path)
+    host = read(host_path)
     exe = verified_binary(host, 'executable')
-    dll = verified_binary(module, 'module')
+    if module_path is None and host.get('configuration', {}).get('title_cpu') != 'function-native':
+        raise ValueError('The selected native host requires its title module')
+    dll = verified_binary(read(module_path), 'module') if module_path is not None else None
     libraries = {}
     for name, expected in host['runtime_libraries'].items():
         if Path(name).name != name or '/' in name or '\\' in name:
@@ -80,9 +82,11 @@ def closure(host_path, module_path, bios, disc):
     files = {name: identity(bios / name) for name in ('ipl.bin', 'dsp_rom.bin', 'dsp_coef.bin')}
     if files['ipl.bin']['sha256'] != host['firmware']['identity']['ipl']:
         raise ValueError('IPL differs from native host')
-    return {'host_receipt': identity(host_path), 'module_receipt': identity(module_path),
-            'executable': identity(exe), 'module': identity(dll), 'runtime_libraries': libraries,
-            'bios': files, 'disc': identity(disc)}
+    result = {'host_receipt': identity(host_path), 'executable': identity(exe),
+              'runtime_libraries': libraries, 'bios': files, 'disc': identity(disc)}
+    if dll is not None:
+        result.update(module_receipt=identity(module_path), module=identity(dll))
+    return result
 
 
 def inspect_log(text, code):

@@ -22,6 +22,8 @@ static u32 submitted;
 static unsigned drains,services;
 static bool pending_copy;
 static int start(const GcnllrNativeGxConfig* c) {config=*c;return 1;}
+static bool start_refused;
+static int refuse_start(const GcnllrNativeGxConfig* c) {(void)c;start_refused=true;return 0;}
 static int fifo(const u8* bytes,u32 size) {
     assert(submitted+size<=sizeof(received));
     memcpy(received+submitted,bytes,size);submitted+=size;
@@ -237,6 +239,61 @@ int main(void) {
     assert(materializations==3 && releases==3 && !pages[5]);
     assert(!memcmp(cpu.ram+0x5000,expected,8) && g.copies==3 && g.xfb_generation==3 && logical_writes==3);
     gcn_native_graphics_stop(&g);assert(!g.failed && !g.resident);cpu_free(&cpu);
+#if GCNLLR_GX_ONE_COPY
+    /* An active retail breakpoint has no idle bypass. Feed its previous
+     * block to the native parser, then hold the next block in ordinary RAM
+     * until the actual CP request releases the reader. */
+    assert(cpu_init(&cpu));gcn_native_graphics_init(&g,&cpu,pi);
+    memset(pages,0,sizeof(pages));submitted=0;
+    assert(gcn_native_graphics_residency(&g,pages,sizeof(pages)));
+    assert(gcn_native_graphics_start(&g,&resident_api,"unused","unused",true));
+    assert(gcn_native_graphics_write(&g,0xCC00300C,4,0x5080));
+    assert(gcn_native_graphics_write(&g,0xCC003010,4,0x50C0));
+    assert(gcn_native_graphics_write(&g,0xCC003014,4,0x5080));
+    cp_reg(GCN_CP_FIFO_BASE_LO,0x5080);cp_reg(GCN_CP_FIFO_END_LO,0x50C0);
+    cp_reg(GCN_CP_FIFO_WPTR_LO,0x5080);cp_reg(GCN_CP_FIFO_RPTR_LO,0x5080);
+    cp_reg(GCN_CP_FIFO_BP_LO,0x50A0);
+    const u32 linked=GCN_CP_CTRL_GPREAD_ENABLE|GCN_CP_CTRL_GPLINK_ENABLE;
+    assert(gcn_native_graphics_write(&g,GCN_CP_BASE+GCN_CP_CTRL,2,
+        linked|GCN_CP_CTRL_BP_ENABLE|GCN_CP_CTRL_BP_INT));
+    u8 commands[256];for(u32 i=0;i<sizeof(commands);++i)commands[i]=(u8)(i+31u);
+    assert(gcn_native_graphics_gather_bytes(&g,commands,32));
+    assert(g.direct_breakpoints==1 && g.direct_bytes==32 && submitted==32);
+    assert(gcn_cp_at_breakpoint(&g.cp) && gcn_cp_fifo_rw_distance(&g.cp)==0);
+    assert(config.own_copy(config.user,&owned));
+    assert(pages[5]==(GCN_RESIDENT_PAGE_FLAG|GCN_GX_FIFO_PAGE_FLAG));
+    assert(config.prepare_read(config.user,0x80005000,8));
+    assert(pages[5]==GCN_GX_FIFO_PAGE_FLAG);
+    assert(config.pending_read(config.user,0xC0005086,2));
+    assert(!memcmp(received,commands,32) && memcmp(cpu.ram+0x5080,commands,32));
+    assert(config.prepare_read(config.user,0xC0005086,2) && g.direct_observed_blocks==1);
+    assert(!memcmp(cpu.ram+0x5080,commands,32));
+    assert(gcn_native_graphics_gather_bytes(&g,commands+32,32));
+    assert(g.direct_bytes==32 && submitted==32 && gcn_cp_fifo_rw_distance(&g.cp)==32);
+    assert(!memcmp(cpu.ram+0x50A0,commands+32,32));
+    assert(gcn_native_graphics_write(&g,GCN_CP_BASE+GCN_CP_CTRL,2,linked));
+    assert(gcn_native_graphics_gather_bytes(&g,commands+64,192));
+    assert(gcn_native_graphics_drain(&g));
+    assert(g.direct_bytes==224 && submitted==256 && !memcmp(received,commands,256));
+    assert(gcn_native_graphics_prepare_memory(&g,0x5080,96,false));
+    assert(!memcmp(cpu.ram+0x5080,commands+192,96-32));
+    assert(!memcmp(cpu.ram+0x50C0,commands+160,32));
+    assert(!(pages[5]&GCN_GX_FIFO_PAGE_FLAG));
+    gcn_native_graphics_stop(&g);assert(!g.failed && !g.resident);cpu_free(&cpu);
+#endif
+
+    /* Residency can be installed before the renderer tries to start. */
+    assert(cpu_init(&cpu));gcn_native_graphics_init(&g,&cpu,pi);
+    memset(pages,0,sizeof(pages));
+    assert(gcn_native_graphics_residency(&g,pages,sizeof(pages)));
+    GcnllrNativeGxApi unavailable=resident_api;
+    unavailable.start=refuse_start;
+    assert(!gcn_native_graphics_start(&g,&unavailable,"unused","unused",true));
+    assert(start_refused && !g.renderer && g.resident);
+    gcn_native_graphics_stop(&g);
+    assert(!g.resident && !g.memory_guards);
+    cpu_free(&cpu);
+
     puts("native GP/CP/PE: DMA bytes, FIFO wrap, delayed completion, 64-bit stores, copy bounds passed");
     return 0;
 }

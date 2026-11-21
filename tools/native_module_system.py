@@ -45,7 +45,7 @@ def prepare(source:Path,output:Path,baseline:Path)->dict:
         prior['generator']=digest(Path(__file__));write_json(receipt,prior)
         return prior
     command=['rg','-l','-F','ppc_fallback_instruction(',str(source),'--glob','*.c','--max-depth','1']
-    found=subprocess.run(command,capture_output=True,text=True,timeout=60)
+    found=subprocess.run(command,capture_output=True,text=True)
     if found.returncode not in (0,1):raise RuntimeError(found.stderr)
     changes=[];total={}
     for name in found.stdout.splitlines():

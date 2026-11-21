@@ -43,6 +43,9 @@ extern "C" void bluewake_dsp_adapter_destroy(BluewakeDspAdapter* a) {
     live=nullptr;
     ++destroys;
 }
+extern "C" int bluewake_dsp_adapter_update_pending(const BluewakeDspAdapter* a) {
+    return a != nullptr;
+}
 extern "C" int bluewake_dsp_adapter_run_cycles(BluewakeDspAdapter* a,int cycles) {
     REQUIRE(a==live && cycles>0);
     ++a->run_calls;

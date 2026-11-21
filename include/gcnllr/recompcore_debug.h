@@ -4,6 +4,7 @@
 #include "core/cpu.h"
 #include "gcnllr/display.h"
 #include "gcnllr/native_audio_host.h"
+#include "gcnllr/recompcore_frame_cost.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -23,6 +24,7 @@ typedef struct GcnNativeDebugState {
     u32 last_interrupt,vi_halfline;
     u16 vi_registers[64];
     GcnNativeAudioHostStats audio;
+    u32 connected_controllers, overridden_controllers;
 } GcnNativeDebugState;
 typedef struct GcnNativeDebugConfig {
     CPUState* cpu;
@@ -31,9 +33,14 @@ typedef struct GcnNativeDebugConfig {
     void (*input)(void*,const GcnllrPad*,bool enabled);
     bool (*disc)(void*,const char* path); /* NULL ejects */
     bool (*xfb)(void*,u32* address,u32* width,u32* height,u32* stride);
-    bool (*controller)(void*,u32 port,const GcnllrPad* pad,bool connected);
+    bool (*controller)(void*,u32 port,const GcnllrPad* pad,bool connected); /* NULL restores host input */
     bool (*write_ram)(void*,u32 offset,const u8* data,u32 size);
     bool (*resize_window)(void*,u32 width,u32 height);
+    const GcnFrameCostRing* frame_cost;
+    bool replay_ticks;
+    bool (*request_present)(void);
+    bool (*take_present)(const u8** rgba,u32* width,u32* height);
+    bool (*fullscreen)(bool enabled);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);
@@ -41,6 +48,7 @@ void gcn_native_debug_pump(GcnNativeDebug*);
 bool gcn_native_debug_quit(const GcnNativeDebug*);
 bool gcn_native_debug_paused(const GcnNativeDebug*);
 void gcn_native_debug_set_paused(GcnNativeDebug*,bool paused);
+void gcn_native_debug_replay_tick(GcnNativeDebug*);
 void gcn_native_debug_idle(void);
 void gcn_native_debug_stop(GcnNativeDebug*);
 #ifdef __cplusplus

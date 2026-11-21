@@ -285,6 +285,29 @@ The eager build remains available through `--gx-copies eager`; resident is a
 build option, not a live switch. Renderer/core fixtures pass; integrated
 resident gameplay and performance qualification remain pending.
 
+The GPU-owned display build selects a retained color source for VI. The
+machine publishes ownership of the active XFB rows before the corresponding
+PE effect. The complete matching VI layout consumes that generation through
+the GPU packet queue. The display applies the copy filter and scale to the
+retained source. A CPU, DMA or debug observer requests the canonical YUY2
+bytes through the same owner, using that immutable source and its captured
+filter state. The eager reference publishes those bytes before completion.
+The display-only group keeps texture copies eager. The `--gx-copies gpu-owned`
+build also retains immutable EFB texture copies at the render resolution.
+Matching consumers bind that image directly. Dense I4 and IA8 views use their
+tiled byte layout to sample the retained source in a GPU pass before the draw.
+CPU and device reads and overwrites continue through the memory owner. Strided
+or unsupported view layouts use ordered guest bytes.
+
+`--gx-frame-packets` keeps the display and texture resolves in the same
+recording as their consumers. An actual CPU or device byte observation can
+submit that work before the next VI frame. With `--gx-one-copy`, the gather
+pipe writes directly into host-owned command storage and the parser borrows
+its spans. The CP producer and consumer advance together until an enabled
+breakpoint. Bytes written during a stopped or unlinked FIFO follow the
+ordinary RAM path. A real read or partial write of a retained FIFO address
+observes the corresponding 32-byte burst through the same memory owner.
+
 Owner-only byte flags live in the native module, separately from fixed CPU
 and MEM1 objects. The executable binds to that same array and installs its
 callback separately in both runtime images. A concurrent GPU resolver uses a

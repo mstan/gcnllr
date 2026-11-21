@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #define MAX_SECTIONS 1024u
+#define MAX_MODULE_SECTIONS 64u
 #define PAGE_COUNT (0x01800000u/4096u)
 #define OWNER_WORDS (MAX_SECTIONS/32u)
 typedef GcnNativeRelBindingView Binding;
@@ -49,8 +50,8 @@ static void index_binding(GcnNativeRel* r,u32 i,bool add) {
     }
 }
 static void unbind(GcnNativeRel* r,u32 i) {index_binding(r,i,false);r->bindings[i].bound=false;}
-static bool linked_bytes(const GcnNativeRel* r,u32 i) {
-    const CPUState* c=r->cpu;const Binding* b=&r->bindings[i];
+static bool linked_bytes(const GcnNativeRel* r,u32 i,const Binding* b) {
+    const CPUState* c=r->cpu;
     const GcnNativeRelSection* s=&r->catalog->sections[i];
     if(!range(c,b->header,0x40) || !range(c,0x800030C8u,4))return false;
     const u32 head=word(c,0x800030C8u),prev=word(c,b->header+8);
@@ -68,7 +69,7 @@ static bool linked(GcnNativeRel* r,u32 i) {
         ++r->metadata_hits;return true;
     }
     ++r->metadata_checks;b->metadata_valid=false;
-    if(!linked_bytes(r,i))return false;
+    if(!linked_bytes(r,i,b))return false;
     if(r->metadata_watch) {
         /* Gather addresses before protecting anything: representation-only
          * GPU materialization can write during word()'s observation callback.
@@ -86,17 +87,22 @@ static bool linked(GcnNativeRel* r,u32 i) {
     }
     return true;
 }
-static bool verify(GcnNativeRel* r,u32 i) {
-    const GcnNativeRelSection* s=&r->catalog->sections[i];Binding* b=&r->bindings[i];
+static bool verify_section(GcnNativeRel* r,const GcnNativeRelSection* s,const u8* bytes) {
     r->stats.verifications++;
     if(!gcn_native_memory_prepare_pointer(r->cpu->ram,r->cpu->ram_size,
-            r->cpu->ram+(b->start-0x80000000u),s->size,false))return false;
+            bytes,s->size,false))return false;
     for(u32 j=0;j<s->size/4;j++)
-        if((word(r->cpu,b->start+j*4)^s->words[j])&s->masks[j]) {
+        if((read_be32(bytes+j*4u)^s->words[j])&s->masks[j]) {
             r->stats.rejections++;return false;
         }
-    if(r->bind_operands && !r->bind_operands(s->module_id,s->section,
-            r->cpu->ram+(b->start-0x80000000u),s->size)) {
+    return true;
+}
+static bool verify(GcnNativeRel* r,u32 i) {
+    const GcnNativeRelSection* s=r->catalog->sections+i;
+    Binding* b=r->bindings+i;
+    const u8* code=r->cpu->ram+(b->start-0x80000000u);
+    if(!verify_section(r,s,code))return false;
+    if(r->bind_operands && !r->bind_operands(s->module_id,s->section,code,s->size)) {
         r->stats.rejections++;return false;
     }
     b->dirty=false;return true;
@@ -107,7 +113,7 @@ static int find(GcnNativeRel* r,u32 address) {
         if((header&3u) || !range(c,header,0x40))return -1;
         const u32 id=word(c,header),next=word(c,header+4),count=word(c,header+12);
         const u32 table=word(c,header+16),version=word(c,header+28);
-        if(!count || count>64 || version<1 || version>3 || (table&3u) || !range(c,table,count*8))return -1;
+        if(!count || count>MAX_MODULE_SECTIONS || version<1 || version>3 || (table&3u) || !range(c,table,count*8))return -1;
         for(u32 i=0;i<r->catalog->count;i++) {
             const GcnNativeRelSection* s=&r->catalog->sections[i];
             if(s->module_id!=id || s->section>=count)continue;
@@ -131,7 +137,7 @@ GcnNativeRel* gcn_native_rel_create(CPUState* c,const GcnNativeRelCatalog* catal
        !catalog->count || catalog->count>MAX_SECTIONS || !catalog->sections)return NULL;
     for(u32 i=0;i<catalog->count;i++) {
         const GcnNativeRelSection* s=&catalog->sections[i];
-        if(!s->module_id || s->section>=64 || !s->words || !s->masks || !s->size ||
+        if(!s->module_id || s->section>=MAX_MODULE_SECTIONS || !s->words || !s->masks || !s->size ||
            (s->size&3u) || (s->canonical&3u) || s->size>c->ram_size ||
            (u64)s->canonical+s->size>0x100000000ull)return NULL;
         for(u32 j=0;j<i;j++)if(s->module_id==catalog->sections[j].module_id && s->section==catalog->sections[j].section)return NULL;
@@ -189,6 +195,82 @@ bool gcn_native_rel_resolve(void* user,CPUState* c,u32 address,u32* canonical,u3
     *bias=r->bindings[found].start-s->canonical;*canonical=address-*bias;
     r->stats.resolutions++;return true;
 }
+
+bool gcn_native_rel_linked(GcnNativeRel* r,u32 header,GcnNativeRelPublish publish,void* user) {
+    if(!r || r->failed || !publish || (header&3u) || !range(r->cpu,header,0x40))return false;
+    const CPUState* c=r->cpu;
+    const u32 id=word(c,header),count=word(c,header+12),table=word(c,header+16);
+    const u32 version=word(c,header+28);
+    if(!id || !count || count>c->ram_size/8u || version<1 || version>3 ||
+       (table&3u) || !range(c,table,count*8u))return false;
+
+    GcnNativeRelPublication batch[MAX_MODULE_SECTIONS];
+    u32 pending=0,already=0;
+    for(u32 i=0;i<r->catalog->count;++i) {
+        const GcnNativeRelSection* section=r->catalog->sections+i;
+        const Binding* old=r->bindings+i;
+        if(section->module_id!=id) {
+            if(old->bound && old->header==header)return false;
+            continue;
+        }
+        if(section->section>=count)return false;
+        const u32 entry=word(c,table+section->section*8u),start=entry&~3u;
+        if((entry&3u)!=1 || !range(c,start,section->size))return false;
+        const Binding live={.header=header,.start=start,.table=table,.bound=true};
+        if(!linked_bytes(r,i,&live))return false;
+        if(old->bound) {
+            if(old->header!=header || old->start!=start || old->table!=table)return false;
+            if(!old->dirty) {
+                ++already;
+                continue;
+            }
+        }
+        const u8* code=c->ram+(start-0x80000000u);
+        if(!verify_section(r,section,code))return false;
+        batch[pending++]=(GcnNativeRelPublication){section,start,code};
+    }
+    if(!pending)return already!=0;
+    if(!publish(user,batch,pending,true))return false;
+    for(u32 j=0;j<pending;++j) {
+        const GcnNativeRelPublication* item=batch+j;
+        const u32 i=(u32)(item->section-r->catalog->sections);
+        if(r->bindings[i].bound) {
+            r->bindings[i].dirty=false;
+        } else {
+            r->bindings[i]=(Binding){.header=header,.start=item->address,.table=table,.bound=true};
+            index_binding(r,i,true);
+            ++r->stats.bindings;
+        }
+    }
+    return true;
+}
+
+bool gcn_native_rel_unlinked(GcnNativeRel* r,u32 header,GcnNativeRelPublish publish,void* user) {
+    if(!r || r->failed || !publish)return false;
+    GcnNativeRelPublication batch[MAX_MODULE_SECTIONS];
+    u32 pending=0;
+    for(u32 i=0;i<r->catalog->count;++i) {
+        const Binding* binding=r->bindings+i;
+        if(binding->bound && binding->header==header) {
+            if(pending==MAX_MODULE_SECTIONS)return false;
+            batch[pending++]=(GcnNativeRelPublication){r->catalog->sections+i,binding->start,NULL};
+        }
+    }
+    if(!pending || !publish(user,batch,pending,false))return false;
+    for(u32 j=0;j<pending;++j)unbind(r,(u32)(batch[j].section-r->catalog->sections));
+    return true;
+}
+
+bool gcn_native_rel_refresh(GcnNativeRel* r,GcnNativeRelPublish publish,void* user) {
+    if(!r || r->failed || !publish)return false;
+    for(u32 i=0;i<r->catalog->count;++i) {
+        const Binding* item=r->bindings+i;
+        if(item->bound && item->dirty && !gcn_native_rel_linked(r,item->header,publish,user))
+            return false;
+    }
+    return true;
+}
+
 void gcn_native_rel_set_operand_binder(GcnNativeRel* r,GcnNativeRelOperandBinder binder) {
     if(!r)return;
     r->bind_operands=binder;

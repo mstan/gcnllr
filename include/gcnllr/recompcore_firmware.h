@@ -20,6 +20,7 @@ typedef struct GcnFirmwareConfig {
     GcnFirmwareWrittenFn written;
     const char* memory_card[2]; /* existing raw images; NULL means empty slot */
     const char* sram_path;      /* persistent combined RTC and SRAM image */
+    u32 fixed_rtc;              /* shared cold-start epoch, or zero for normal boot */
 } GcnFirmwareConfig;
 
 typedef struct GcnFirmwareStats {

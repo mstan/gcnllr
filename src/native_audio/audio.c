@@ -22,7 +22,7 @@ struct GcnNativeAudio {
     uint64_t owed,aram_left,aid_events[201];
     uint16_t aid_head,aid_count;
     uint16_t regs[32],masks;
-    bool failed,dsp_irq,aram_irq,aram_active;
+    bool failed,dsp_irq,aram_irq,aram_active,engine_pending;
 };
 static bool fail(GcnNativeAudio* a) {a->failed=true;return false;}
 static void publish(GcnNativeAudio* a) {
@@ -48,11 +48,14 @@ static uint64_t timebase(void* user) {
 static void dsp_irq(void* user) {((GcnNativeAudio*)user)->dsp_irq=true;}
 static bool flush(GcnNativeAudio* a) {
     if(a->failed)return false;
-    uint64_t budget=a->owed/6u;a->owed%=6u;
-    while(budget) {
+    uint64_t budget=a->owed/6u;
+    a->stats.dsp_cycle_budget+=budget;
+    a->owed%=6u;
+    while(budget && a->engine_pending) {
         const uint32_t slice=budget>UINT32_MAX?UINT32_MAX:(uint32_t)budget;
         if(!gcn_dsp_engine_run(a->engine,slice))return fail(a);
-        a->stats.engine_updates++;a->stats.dsp_cycle_budget+=slice;budget-=slice;
+        a->stats.engine_updates++;budget-=slice;
+        a->engine_pending=gcn_dsp_engine_update_pending(a->engine);
     }
     publish(a);return true;
 }
@@ -76,7 +79,8 @@ static bool schedule_aid(GcnNativeAudio* a) {
 }
 uint64_t gcn_native_audio_deadline(const GcnNativeAudio* a) {
     if(!a || a->failed)return UINT64_MAX;
-    uint64_t next=a->owed<ENGINE_BATCH?ENGINE_BATCH-a->owed:1u;
+    uint64_t next=UINT64_MAX;
+    if(a->engine_pending)next=a->owed<ENGINE_BATCH?ENGINE_BATCH-a->owed:1u;
     uint64_t n=dma_deadline(a);if(n<next)next=n;
     n=gcn_native_ai_deadline(&a->ai);if(n<next)next=n;
     if(a->aram_active && a->aram_left<next)next=a->aram_left;
@@ -107,7 +111,14 @@ bool gcn_native_audio_advance(GcnNativeAudio* a,uint64_t cycles) {
         while(a->aid_count && a->aid_events[a->aid_head]<=a->stats.cpu_cycles) {
             a->aid_head=(a->aid_head+1u)%201u;--a->aid_count;a->dma.interrupt_pending=true;
         }
-        if((a->owed>=ENGINE_BATCH || pcm_due) && !flush(a))return false;
+        if((pcm_due || (a->engine_pending && a->owed>=ENGINE_BATCH)) && !flush(a))return false;
+        // Discard only complete idle polling slots. MMIO and PCM continue to
+        // restart the old update phase after their actual synchronization.
+        if(!a->engine_pending && a->owed>=ENGINE_BATCH) {
+            const uint64_t residual=a->owed%ENGINE_BATCH;
+            a->stats.dsp_cycle_budget+=(a->owed-residual)/6u;
+            a->owed=residual;
+        }
         // false also means no chunk was due. read_pcm latches actual errors.
         (void)dol_audio_dma_consume_pcm16_stereo_work(&a->dma,step,read_pcm,a);
         if(a->failed)return false;
@@ -181,6 +192,7 @@ bool gcn_native_audio_read(GcnNativeAudio* a,uint32_t address,uint8_t size,uint6
     if(!read16(a,address-DSP_BASE,&high))return true;
     if(size==4) {if(!read16(a,address-DSP_BASE+2,&low))return true;*out=(uint32_t)high<<16|low;}
     else *out=high;
+    a->engine_pending=gcn_dsp_engine_update_pending(a->engine);
     publish(a);return true;
 }
 static bool write16(GcnNativeAudio* a,uint32_t offset,uint16_t value) {
@@ -232,6 +244,7 @@ bool gcn_native_audio_write(GcnNativeAudio* a,uint32_t address,uint8_t size,uint
     if(!flush(a))return true;
     if(size==4 && !write16(a,address-DSP_BASE,(uint16_t)(value>>16)))return true;
     (void)write16(a,address-DSP_BASE+(size==4?2u:0u),(uint16_t)value);
+    a->engine_pending=gcn_dsp_engine_update_pending(a->engine);
     publish(a);return true;
 }
 GcnNativeAudio* gcn_native_audio_create(const GcnNativeAudioConfig* c) {
@@ -246,6 +259,7 @@ GcnNativeAudio* gcn_native_audio_create(const GcnNativeAudioConfig* c) {
     engine.written=written;engine.timebase=timebase;engine.interrupt=dsp_irq;
     a->engine=gcn_dsp_engine_create(&engine);
     if(!a->engine) {free(a);return NULL;}
+    a->engine_pending=gcn_dsp_engine_update_pending(a->engine);
     return a;
 }
 GcnNativeAudioStats gcn_native_audio_stats(const GcnNativeAudio* source) {

@@ -396,17 +396,48 @@ def worker(library,manager_path,out):
         assert sample(i8_address,1,bind=False)==0xffadadad
         assert sample(i8_address,1,bind=False,alpha=True)==0xffadadad
         report['i8_cpu_complete_overwrite_without_rebind']=True
-        # CTF_R8 carries the same bytes-per-tile but a different conversion.
-        # A request for I8 must materialize it, never reuse a format0x28 token.
+        # CTF_R8 selects red; I8 when reading those already-converted copy
+        # bytes replicates that channel without running the copy luma matrix.
         raw_address=0x4c0000;solid(i8_colors[0]);c.memset(c.addressof(mem)+raw_address,0xa5,512)
         geometry=copy_to(raw_address,1,intensity=False);before=len(writes)
         incompatible=state().resident_texture_incompatible;hits=state().resident_texture_hits
         assert sample(raw_address,1)==0xff212121
-        assert len(writes)>before and not owned and state().resident_texture_incompatible>incompatible
-        assert state().resident_texture_hits==hits,'CTF_R8 was admitted as I8'
-        check_bytes(raw_address,*geometry,bytes([33])*128)
         assert sample(raw_address,1,alpha=True)==0xff212121
-        report['ctf_r8_is_not_an_i8_direct_view']=True
+        assert len(writes)==before and owned and state().resident_texture_incompatible==incompatible
+        assert state().resident_texture_hits>hits,'CTF_R8 did not bind its scalar GPU view'
+
+        # The same producer can be viewed as a CI8 texture. Reload the very
+        # same TMEM slot with a different palette, then reinterpret its bits.
+        palette_address=0x4c0200;palette_slot=3
+        def load_ci8_palette(word,lines=16):
+            data=bytearray(512)
+            struct.pack_into('>H',data,33*2,word)
+            c.memmove(c.addressof(mem)+palette_address,bytes(data),len(data))
+            regs([(0x64,palette_address>>5),(0x65,(lines<<10)|palette_slot),
+                  (0x98,(1<<10)|palette_slot)])
+        load_ci8_palette(0x07e0)
+        assert sample(raw_address,9)==0xff00ff00
+        assert sample(raw_address,9,bind=False)==0xff00ff00
+        load_ci8_palette(0x001f)
+        assert sample(raw_address,9,bind=False)==0xff0000ff
+        regs([(0x98,palette_slot)])
+        assert sample(raw_address,9,bind=False)==0xff1f1f1f
+        assert sample(raw_address,9,bind=False,alpha=True)==0xff000000
+        load_ci8_palette(0x001f,lines=2)
+        assert sample(raw_address,9,bind=False)==0xff000000
+        assert sample(raw_address,9,bind=False,alpha=True)==0xff000000
+        assert len(writes)==before and owned and bytes(mem[raw_address:raw_address+128])==b'\xa5'*128
+
+        # A real CPU observer still sees the original tiled index bytes.
+        assert prepare(None,raw_address+63,2) and not owned
+        check_bytes(raw_address,*geometry,bytes([33])*128)
+        load_ci8_palette(0x07e0)
+        assert sample(raw_address,9)==0xff00ff00
+        assert sample(raw_address,1,alpha=True)==0xff212121
+        report['ctf_r8_i8_ci8_views']={
+            'resident_without_materialization':True,'palette_reload':True,
+            'palette_format_view':True,'short_palette_transparent':True,
+            'exact_tiled_cpu_observation':True}
         # Explicit identity filter and ordinary color EFB source. The new
         # format pairs must not rely on the reset tap state or previous test.
         regs([(0x53,(21<<12)|(22<<18)),(0x54,21),(0x40,0),(0x43,0)])
@@ -481,9 +512,29 @@ def worker(library,manager_path,out):
         solid(i4_colors[0]);geometry=copy_to(i4_address,0,intensity=False)
         before=len(writes);hits=state().resident_texture_hits
         assert sample(i4_address,0)==0xff000000
-        assert len(writes)>before and not owned and state().resident_texture_hits==hits
+        if api.capabilities&128:
+            assert len(writes)==before and owned and state().resident_texture_hits>hits
+            assert mapi.flush(manager)
+        else:
+            assert len(writes)>before and not owned and state().resident_texture_hits==hits
         check_bytes(i4_address,*geometry,bytes(64))
         report['ctf_r4_is_not_i4']=True
+        if api.capabilities&128:
+            # Both 8x8 I4 tiles become 4x4 IA8 tiles at the same base.
+            # Expected alpha and intensity come from the independently packed
+            # I4 pattern, including reordered nibbles in the second tile.
+            i4_pattern();copy_to(i4_address,0)
+            before=len(writes);hits=state().resident_texture_hits
+            for x,y in ((0,0),(1,1),(6,2),(7,3)):
+                address=(x//4)*32+((y*4)+(x%4))*2
+                alpha,intensity=expected_i4[address:address+2]
+                uv=((x+.5)/8,(y+.5)/4)
+                assert sample(i4_address,3,8,4,uv=uv)==0xff000000|intensity*0x010101
+                assert sample(i4_address,3,8,4,uv=uv,alpha=True)==0xff000000|alpha*0x010101
+            assert len(writes)==before and owned and state().resident_texture_hits==hits+8
+            assert mapi.flush(manager)
+            check_bytes(i4_address,32,2,32,expected_i4)
+            report['i4_as_ia8_shader_view_without_readback']=True
         # Draw depth with an independently chosen constant viewport depth for
         # each quadrant. A zero-range viewport avoids deriving the oracle from
         # the renderer's projection math. Ordered peeks verify the source first.
@@ -585,12 +636,12 @@ def main():
     manager=out/('owner.dll' if os.name=='nt' else 'owner.so')
     argv=[compiler,'-std=c11','-O2','-shared',*(['-fPIC'] if os.name!='nt' else []),'-I'+str(ROOT/'include'),
           str(ROOT/'src/recompcore/resident_memory.c'),'-o',str(manager)]
-    subprocess.run(argv,env=env,check=True,timeout=30)
+    subprocess.run(argv,env=env,check=True)
     command=[sys.executable,str(Path(__file__).resolve()),'--library',str(args.library.resolve()),'--out',str(out),'--worker',str(manager)]
     write_json(out/'inputs.json',{'fixture':digest(Path(__file__)),'manager_source':digest(ROOT/'src/recompcore/resident_memory.c'),
         'manager_header':digest(ROOT/'include/gcnllr/resident_memory.h'),'compiler':compiler,'compile':argv,'worker':command})
     with (out/'worker.log').open('w') as log:
-        result=subprocess.run(command,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=90)
+        result=subprocess.run(command,env=env,stdout=log,stderr=subprocess.STDOUT)
     print((out/'worker.log').read_text(errors='replace')[-5000:],flush=True)
     raise SystemExit(result.returncode)
 

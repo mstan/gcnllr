@@ -34,6 +34,8 @@ class Config(c.Structure):
               ("user",c.c_void_p),("bp",BP),("write",WRITE),("epoch",EPOCH),("texture_epoch",EPOCH),
               ('own',OWN),('pending_read',ACCESS),('prepare_read',ACCESS),('retire_copy',RETIRE),
               ('resolve_memory',c.c_void_p),('locate_memory',c.c_void_p)]
+class GxPointer(c.Structure):
+    _fields_=[('valid',c.c_uint32),('buttons',c.c_uint32),('x',c.c_uint16),('y',c.c_uint16)]
 class Status(c.Structure):
     _fields_=[("bytes",c.c_uint64),("draws",c.c_uint64),("displays",c.c_uint64),
               ("textures",c.c_uint64),("readback_ns",c.c_uint64),("failed",c.c_uint32),
@@ -43,7 +45,8 @@ class Status(c.Structure):
               ("verified_copy_hits",c.c_uint64),("verified_copy_misses",c.c_uint64),
               ('resident_copies',c.c_uint64),('resident_materializations',c.c_uint64),('resident_scanouts',c.c_uint64),
               ('resident_textures',c.c_uint64),('resident_texture_hits',c.c_uint64),
-              ('resident_texture_materializations',c.c_uint64),('resident_texture_incompatible',c.c_uint64)]
+              ('resident_texture_materializations',c.c_uint64),('resident_texture_incompatible',c.c_uint64),
+              ('pointer',GxPointer)]
 START=c.CFUNCTYPE(c.c_int,c.POINTER(Config))
 FIFO=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32)
 DRAIN=c.CFUNCTYPE(c.c_int)
@@ -333,6 +336,7 @@ def main():
         raw+=xf(0x1009,struct.pack(">I",1))
         raw+=xf(0x100E,struct.pack(">I",1))+xf(0x1010,struct.pack(">I",1))
         raw+=b"".join(b"\x61"+struct.pack(">I",reg<<24|value) for reg,value in [
+            (0x20,(342<<12)|342),(0x21,(981<<12)|821),(0x59,171|(171<<10)),
             (0x00,0x10),(0x28,0),(0x40,0),(0x41,0x18),(0x43,0),(0xF3,0x3F0000),
             (0xF6,4),(0xF7,14), # TEV swap table 0: R,G,B,A
             (0xC0,10|(15<<4)|(15<<8)|(15<<12)|(1<<19)),
@@ -351,6 +355,41 @@ def main():
         result['depth_clear_invalidation_cases']=9
         result["draws"]=status.draws
         result["cache"]=str(cache)
+        # Reuse the same surface under live GX state, then replace its bytes
+        # at the same guest address. A cached draw must observe the new asset.
+        surface_address=0x190000
+        quad=raw[-67:]
+        for color,expected in [(bytes([0,0,255,255]),[41,240,41,110])]*2+[
+                (bytes([255,0,0,255]),[82,90,82,240]), (bytes([0,0,255,255]),[41,240,41,110])]:
+            surface=bytearray(quad)
+            for vertex in range(4):
+                start=3+vertex*16+12
+                surface[start:start+4]=color
+            mem[surface_address:surface_address+len(surface)]=surface
+            send_raw(b"\x40"+struct.pack(">II",surface_address,len(surface)))
+            send([(0x52,(1<<14)|(1<<11)),(0x45,2)])
+            if any(abs(a-b)>4 for a,b in zip(copies[-1]["sample"],expected)):
+                raise RuntimeError(f"Reused display list had stale geometry: {copies[-1]}")
+        result["display_list_reuse_and_replacement"]=True
+        # Submit two adjacent surfaces in one FIFO burst. Both halves must
+        # survive index rebasing, then an inline draw must overwrite them.
+        def half_surface(left,right,color):
+            return b"\x80\0\4"+b"".join(floats([x,y,.5])+bytes(color)
+                for x,y in ((left,-1),(right,-1),(right,1),(left,1)))
+        left=half_surface(-1,0,(0,255,0,255))
+        right=half_surface(0,1,(255,0,0,255))
+        mem[surface_address:surface_address+len(left)]=left
+        mem[surface_address+128:surface_address+128+len(right)]=right
+        send_raw(b"".join(b"\x40"+struct.pack(">II",addr,len(left))
+                          for addr in (surface_address,surface_address+128)))
+        for x,color in ((120,0xFF00FF00),(520,0xFFFF0000)):
+            pixel=c.c_uint32()
+            if not api.peek(0,x,240,c.byref(pixel)) or pixel.value!=color:
+                raise RuntimeError(f"Joined display lists reordered vertices at {x}: {pixel.value:#x}")
+        send_raw(quad)
+        if not api.peek(0,520,240,c.byref(pixel)) or pixel.value!=0xFF0000FF:
+            raise RuntimeError("Inline draw did not retire the preceding surfaces")
+        result["mixed_surface_order"]=True
         # All five BP commands fit in one FIFO packet. Copy destinations must
         # use stream-position state, rather than the parser's final state.
         send([(0x4B,0x110000>>5),(0x52,1<<14),

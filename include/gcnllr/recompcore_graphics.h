@@ -7,7 +7,9 @@
 #include "pe/pe.h"
 #include "gcnllr/native_gx.h"
 #include "gcnllr/memory_watch.h"
+#include "gcnllr/gx_fifo_owner.h"
 #include "gcnllr/resident_memory.h"
+#include "gcnllr/recompcore_frame_cost.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,15 +19,24 @@ typedef struct GcnNativeGraphics {
     GcnCp cp;
     GcnPe pe;
     const GcnllrNativeGxApi* renderer;
+    GcnFrameCostRing* frame_cost;
     GcnMemoryWatch* memory_watch;
+    GcnMemoryGuards* memory_guards;
     GcnResidentMemory* resident;
-    const u8* resident_pages; /* Same owner-only flags bound by native CPU. */
+    u8* resident_pages; /* Same owner-only flags bound by native CPU. */
+    const GcnResidentPageBounds* resident_bounds;
+    u64 resident_bound_skips;
     bool materializing;
     u64 materializing_token;
+    u64 guard_reads,guard_writes,guard_neighbors;
     void (*written)(void* user,u32 address,u32 size);
     void* written_user;
     u8 gather[32], batch[16384];
     u32 gather_size,batch_size;
+    GcnGxFifoOwner direct_fifo;
+    bool direct_gather,publication_pending;
+    u64 direct_bytes,direct_observed_blocks,direct_reclaimed_blocks,direct_rebinds;
+    u64 direct_breakpoints,cp_breakpoint_arms,cp_control_stops;
     u64 elapsed,bytes,bursts,copies,xfb_generation,presented_generation,finish_signals;
     u32 presented_address,presented_width,presented_height,presented_stride;
     u64 presented_token;
@@ -36,15 +47,25 @@ typedef struct GcnNativeGraphics {
     bool profile;
     bool failed;
 } GcnNativeGraphics;
+static inline bool gcn_native_graphics_fifo_ready(const GcnNativeGraphics* graphics) {
+    return graphics->batch_size || graphics->direct_fifo.ready_size;
+}
+static inline bool gcn_native_graphics_service_needed(const GcnNativeGraphics* graphics) {
+    return gcn_native_graphics_fifo_ready(graphics) || graphics->publication_pending;
+}
 void gcn_native_graphics_init(GcnNativeGraphics*,CPUState*,u32* pi);
 bool gcn_native_graphics_start(GcnNativeGraphics*,const GcnllrNativeGxApi*,const char* data,const char* cache,bool hidden);
 /* Install only when all CPU/DMA/debug consumers use the memory contract.
  * The page bytes belong to the native CPU module and outlive graphics stop. */
 bool gcn_native_graphics_residency(GcnNativeGraphics*,u8* pages,u32 count);
+/* Optional eager CPU view. Call before GX starts, after selecting residency.
+ * All other clients observe offsets through prepare_memory before access. */
+bool gcn_native_graphics_protect_aliases(GcnNativeGraphics*,u8* const* guest_views,u32 guest_view_count);
 bool gcn_native_graphics_prepare_memory(GcnNativeGraphics*,u32 offset,u32 size,bool writing);
 bool gcn_native_graphics_read(GcnNativeGraphics*,u32 address,u8 size,u64* value);
 bool gcn_native_graphics_write(GcnNativeGraphics*,u32 address,u8 size,u64 value);
 bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
+bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
 bool gcn_native_graphics_present(GcnNativeGraphics*,u32 address,u32 width,u32 height,u32 stride);

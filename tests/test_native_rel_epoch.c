@@ -41,6 +41,54 @@ static bool resolve(GcnNativeRel* r,CPUState* cpu,u32 address,u32* canonical,u32
     }
     return result;
 }
+
+typedef struct {unsigned loads,unloads;bool allow;} Publication;
+static bool publish(void* user,const GcnNativeRelPublication* batch,u32 count,bool loading) {
+    Publication* observation=user;
+    assert(count==2);
+    for(u32 i=0;i<count;++i) {
+        assert(batch[i].section->module_id==3 && batch[i].section->section==i+1);
+        assert(batch[i].address==0x80AB0100u+i*8u);
+        if(loading)assert(read_be32(batch[i].linked_code)==0x3C6080ABu+i);
+        else assert(!batch[i].linked_code);
+    }
+    if(!observation->allow)return false;
+    if(loading)++observation->loads;else ++observation->unloads;
+    return true;
+}
+
+static void test_publication(CPUState* cpu,const u32* words,const u32* masks) {
+    const u32 header=0x80004200u,start=0x80AB0100u;
+    const GcnNativeRelSection sections[]={
+        {3,1,0xC0400100,8,words,masks},{3,2,0xC0400108,8,words,masks},
+    };
+    const GcnNativeRelCatalog catalog={GCN_NATIVE_REL_ABI,2,sections};
+    GcnNativeRel* rel=gcn_native_rel_create(cpu,&catalog);assert(rel);
+    put(cpu,0x800030C8u,header);
+    install(cpu,header,0,0,3,start);
+    put(cpu,header+12,3);
+    put(cpu,header+0x50,(start+8u)|1u);put(cpu,header+0x54,8);
+    put(cpu,start+8,0x3C8080ACu);put(cpu,start+12,0x3863FF80u);
+
+    Publication observation={.allow=true};
+    assert(!gcn_native_rel_linked(rel,header,publish,&observation));
+    assert(!observation.loads && !gcn_native_rel_stats(rel).bindings);
+    put(cpu,start+8,0x3C6080ACu);
+    observation.allow=false;
+    assert(!gcn_native_rel_linked(rel,header,publish,&observation));
+    assert(!observation.loads && !gcn_native_rel_stats(rel).bindings);
+    observation.allow=true;
+    assert(gcn_native_rel_linked(rel,header,publish,&observation));
+    assert(gcn_native_rel_linked(rel,header,publish,&observation));
+    assert(observation.loads==1 && gcn_native_rel_stats(rel).bindings==2);
+    put(cpu,0x800030C8u,0);
+    assert(gcn_native_rel_unlinked(rel,header,publish,&observation));
+    assert(observation.unloads==1);
+    u32 address,bias;
+    assert(!gcn_native_rel_resolve(rel,cpu,start,&address,&bias));
+    gcn_native_rel_destroy(rel);
+}
+
 int main(int argc,char** argv) {
     assert(argc==2);const bool optimized=atoi(argv[1])!=0;
 
@@ -52,6 +100,7 @@ int main(int argc,char** argv) {
     }
 #endif
     static const u32 words[]={0x3C600000,0x38630000},masks[]={0xFFFF0000,0xFFFF0000};
+    test_publication(&c,words,masks);
     static const GcnNativeRelSection sections[]={
         {1,1,0xC0400100,8,words,masks},{2,1,0xC0500100,8,words,masks}};
     const GcnNativeRelCatalog catalog={GCN_NATIVE_REL_ABI,2,sections};

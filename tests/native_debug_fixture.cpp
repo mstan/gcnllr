@@ -7,6 +7,7 @@
 static CPUState cpu{};
 static u8 ram[4096]{};
 static u64 fields{};
+static GcnFrameCostRing costs{};
 static void state(void*,GcnNativeDebugState* s) {s->fields=fields;s->cycles=fields*100;s->dispatches=fields*10;}
 static void input(void*,const GcnllrPad* p,bool enabled) {
     ram[32]=u8(p->buttons);ram[33]=p->stick_x;ram[34]=p->substick_y;ram[35]=enabled;
@@ -27,10 +28,21 @@ int main() {
     GcnNativeDebugConfig config{};config.cpu=&cpu;config.state=state;config.input=input;config.xfb=xfb;
     config.controller=controller;
     config.write_ram=write_ram;
+    config.frame_cost=&costs;
+    config.replay_ticks=true;
     auto* server=gcn_native_debug_start(&config,0);if(!server)return 2;
     std::printf("%u\n",gcn_native_debug_port(server));std::fflush(stdout);
     while(!gcn_native_debug_quit(server)) {
-        gcn_native_debug_pump(server);if(!gcn_native_debug_paused(server))fields++;
+        gcn_native_debug_pump(server);
+        if(!gcn_native_debug_paused(server)) {
+            ++fields;
+            auto& sample=costs.samples[fields%GCN_FRAME_COST_CAPACITY];
+            sample.field=fields;
+            sample.phase_ns[GCN_FRAME_GUEST]=100;
+            sample.work.draws=2;
+            costs.last_field=fields;
+            gcn_native_debug_replay_tick(server);
+        }
         gcn_native_debug_idle();
     }
     gcn_native_debug_stop(server);return 0;

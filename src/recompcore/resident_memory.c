@@ -20,8 +20,10 @@ struct GcnResidentMemory {
     GcnResidentMemoryConfig config;
     Record* records;
     uint32_t* page_refs;
+    GcnResidentPageBounds* page_bounds;
+    uint8_t* stale_bounds;
     _Atomic(uint32_t)* pending;
-    uint32_t pages;
+    uint32_t pages,first_stale,last_stale;
     uint64_t generation;
     bool busy;
     GcnResidentError error;
@@ -29,13 +31,18 @@ struct GcnResidentMemory {
     bool profile;
     unsigned profile_examples;
     uint64_t materialize_attempts[M_REASONS];
+    uint64_t range_preparations,range_misses;
 };
 static bool begin(GcnResidentMemory* m) {
     if(!m)return false;
     if(m->busy) {m->error=GCN_RESIDENT_BUSY;++m->stats.reentrant_rejections;return false;}
     m->busy=true;m->error=GCN_RESIDENT_OK;return true;
 }
-static bool finish(GcnResidentMemory* m,bool result) {m->busy=false;return result;}
+static void rebuild_bounds(GcnResidentMemory* m);
+static bool finish(GcnResidentMemory* m,bool result) {
+    if(m->first_stale<m->pages)rebuild_bounds(m);
+    m->busy=false;return result;
+}
 static bool valid_range(const GcnResidentMemory* m,uint32_t offset,uint32_t size) {
     return offset<=m->config.memory_size && size<=m->config.memory_size-offset;
 }
@@ -123,6 +130,34 @@ static bool record_covered(const Record* r,GcnResidentRows incoming) {
     Slice remaining[MAX_SLICES];unsigned count;
     return subtract(r,incoming,remaining,&count) && !count;
 }
+static void expand_bounds(GcnResidentPageBounds* bounds,uint64_t start,uint64_t end) {
+    const uint32_t first=gcn_resident_page_first(*bounds);
+    const uint32_t limit=gcn_resident_page_limit(*bounds);
+    if(*bounds && first<start)start=first;
+    if(limit>end)end=limit;
+    *bounds=(end<<32)|start;
+}
+static void rebuild_bounds(GcnResidentMemory* m) {
+    for(uint32_t page=m->first_stale;page<=m->last_stale;++page) {
+        if(!m->stale_bounds[page])continue;
+        m->stale_bounds[page]=0;
+        GcnResidentPageBounds* bounds=m->page_bounds+page;
+        *bounds=0;
+        if(!m->page_refs[page])continue;
+        const uint64_t low=(uint64_t)page*m->config.page_size;
+        const uint64_t high=low+m->config.page_size;
+        const uint32_t limit=(uint32_t)(high<m->config.memory_size?high:m->config.memory_size);
+        for(uint32_t i=0;i<m->config.capacity;++i) {
+            const Record* record=m->records+i;
+            if(!record->owned || !record_intersects(record,low,limit))continue;
+            uint32_t at=(uint32_t)low,first,size;
+            while(gcn_resident_memory_next_span(m,record->copy.token,at,limit-at,&first,&size)) {
+                at=first+size;expand_bounds(bounds,first,at);
+            }
+        }
+    }
+    m->first_stale=m->pages;m->last_stale=0;
+}
 static void flags(GcnResidentMemory* m,const GcnResidentRows* r,bool add) {
     const GcnResidentRows active=compact(*r);
     for(uint32_t row=0;row<active.rows;row++) {
@@ -131,8 +166,25 @@ static void flags(GcnResidentMemory* m,const GcnResidentRows* r,bool add) {
         const uint32_t last=(uint32_t)((start+active.row_bytes-1)/m->config.page_size);
         for(uint32_t page=first;page<=last;page++) {
             const uint32_t before=m->page_refs[page];
-            if(add)++m->page_refs[page];else --m->page_refs[page];
-            m->config.page_flags[page]=m->page_refs[page]!=0;
+            GcnResidentPageBounds* bounds=m->page_bounds+page;
+            const uint64_t page_start=(uint64_t)page*m->config.page_size;
+            const uint64_t page_end=page_start+m->config.page_size;
+            const uint64_t first_byte=start>page_start?start:page_start;
+            const uint64_t last_byte=start+active.row_bytes<page_end?start+active.row_bytes:page_end;
+            if(add) {
+                ++m->page_refs[page];
+                expand_bounds(bounds,first_byte,last_byte);
+            } else if(!--m->page_refs[page]) {
+                *bounds=0;
+                m->stale_bounds[page]=0;
+            } else if(first_byte==gcn_resident_page_first(*bounds) ||
+                      last_byte==gcn_resident_page_limit(*bounds)) {
+                m->stale_bounds[page]=1;
+                if(page<m->first_stale)m->first_stale=page;
+                if(page>m->last_stale)m->last_stale=page;
+            }
+            m->config.page_flags[page]=(uint8_t)((m->config.page_flags[page]&~GCN_RESIDENT_PAGE_FLAG) |
+                (m->page_refs[page]?GCN_RESIDENT_PAGE_FLAG:0u));
             const uint32_t mask=1u<<(page%32);
             if(!before)atomic_fetch_or_explicit(m->pending+page/32,mask,memory_order_release);
             else if(!m->page_refs[page])atomic_fetch_and_explicit(m->pending+page/32,~mask,memory_order_release);
@@ -188,13 +240,17 @@ GcnResidentMemory* gcn_resident_memory_create(const GcnResidentMemoryConfig* con
     GcnResidentMemory* m=calloc(1,sizeof(*m));if(!m)return NULL;
     m->records=calloc(config->capacity,sizeof(*m->records));
     m->page_refs=calloc((size_t)pages,sizeof(*m->page_refs));
+    m->page_bounds=calloc((size_t)pages,sizeof(*m->page_bounds));
+    m->stale_bounds=calloc((size_t)pages,1);
     const size_t words=((size_t)pages+31)/32;
     m->pending=malloc(words*sizeof(*m->pending));
-    if(!m->records || !m->page_refs || !m->pending) {
-        free(m->records);free(m->page_refs);free(m->pending);free(m);return NULL;
+    if(!m->records || !m->page_refs || !m->page_bounds || !m->stale_bounds || !m->pending) {
+        free(m->records);free(m->page_refs);free(m->page_bounds);free(m->stale_bounds);
+        free(m->pending);free(m);return NULL;
     }
     for(size_t i=0;i<words;i++)atomic_init(m->pending+i,0);
     m->config=*config;m->pages=(uint32_t)pages;m->profile=getenv("GCNLLR_RESIDENT_PROFILE")!=NULL;
+    m->first_stale=m->pages;
     memset(config->page_flags,0,m->pages);return m;
 }
 static bool publish(GcnResidentMemory* m,uint64_t token,const GcnResidentRows* destination,
@@ -267,11 +323,16 @@ static bool prepare(GcnResidentMemory* m,uint32_t offset,uint32_t size,bool over
     const uint64_t last=(uint64_t)offset+size;
     /* Materialize partial records before committing any promised full-cover
      * discard. On failure the caller must not perform its intended store. */
+    ++m->range_preparations;
+    bool intersects_owner=false;
     for(uint32_t i=0;i<m->config.capacity;i++)if(m->records[i].owned) {
         const GcnResidentRows range={offset,size,1,size};
-        if(record_intersects(m->records+i,offset,last) && !(overwrite && size && record_covered(m->records+i,range)))
-            if(!materialize(m,i,reason,offset,size))return finish(m,false);
+        if(!record_intersects(m->records+i,offset,last))continue;
+        intersects_owner=true;
+        if(!(overwrite && size && record_covered(m->records+i,range)) &&
+           !materialize(m,i,reason,offset,size))return finish(m,false);
     }
+    m->range_misses+=!intersects_owner;
     if(overwrite && size)for(uint32_t i=0;i<m->config.capacity;i++)if(m->records[i].owned) {
         const GcnResidentRows range={offset,size,1,size};
         if(record_covered(m->records+i,range))retire(m,i,true);
@@ -283,6 +344,36 @@ bool gcn_resident_memory_prepare_read(GcnResidentMemory* m,uint32_t offset,uint3
 }
 bool gcn_resident_memory_prepare_write(GcnResidentMemory* m,uint32_t offset,uint32_t size,bool complete) {
     return prepare(m,offset,size,complete,complete?M_OVERWRITE:M_WRITE);
+}
+bool gcn_resident_memory_prepare_page(GcnResidentMemory* m,uint32_t offset,bool writing,
+                                    GcnResidentMaterializeRange materialize_range) {
+    if(!begin(m))return false;
+    if(offset>=m->config.memory_size) {m->error=GCN_RESIDENT_INVALID;return finish(m,false);}
+    const uint32_t first=offset&~(m->config.page_size-1u);
+    uint32_t size=m->config.memory_size-first;
+    if(size>m->config.page_size)size=m->config.page_size;
+    const GcnResidentRows range={first,size,1,size};
+    for(uint32_t i=0;i<m->config.capacity;i++) {
+        Record* r=m->records+i;
+        if(!r->owned || !record_intersects(r,first,(uint64_t)first+size))continue;
+        Slice remaining[MAX_SLICES];unsigned count;
+        int result=0;
+        if(r->sliced && materialize_range && subtract(r,range,remaining,&count))
+            result=materialize_range(m->config.user,&r->copy,first,size);
+        if(result<0) {
+            m->error=GCN_RESIDENT_MATERIALIZE_FAILED;++m->stats.callback_failures;return finish(m,false);
+        }
+        if(!result) {
+            if(!materialize(m,i,writing?M_WRITE:M_READ,first,size))return finish(m,false);
+        } else if(!count) {
+            ++m->stats.materializations;retire(m,i,false);
+        } else {
+            record_flags(m,r,false);
+            r->slice_count=count;memcpy(r->slices,remaining,count*sizeof(*remaining));
+            record_flags(m,r,true);
+        }
+    }
+    return finish(m,true);
 }
 bool gcn_resident_memory_complete(GcnResidentMemory* m,uint64_t token) {
     if(!begin(m))return false;
@@ -300,13 +391,19 @@ bool gcn_resident_memory_flush(GcnResidentMemory* m) {
 bool gcn_resident_memory_destroy(GcnResidentMemory* m) {
     if(!m)return true;
     if(!gcn_resident_memory_flush(m))return false;
+    fprintf(stderr,"[resident-range-observation] attempts=%llu no-owner-overlap=%llu\n",
+        (unsigned long long)m->range_preparations,(unsigned long long)m->range_misses);
     if(m->profile) {
         fprintf(stderr,"[resident-demand-summary]");
         for(unsigned i=0;i<M_REASONS;i++)fprintf(stderr," %s=%llu",materialize_reasons[i],
             (unsigned long long)m->materialize_attempts[i]);
         fprintf(stderr,"\n");
     }
-    free(m->records);free(m->page_refs);free(m->pending);free(m);return true;
+    free(m->records);free(m->page_refs);free(m->page_bounds);free(m->stale_bounds);
+    free(m->pending);free(m);return true;
+}
+const GcnResidentPageBounds* gcn_resident_memory_page_bounds(const GcnResidentMemory* m) {
+    return m?m->page_bounds:NULL;
 }
 bool gcn_resident_memory_pending(const GcnResidentMemory* m,uint32_t offset,uint32_t size) {
     if(!m || !valid_range(m,offset,size))return true;

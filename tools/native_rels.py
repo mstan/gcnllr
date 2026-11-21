@@ -620,6 +620,42 @@ cmake_language(DEFER CALL gcnllr_attach_relocated)
 '''
 
 
+def prepare_edge_filter(out: Path, watch_file: Path) -> tuple[Path, dict]:
+    """Build-select direct edges using the title's actual host observations."""
+    addresses = json.loads(watch_file.read_text(encoding='utf-8'))
+    if (not isinstance(addresses, list) or not addresses or len(addresses) >= 4096 or
+        any(type(address) is not int or address & 3 or not 0x80003100 <= address < 0x81800000
+            for address in addresses) or addresses != sorted(set(addresses))):
+        raise ValueError('Edge watch needs a sorted, unique list of aligned cached MEM1 addresses')
+    stage = out/'edge-filter'
+    stage.mkdir(exist_ok=True)
+    watch, exports, attach = (stage/name for name in ('watch.inc','exports.c','attach.cmake'))
+    watch_c = ''.join(f'    0x{address:08X}u,\n' for address in addresses)
+    write_if_changed(watch, 'static const u32 bw_edge_watch_list[] = {\n'+watch_c+'};\n', newline='\n')
+    write_if_changed(exports, '''#include <stdbool.h>
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int gcnllr_module_edge_filter_v1(bool enabled) {
+    extern int bluewake_composite_edge_filter(bool);
+    return bluewake_composite_edge_filter(enabled);
+}
+''', newline='\n')
+    write_if_changed(attach, f'''function(gcnllr_attach_title_edges)
+  if(NOT BLUEWAKE_DIRECT_CALLS)
+    message(FATAL_ERROR "Title edge watch requires prepared direct calls")
+  endif()
+  target_sources(g${{GAME_ID}}_recomp PRIVATE "{exports.as_posix()}")
+  set_property(SOURCE direct_calls.c APPEND PROPERTY
+    COMPILE_DEFINITIONS [=[BW_EDGE_WATCH_INCLUDE="{watch.as_posix()}"]=])
+endfunction()
+cmake_language(DEFER CALL gcnllr_attach_title_edges)
+''', newline='\n')
+    return attach, {'addresses': addresses, 'sources': [file_identity(path) for path in (watch, exports, attach)]}
+
+
 def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,*,dol_adaptation:Path|None=None,memory_mode:str="guarded"):
     out.mkdir(parents=True,exist_ok=True)
     policy=memory_policy(memory_mode)
@@ -740,6 +776,8 @@ def main():
     p.add_argument('--memory-mode',choices=('guarded','eager'),
         help='Fresh module policy (default guarded); rebuilds infer recorded mode and cannot reselect it')
     p.add_argument('--dol-adaptation',type=Path,help='Exact DOL adaptation receipt; required for new preparation')
+    p.add_argument('--edge-watch',type=Path,
+        help='Build-select the indirect-edge filter using a JSON list of title host-observed addresses')
     mode=p.add_mutually_exclusive_group()
     mode.add_argument('--build-only',action='store_true',help='Strictly verify and build an existing private source adaptation')
     mode.add_argument('--refresh-memory',action='store_true',help='Refresh only a compatible common memory predicate; preserve prepared native code identities')
@@ -788,12 +826,21 @@ def main():
         observed=current_rebuild_inputs(args.composite,args.out,args.work_root,r)
         write_json(args.out/'current-rebuild-inputs.json',observed)
         configure,configuration=configure_command(cmake,args.composite,args.out,args.work_root,args.build_directory,r,args.game_id,env)
+        if args.edge_watch:
+            attachment, edge_filter = prepare_edge_filter(args.out, args.edge_watch.resolve())
+            configuration['edge_filter'] = edge_filter
+            configure.append('-DCMAKE_PROJECT_bluewake_composite_INCLUDE='+str(attachment))
+        elif cmake_cache(args.build_directory/'CMakeCache.txt').get('CMAKE_PROJECT_bluewake_composite_INCLUDE'):
+            raise ValueError('Supply the title edge watch for this build directory')
         configuration['argv']=list(map(str,configure))
         run(configure,env=env,log=args.out/'configure.log')
         run([cmake,'--build',args.build_directory,'--target','g'+args.game_id+'_recomp','--parallel',args.jobs],env=env,log=args.out/'build.log')
         verify_prepared(args.composite,args.out,args.work_root,r)
         if current_rebuild_inputs(args.composite,args.out,args.work_root,r)!=observed:
             raise ValueError('Native compilation inputs changed while building')
+        if args.edge_watch:
+            for source in configuration['edge_filter']['sources']:
+                checked_identity(source)
         module=args.build_directory/('g'+args.game_id+'_recomp.dll')
         write_json(args.out/'built.json',{'module':str(module.resolve()),'sha256':digest(module),'rel_adaptation':r,
             'dol_adaptation':dol_identity(r,args.out,args.work_root),

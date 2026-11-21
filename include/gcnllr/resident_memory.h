@@ -10,8 +10,24 @@ extern "C" {
 #define GCN_RESIDENT_MAX_RECORDS 4096u
 #define GCN_RESIDENT_MAX_ROWS 65536u
 #define GCN_RESIDENT_MAX_PAGES 1048576u
+#define GCN_RESIDENT_PAGE_FLAG 1u
 
 typedef struct GcnResidentMemory GcnResidentMemory;
+/* Absolute MEM1 offsets and a half-open limit. Empty pages have equal
+ * bounds represented by zero. Low 32 bits are the start, high 32 bits
+ * are the limit. The CPU can consume the live view without a query into GX.
+ * The owner still refines gaps within strided or fragmented layouts. */
+typedef uint64_t GcnResidentPageBounds;
+const GcnResidentPageBounds* gcn_resident_memory_page_bounds(const GcnResidentMemory*);
+static inline uint32_t gcn_resident_page_first(GcnResidentPageBounds page) {
+    return (uint32_t)page;
+}
+static inline uint32_t gcn_resident_page_limit(GcnResidentPageBounds page) {
+    return (uint32_t)(page>>32);
+}
+static inline bool gcn_resident_page_overlaps(GcnResidentPageBounds page,uint32_t offset,uint32_t limit) {
+    return gcn_resident_page_first(page)<limit && offset<gcn_resident_page_limit(page);
+}
 typedef struct {
     uint32_t offset,row_bytes,rows,stride;
 } GcnResidentRows;
@@ -20,11 +36,16 @@ typedef struct {
     GcnResidentRows destination;
 } GcnResidentCopy;
 typedef bool (*GcnResidentMaterialize)(void* user,const GcnResidentCopy* copy);
+/* Synchronous partial byte observer for a sliced dense generation.
+ * Positive writes surviving intervals in the requested physical range.
+ * Zero declines to full materialization. Negative preserves ownership. */
+typedef int (*GcnResidentMaterializeRange)(void* user,const GcnResidentCopy* copy,
+                                           uint32_t offset,uint32_t size);
 typedef void (*GcnResidentRelease)(void* user,const GcnResidentCopy* copy);
 typedef struct {
     uint32_t memory_size,page_size,capacity;
     /* Dedicated caller-owned bytes, one per page. Only this manager writes
-     * them. Nonzero means an owned active row touches the page; padding on
+     * GCN_RESIDENT_PAGE_FLAG. It means an owned active row touches the page; padding on
      * that page need not be owned. Flags/storage outlive successful destroy. */
     uint8_t* page_flags;
     uint32_t page_count;
@@ -83,6 +104,11 @@ bool gcn_resident_memory_prepare_read(GcnResidentMemory*,uint32_t offset,uint32_
  * other active bytes. Padding-only accesses do not materialize that record. */
 bool gcn_resident_memory_prepare_write(GcnResidentMemory*,uint32_t offset,uint32_t size,
                                      bool complete_overwrite);
+/* Bring one protected page into RAM, keeping unrelated slices on the GPU.
+ * A provider that declines slicing or exceeds the fragment budget uses the
+ * same full-copy observation contract. The caller may retry its real access. */
+bool gcn_resident_memory_prepare_page(GcnResidentMemory*,uint32_t offset,bool writing,
+                                    GcnResidentMaterializeRange);
 bool gcn_resident_memory_flush(GcnResidentMemory*);
 /* Complete exactly this live token. A previously retired token is a no-op;
  * never materialize a newer producer merely because its address overlaps. */

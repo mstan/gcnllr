@@ -107,7 +107,8 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     /* Console-device defaults only, borrowed from the donor. The actual IPL
      * still reads these over EXI and initializes every guest RAM global. */
     bluewake_ipl_sram_defaults(f->exi.sram);
-    gcn_exi_sync_rtc_from_host(&f->exi,0);
+    if(config->fixed_rtc)gcn_exi_set_rtc(&f->exi,config->fixed_rtc);
+    else gcn_exi_sync_rtc_from_host(&f->exi,0);
     if (config->sram_path) {
         FILE* saved = fopen(config->sram_path, "rb");
         if (saved) {

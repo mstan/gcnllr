@@ -158,3 +158,143 @@ bool gcn_memory_watch_prepare_write(GcnMemoryWatch* w,uint32_t o,uint32_t n) {(v
 GcnMemoryWatchStats gcn_memory_watch_stats(const GcnMemoryWatch* w) {(void)w;return (GcnMemoryWatchStats){0};}
 bool gcn_memory_watch_close(GcnMemoryWatch* w) {(void)w;return true;}
 #endif
+
+#if defined(_WIN32) && defined(_WIN64) && !defined(GCNLLR_PORTABLE_MEMORY_WATCH)
+enum { GUARD_PAGE_SIZE=4096u };
+typedef struct {
+    uint8_t* base;
+    DWORD* original;
+    uint8_t* armed;
+} GuardView;
+struct GcnMemoryGuards {
+    const uint8_t* pending;
+    GcnGuardResolve resolve;
+    void* user;
+    void* handler;
+    uint32_t size,pages,views;
+    bool fault_active;
+    GuardView view[];
+};
+static GcnMemoryGuards* volatile active_guards;
+static volatile LONG guard_thread;
+
+static bool set_guards(GuardView* view,uint32_t first,uint32_t last,const uint8_t* pending) {
+    for(uint32_t i=first;i<last;) {
+        const bool arm=pending && pending[i];
+        if(view->armed[i]==arm) {++i;continue;}
+        const DWORD protection=arm?PAGE_NOACCESS:view->original[i];
+        uint32_t end=i+1;
+        while(end<last && view->armed[end]!=arm && (bool)(pending && pending[end])==arm &&
+              (arm || view->original[end]==protection))++end;
+        DWORD previous;
+        if(!VirtualProtect(view->base+(size_t)i*GUARD_PAGE_SIZE,(size_t)(end-i)*GUARD_PAGE_SIZE,
+                           protection,&previous))return false;
+        for(;i<end;++i)view->armed[i]=(uint8_t)arm;
+    }
+    return true;
+}
+
+static LONG CALLBACK guard_fault(EXCEPTION_POINTERS* exception) {
+    if((DWORD)InterlockedCompareExchange(&guard_thread,0,0)!=GetCurrentThreadId())
+        return EXCEPTION_CONTINUE_SEARCH;
+    GcnMemoryGuards* g=InterlockedCompareExchangePointer((void* volatile*)&active_guards,NULL,NULL);
+    const EXCEPTION_RECORD* record=exception->ExceptionRecord;
+    if(!g || g->fault_active || record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
+       record->NumberParameters<2 || record->ExceptionInformation[0]>1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t address=(uintptr_t)record->ExceptionInformation[1];
+    for(uint32_t i=0;i<g->views;++i) {
+        const uintptr_t base=(uintptr_t)g->view[i].base;
+        if(address<base || address-base>=g->size)continue;
+        const uint32_t offset=(uint32_t)(address-base),page=offset/GUARD_PAGE_SIZE;
+        if(!g->view[i].armed[page])return EXCEPTION_CONTINUE_SEARCH;
+        const DWORD last_error=GetLastError();
+        g->fault_active=true;
+        const bool ok=g->resolve(g->user,offset,record->ExceptionInformation[0]==1) &&
+            gcn_memory_guards_refresh(g) && !g->view[i].armed[page];
+        g->fault_active=false;
+        SetLastError(last_error);
+        return ok?EXCEPTION_CONTINUE_EXECUTION:EXCEPTION_CONTINUE_SEARCH;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void free_guards(GcnMemoryGuards* g) {
+    for(uint32_t i=0;i<g->views;++i) {
+        free(g->view[i].original);free(g->view[i].armed);
+    }
+    free(g);
+}
+GcnMemoryGuards* gcn_memory_guards_open(uint8_t* const* views,uint32_t count,uint32_t size,
+                                      const uint8_t* pending,GcnGuardResolve resolve,void* user) {
+    SYSTEM_INFO info;GetSystemInfo(&info);
+    if(!views || !count || !size || size%GUARD_PAGE_SIZE || info.dwPageSize!=GUARD_PAGE_SIZE ||
+       !pending || !resolve || active_guards || active)return NULL;
+    GcnMemoryGuards* g=calloc(1,sizeof(*g)+(size_t)count*sizeof(GuardView));
+    if(!g)return NULL;
+    g->pending=pending;g->resolve=resolve;g->user=user;g->size=size;
+    g->pages=size/GUARD_PAGE_SIZE;g->views=count;
+    for(uint32_t i=0;i<count;++i) {
+        GuardView* v=&g->view[i];v->base=views[i];
+        const uintptr_t base=(uintptr_t)v->base;
+        if(!base || base%GUARD_PAGE_SIZE || size>UINTPTR_MAX-base)goto failure;
+        for(uint32_t n=0;n<i;++n) {
+            const uintptr_t previous=(uintptr_t)g->view[n].base;
+            if(base<previous+size && previous<base+size)goto failure;
+        }
+        v->original=calloc(g->pages,sizeof(*v->original));v->armed=calloc(g->pages,1);
+        if(!v->original || !v->armed)goto failure;
+        for(uint32_t p=0;p<g->pages;) {
+            MEMORY_BASIC_INFORMATION region;
+            const uintptr_t address=base+(size_t)p*GUARD_PAGE_SIZE;
+            if(!VirtualQuery((void*)address,&region,sizeof(region)) || region.State!=MEM_COMMIT ||
+               (region.Protect!=PAGE_READWRITE && region.Protect!=PAGE_WRITECOPY))goto failure;
+            const uintptr_t end=(uintptr_t)region.BaseAddress+region.RegionSize;
+            if(end<=address)goto failure;
+            do {v->original[p++]=region.Protect;}
+            while(p<g->pages && base+(size_t)p*GUARD_PAGE_SIZE<end);
+        }
+    }
+    g->handler=AddVectoredExceptionHandler(1,guard_fault);
+    if(!g->handler)goto failure;
+    if(InterlockedCompareExchangePointer((void* volatile*)&active_guards,g,NULL)!=NULL) {
+        RemoveVectoredExceptionHandler(g->handler);goto failure;
+    }
+    InterlockedExchange(&guard_thread,(LONG)GetCurrentThreadId());
+    return g;
+failure:
+    free_guards(g);return NULL;
+}
+bool gcn_memory_guards_refresh(GcnMemoryGuards* g) {
+    if(!g)return true;
+    for(uint32_t i=0;i<g->views;++i)
+        if(!set_guards(&g->view[i],0,g->pages,g->pending))return false;
+    return true;
+}
+bool gcn_memory_guards_allow_write(GcnMemoryGuards* g,const uint8_t* base,uint32_t offset,uint32_t size) {
+    if(!g || !size)return true;
+    if(offset>=g->size || size>g->size-offset)return false;
+    for(uint32_t i=0;i<g->views;++i)
+        if(g->view[i].base==base)
+            return set_guards(&g->view[i],offset/GUARD_PAGE_SIZE,(offset+size-1u)/GUARD_PAGE_SIZE+1u,NULL);
+    return true;
+}
+bool gcn_memory_guards_close(GcnMemoryGuards* g) {
+    if(!g)return true;
+    for(uint32_t i=0;i<g->views;++i)
+        if(!set_guards(&g->view[i],0,g->pages,NULL))return false;
+    InterlockedExchange(&guard_thread,0);
+    InterlockedCompareExchangePointer((void* volatile*)&active_guards,NULL,g);
+    RemoveVectoredExceptionHandler(g->handler);free_guards(g);return true;
+}
+#else
+GcnMemoryGuards* gcn_memory_guards_open(uint8_t* const* views,uint32_t count,uint32_t size,
+                                      const uint8_t* pending,GcnGuardResolve resolve,void* user) {
+    (void)views;(void)count;(void)size;(void)pending;(void)resolve;(void)user;return 0;
+}
+bool gcn_memory_guards_refresh(GcnMemoryGuards* g) {(void)g;return true;}
+bool gcn_memory_guards_allow_write(GcnMemoryGuards* g,const uint8_t* base,uint32_t offset,uint32_t size) {
+    (void)g;(void)base;(void)offset;(void)size;return true;
+}
+bool gcn_memory_guards_close(GcnMemoryGuards* g) {(void)g;return true;}
+#endif

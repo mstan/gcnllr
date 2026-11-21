@@ -47,11 +47,13 @@ CPUState* gcn_native_module_cpu(GcnNativeModule*);
 /* Returns module-owned page bytes after installing its separate callback.
  * NULL means this compiled module cannot participate in deferred memory. */
 u8* gcn_native_module_memory(GcnNativeModule*,GcnNativeMemoryPrepare,void*);
+u32 gcn_native_module_memory_mode(const GcnNativeModule*);
 void gcn_native_module_state_loaded(GcnNativeModule*);
 void gcn_native_module_set_boundary(GcnNativeModule*,GcnNativeModuleBoundary,void* user);
+bool gcn_native_module_watch_entry(GcnNativeModule*,u32 address,void (*observe)(void*),void* user);
 /* Bind once to the actual machine's flags/writers. NULL drains and detaches.
  * Direct calls still verify code and query the machine before skipping an edge. */
-void gcn_native_module_set_fast_paths(GcnNativeModule*,const GcnNativeModuleFastConfig*);
+bool gcn_native_module_set_fast_paths(GcnNativeModule*,const GcnNativeModuleFastConfig*);
 bool gcn_native_module_call(GcnNativeModule*);
 /* Revoke observed REL metadata permission and make the target writable before
  * kernel I/O/DMA. Unlike native stores, kernel writes cannot take our VEH. */

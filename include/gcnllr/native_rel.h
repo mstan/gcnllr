@@ -21,11 +21,22 @@ typedef bool (*GcnNativeRelResolver)(void*,CPUState*,u32,u32* canonical,u32* bia
 typedef int (*GcnNativeRelOperandBinder)(u32 module_id,u32 section,const u8* code,u32 size);
 typedef struct GcnNativeRel GcnNativeRel;
 typedef struct GcnNativeRelStats {u64 bindings,verifications,rejections,resolutions;} GcnNativeRelStats;
+typedef struct {
+    const GcnNativeRelSection* section;
+    u32 address;
+    const u8* linked_code;
+} GcnNativeRelPublication;
+/* The callback publishes or withdraws the batch as one operation. A failed
+ * callback must leave its caller-owned dispatch table intact. */
+typedef bool (*GcnNativeRelPublish)(void*, const GcnNativeRelPublication*, u32 count, bool loading);
 /* Observe the guest's OSModuleInfo list and linked code. Never loads or links
  * guest bytes. Relocation masks permit operand fields, not opcode changes. */
 GcnNativeRel* gcn_native_rel_create(CPUState*,const GcnNativeRelCatalog*);
 void gcn_native_rel_set_operand_binder(GcnNativeRel*,GcnNativeRelOperandBinder);
 bool gcn_native_rel_resolve(void*,CPUState*,u32,u32*,u32*);
+bool gcn_native_rel_linked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
+bool gcn_native_rel_unlinked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
+bool gcn_native_rel_refresh(GcnNativeRel*,GcnNativeRelPublish,void*);
 void gcn_native_rel_invalidate(GcnNativeRel*,u32,u32);
 GcnNativeRelStats gcn_native_rel_stats(const GcnNativeRel*);
 void gcn_native_rel_destroy(GcnNativeRel*);

@@ -45,8 +45,18 @@ static void open_fixture(Fixture* f,unsigned capacity) {
     f->manager=gcn_resident_memory_create(&config);assert(f->manager);
 }
 static void check(Fixture* f) {
-    for(unsigned i=0;i<MEMORY;i++)if(!gcn_resident_memory_owned_range(f->manager,i,1))
-        assert(f->ram[i]==f->expected[i]);
+    const GcnResidentPageBounds* actual=gcn_resident_memory_page_bounds(f->manager);
+    for(unsigned page=0;page<MEMORY/PAGE;++page) {
+        uint32_t first=0,limit=0;
+        for(unsigned i=page*PAGE;i<(page+1)*PAGE;++i) {
+            if(gcn_resident_memory_owned_range(f->manager,i,1)) {
+                if(!limit)first=i;
+                limit=i+1;
+            } else assert(f->ram[i]==f->expected[i]);
+        }
+        assert(gcn_resident_page_first(actual[page])==first &&
+               gcn_resident_page_limit(actual[page])==limit);
+    }
 }
 static void publish(Fixture* f,unsigned token,GcnResidentRows rows,bool sliced) {
     assert(token && token<TOKENS && !f->held[token]);
@@ -80,6 +90,36 @@ static void surviving_regions_and_cpu_bytes(void) {
     memset(f.ram+124,0x37,16);memset(f.expected+124,0x37,16);
     assert(gcn_resident_memory_prepare_read(f.manager,100,64));
     assert(f.attempts[1]==1 && !memcmp(f.ram+100,f.expected+100,64));
+    close_fixture(&f);
+}
+static int materialize_page(void* user,const GcnResidentCopy* copy,uint32_t offset,uint32_t size) {
+    Fixture* f=user;
+    if(f->fail==copy->token)return -1;
+    uint32_t first,length;
+    const uint32_t last=offset+size;
+    while(gcn_resident_memory_next_span(f->manager,copy->token,offset,last-offset,&first,&length)) {
+        const GcnResidentRows* r=&copy->destination;
+        for(uint32_t i=first;i<first+length;i++) {
+            const uint32_t pixel=i-r->offset;
+            f->ram[i]=byte(f,(unsigned)copy->token,pixel/r->stride,pixel%r->stride);
+        }
+        offset=first+length;
+    }
+    return 1;
+}
+static void page_observation(void) {
+    Fixture f;open_fixture(&f,8);
+    publish(&f,1,(GcnResidentRows){100,16,6,16},true);
+    publish(&f,2,(GcnResidentRows){132,8,1,8},true);
+    f.fail=2;
+    assert(!gcn_resident_memory_prepare_page(f.manager,137,false,materialize_page));
+    assert(f.pages[4] && f.held[2]);
+    f.fail=0;
+    assert(gcn_resident_memory_prepare_page(f.manager,137,true,materialize_page));
+    assert(!f.pages[4] && f.pages[3] && f.pages[5]);
+    assert(f.held[1] && !f.attempts[1] && !f.held[2]);
+    assert(!memcmp(f.ram+128,f.expected+128,PAGE));
+    f.ram[137]=f.expected[137]=3;
     close_fixture(&f);
 }
 static void failure_and_fragment_bound(void) {
@@ -126,7 +166,7 @@ static void randomized_observable_contract(void) {
 }
 int main(int argc,char** argv) {
     assert(argc==1 || (argc==2 && !strcmp(argv[1],"--oracle-only")));
-    if(argc==1) {surviving_regions_and_cpu_bytes();failure_and_fragment_bound();}
+    if(argc==1) {surviving_regions_and_cpu_bytes();page_observation();failure_and_fragment_bound();}
     randomized_observable_contract();
     puts("GPU ownership slices: exact byte oracle, partial supersession, CPU stores, failure, eviction and bounded fallback passed");
 }

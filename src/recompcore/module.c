@@ -42,6 +42,8 @@ struct GcnNativeModule {
     void (*set_edge)(GcnNativeModuleBoundary,void*);
     GcnNativeModuleBoundary boundary;
     void* boundary_user;
+    void (*entry_observer)(void*);
+    void* entry_user;
     GcnNativeModuleStats stats;
     bool initialized;
     const GcnFirmwareModuleApi* firmware;
@@ -52,6 +54,7 @@ struct GcnNativeModule {
     void (*report_rel_view)(void);
     int (*set_direct)(bool,const bool*,const bool*,const u32*,const u32*,CanSkip,void*);
     int (*set_direct_v3)(bool,const bool*,const bool*,const u32*,const u32*,CanSkip,void*,const BwHostSkipFast*,bool);
+    int (*set_edge_filter)(bool);
     BwHostSkipFast skip_fast;
     void (*set_gather_word)(void (*)(u64,u8));
     void (*set_gather_bytes)(void (*)(const u8*,u32));
@@ -99,10 +102,12 @@ static bool verified(GcnNativeModule* m,u32 address) {
 static bool edge(void* user,CPUState* cpu,u32 address) {
     GcnNativeModule* m=user;
     if(!verified(m,address))return true;
+    if(m->entry_observer && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return true;
     return m->boundary && m->boundary(m->boundary_user,cpu,address);
 }
 static bool can_skip(void* user,const CPUState* cpu,u32 address) {
     GcnNativeModule* m=user;
+    if(m->entry_observer && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return false;
     if(cpu!=m->cpu || !verified(m,address) || (m->boundary && m->boundary(m->boundary_user,m->cpu,address)))return false;
     m->stats.boundary_skips++;return true;
 }
@@ -257,6 +262,7 @@ static GcnNativeModule* module_open(const char* path,const char* game_id,const c
     m->set_direct=(SetDirect)symbol(m->library,"bluewake_composite_direct_calls_v2");
     m->set_direct_v3=(int(*)(bool,const bool*,const bool*,const u32*,const u32*,CanSkip,void*,const BwHostSkipFast*,bool))
         symbol(m->library,"bluewake_composite_direct_calls_v3");
+    m->set_edge_filter=(int(*)(bool))symbol(m->library,"gcnllr_module_edge_filter_v1");
     m->set_gather_word=(SetWord)symbol(m->library,"bluewake_composite_set_gather_pipe");
     m->set_gather_bytes=(SetBytes)symbol(m->library,"bluewake_composite_set_gather_pipe_bytes");
     m->set_memory=(u8*(*)(GcnNativeMemoryPrepare,void*))symbol(m->library,"gcnllr_module_memory_v1");
@@ -315,6 +321,10 @@ const GcnFirmwareServicesApi* gcn_native_module_services(GcnNativeModule* m) {
 u8* gcn_native_module_memory(GcnNativeModule* m,GcnNativeMemoryPrepare prepare,void* user) {
     return m && m->set_memory ? m->set_memory(prepare,user):NULL;
 }
+u32 gcn_native_module_memory_mode(const GcnNativeModule* m) {
+    u32 (*mode)(void)=m?(u32(*)(void))symbol(m->library,"gcnllr_module_memory_mode_v1"):NULL;
+    return mode?mode():0;
+}
 void gcn_native_module_state_loaded(GcnNativeModule* m) {
     if(!m)return;
     gcn_native_module_invalidate(m,0x80000000u,m->cpu->ram_size);
@@ -323,8 +333,17 @@ void gcn_native_module_state_loaded(GcnNativeModule* m) {
 void gcn_native_module_set_boundary(GcnNativeModule* m,GcnNativeModuleBoundary fn,void* user) {
     if(m){m->skip_fast.simple=0;m->stats.inline_boundary=false;m->boundary=fn;m->boundary_user=user;}
 }
-void gcn_native_module_set_fast_paths(GcnNativeModule* m,const GcnNativeModuleFastConfig* config) {
-    if(!m)return;
+bool gcn_native_module_watch_entry(GcnNativeModule* m,u32 address,void (*observe)(void*),void* user) {
+    if(!m || !observe || address<0x80003100u || (address&3u) || chunk(m,address)<0)return false;
+    m->skip_fast.single[0]=address;
+    m->skip_fast.single[1]=address|0x40000000u;
+    m->entry_observer=observe;
+    m->entry_user=user;
+    return true;
+}
+bool gcn_native_module_set_fast_paths(GcnNativeModule* m,const GcnNativeModuleFastConfig* config) {
+    if(!m)return true;
+    if(!config && m->set_edge_filter)m->set_edge_filter(false);
     /* Restore the original callback before direct_calls_v3 replaces it, then
      * bind this build's cooperating code view to the new flags/callback. */
     if(m->set_rel_view)m->set_rel_view(NULL,false);
@@ -354,11 +373,23 @@ void gcn_native_module_set_fast_paths(GcnNativeModule* m,const GcnNativeModuleFa
         m->set_rel_view(gcn_native_rel_view(m->rel),m->stats.inline_boundary);
     if(config)fprintf(stderr,"[system-module-fast] direct=%u gather-word=%u gather-bytes=%u sdk-provider-mask=%u inline-boundary=%u\n",
         m->stats.direct,m->stats.gather_words,m->stats.gather_bytes,m->stats.sdk_providers,m->stats.inline_boundary);
+    if(config && m->set_edge_filter) {
+        if(!m->stats.direct || !m->set_edge_filter(true)) {
+            fprintf(stderr,"[system-module-fast] selected indirect-edge filter could not start\n");
+            return false;
+        }
+        fprintf(stderr,"[system-module-fast] indirect-edge-filter=1\n");
+    }
+    return true;
 }
 bool gcn_native_module_call(GcnNativeModule* m) {
     if(!m || !verified(m,m->cpu->pc))return false;
     if(m->stats.inline_boundary && m->cpu->pc>=0x80000000u && m->cpu->pc<0x81800000u && chunk(m,m->cpu->pc)>=0)
         (void)verify_main(m);
+    /* Watched targets return through the chassis so the observation happens
+     * on actual entry, never during a readiness or return-address check. */
+    if(m->entry_observer && (m->cpu->pc==m->skip_fast.single[0] || m->cpu->pc==m->skip_fast.single[1]))
+        m->entry_observer(m->entry_user);
     if(!m->descriptor->dispatch(m->cpu,m->cpu->pc))return false;
     m->stats.calls++;return true;
 }
