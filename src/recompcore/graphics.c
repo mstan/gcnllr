@@ -62,7 +62,7 @@ static void observe_fifo_memory(GcnNativeGraphics* g,u32 offset,u32 size) {
         g->resident_pages,offset,size);
 }
 #endif
-static bool sliced_display(const GcnNativeGraphics* g) {
+static bool sliced_residency(const GcnNativeGraphics* g) {
     return (g->renderer->capabilities&
         (GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT|GCNLLR_NATIVE_GX_COPY_RANGE))!=0;
 }
@@ -72,7 +72,7 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
     const bool display=(flags&GCNLLR_NATIVE_GX_COPY_DISPLAY)!=0;
     const bool materializing=(flags&GCNLLR_NATIVE_GX_COPY_MATERIALIZING)!=0;
 #if GCNLLR_RESIDENT_SLICES
-    const bool sliced=materializing && sliced_display(g);
+    const bool sliced=materializing && sliced_residency(g);
 #else
     const bool sliced=false;
 #endif
@@ -213,7 +213,9 @@ static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
         if(g_mem_write_journal)g_mem_write_journal(at,copy->row_bytes,g_mem_write_journal_user);
     }
     const GcnResidentRows rows={copy->address,copy->row_bytes,copy->rows,copy->stride};
-    const bool sliced=(copy->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) && g->renderer && sliced_display(g);
+    const bool sliced=g->renderer && sliced_residency(g) &&
+        ((copy->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) ||
+         (g->renderer->capabilities&GCNLLR_NATIVE_GX_SLICED_TEXTURE_COPIES));
     if(!(sliced ? gcn_resident_memory_publish_slices(g->resident,copy->token,&rows,NULL) :
                  gcn_resident_memory_publish(g->resident,copy->token,&rows,NULL)))return fail(g);
     /* Ownership transferred even if the OS now rejects its protection.
@@ -602,7 +604,7 @@ static bool owns_rows(GcnNativeGraphics* g,u64 token,u32 offset,u32 row_bytes,u3
 #if !GCNLLR_RESIDENT_SLICES
     (void)g;(void)token;(void)offset;(void)row_bytes;(void)rows;(void)stride;return true;
 #else
-    if(!sliced_display(g))return true;
+    if(!sliced_residency(g))return true;
     if(stride==row_bytes) {row_bytes*=rows;rows=1;}
     for(u32 row=0;row<rows;row++) {
         u32 first,length;const u32 at=offset+row*stride;

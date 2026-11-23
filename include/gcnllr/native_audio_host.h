@@ -13,7 +13,15 @@ typedef struct GcnNativeAudioHostStats {
     char driver[32];
 } GcnNativeAudioHostStats;
 bool gcn_native_audio_host_start(bool muted,bool unpaced);
+void gcn_native_audio_host_suppress(bool suppressed);
+void gcn_native_wait_presentation(double field_seconds);
 bool gcn_native_audio_host_present(void);
+bool gcn_native_audio_host_pause(void);
+uint64_t gcn_native_audio_host_submit_ns(void);
+bool gcn_native_audio_host_discontinuity(uint32_t sample_rate);
+#ifdef GCNLLR_RECOMP_ROLLBACK
+void gcn_native_audio_host_replay(bool active,uint32_t restored_sample_rate);
+#endif
 void gcn_native_audio_host_stop(void);
 GcnNativeAudioHostStats gcn_native_audio_host_stats(void);
 /* Used by the adapted donor sink, not a product provider selector. */

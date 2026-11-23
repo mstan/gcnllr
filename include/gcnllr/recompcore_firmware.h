@@ -2,6 +2,7 @@
 #ifndef GCNLLR_RECOMPCORE_FIRMWARE_H
 #define GCNLLR_RECOMPCORE_FIRMWARE_H
 #include "core/cpu.h"
+#include "exi/exi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +22,7 @@ typedef struct GcnFirmwareConfig {
     const char* memory_card[2]; /* existing raw images; NULL means empty slot */
     const char* sram_path;      /* persistent combined RTC and SRAM image */
     u32 fixed_rtc;              /* shared cold-start epoch, or zero for normal boot */
+    bool volatile_card_a;      /* identical formatted RAM-backed Slot A */
 } GcnFirmwareConfig;
 
 typedef struct GcnFirmwareStats {
@@ -34,6 +36,21 @@ typedef struct GcnFirmwareStats {
     u64 card_flushes;
     bool persistence_failed;
 } GcnFirmwareStats;
+
+/* Console-device state for isolated profiles with volatile SRAM and empty card
+ * slots. A snapshot never contains host paths, ROM bytes, or callbacks. */
+typedef struct GcnFirmwareState {
+    GcnExiChannel channels[GCN_EXI_CHANNELS];
+    u8 sram[GCN_SRAM_SIZE_BYTES];
+    u32 rtc_counter;
+    u64 rtc_anchor_cycles,last_flush;
+    u32 rom_offset[GCN_EXI_CHANNELS],dev_pos[GCN_EXI_CHANNELS];
+    u8 op[GCN_EXI_CHANNELS],prev_cs[GCN_EXI_CHANNELS],have_cmd[GCN_EXI_CHANNELS];
+    u8 rtc_running,irq;
+} GcnFirmwareState;
+bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware*,GcnFirmwareState*);
+/* The machine restores the corresponding latched PI interrupt state. */
+bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware*,const GcnFirmwareState*);
 
 GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config);
 void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* firmware);

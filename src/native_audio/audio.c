@@ -276,3 +276,76 @@ void gcn_native_audio_destroy(GcnNativeAudio* a) {
     if(!a->failed)(void)flush(a);
     gcn_dsp_engine_destroy(a->engine);free(a);
 }
+
+enum { AUDIO_STATE_VERSION=1u, STATE_DSP_IRQ=1u, STATE_ARAM_IRQ=2u,
+       STATE_ARAM_ACTIVE=4u, STATE_ENGINE_PENDING=8u };
+typedef struct GcnNativeAudioState {
+    uint32_t version,engine_size;
+    uint32_t ai_control,ai_volume,ai_counter,ai_timing;
+    uint64_t ai_phase,cycles,owed,aram_left;
+    DolAudioDma dma;
+    uint64_t aid_events[201];
+    uint16_t aid_head,aid_count,regs[32],masks;
+    uint32_t flags;
+} GcnNativeAudioState;
+
+bool gcn_native_audio_capture(GcnNativeAudio* a,uint8_t** bytes,size_t* size) {
+    if(!bytes || !size)return false;
+    *bytes=NULL;*size=0;
+    if(!a || a->failed)return false;
+    uint8_t* dsp=NULL;size_t dsp_size=0;
+    if(!gcn_dsp_engine_capture(a->engine,&dsp,&dsp_size))return false;
+    GcnNativeAudioState state={0};
+    if(dsp_size>UINT32_MAX || dsp_size>SIZE_MAX-sizeof(state)) {free(dsp);return false;}
+    uint8_t* buffer=malloc(sizeof(state)+dsp_size);
+    if(!buffer) {free(dsp);return false;}
+    state.version=AUDIO_STATE_VERSION;state.engine_size=(uint32_t)dsp_size;
+    state.ai_control=a->ai.control;state.ai_volume=a->ai.volume;
+    state.ai_counter=a->ai.counter;state.ai_timing=a->ai.timing;state.ai_phase=a->ai.phase_x2;
+    state.cycles=a->stats.cpu_cycles;state.owed=a->owed;state.aram_left=a->aram_left;
+    state.dma=a->dma;
+    state.aid_head=a->aid_head;state.aid_count=a->aid_count;state.masks=a->masks;
+    for(unsigned i=0;i<a->aid_count;i++) {
+        const unsigned slot=(a->aid_head+i)%201u;
+        state.aid_events[slot]=a->aid_events[slot];
+    }
+    memcpy(state.regs,a->regs,sizeof(state.regs));
+    state.flags=(a->dsp_irq ? STATE_DSP_IRQ : 0u)|(a->aram_irq ? STATE_ARAM_IRQ : 0u)|
+        (a->aram_active ? STATE_ARAM_ACTIVE : 0u)|(a->engine_pending ? STATE_ENGINE_PENDING : 0u);
+    memcpy(buffer,&state,sizeof(state));
+    memcpy(buffer+sizeof(state),dsp,dsp_size);free(dsp);
+    *bytes=buffer;*size=sizeof(state)+dsp_size;
+    return true;
+}
+
+bool gcn_native_audio_restore(GcnNativeAudio* a,const uint8_t* bytes,size_t size) {
+    GcnNativeAudioState state;
+    if(!a || a->failed || !bytes || size<sizeof(state))return false;
+    memcpy(&state,bytes,sizeof(state));
+    if(state.version!=AUDIO_STATE_VERSION || !state.engine_size || state.engine_size!=size-sizeof(state) ||
+       state.aid_head>=201u || state.aid_count>201u || state.flags&~15u ||
+       ((const uint8_t*)&state.dma)[offsetof(DolAudioDma,interrupt_pending)]>1u ||
+       state.dma.work_units_per_second!=486000000u || !state.dma.work_units_per_chunk ||
+       (state.dma.sample_rate!=DOL_AUDIO_DMA_32KHZ && state.dma.sample_rate!=DOL_AUDIO_DMA_48KHZ) ||
+       (bool)(state.flags&STATE_ARAM_ACTIVE)!=(state.aram_left!=0))return false;
+    uint64_t previous=state.cycles;
+    for(unsigned i=0;i<state.aid_count;i++) {
+        const uint64_t due=state.aid_events[(state.aid_head+i)%201u];
+        if(due<=previous || due-state.cycles>200u)return false;
+        previous=due;
+    }
+    if(!gcn_dsp_engine_restore(a->engine,bytes+sizeof(state),state.engine_size))return false;
+    a->ai.control=state.ai_control;a->ai.volume=state.ai_volume;
+    a->ai.counter=state.ai_counter;a->ai.timing=state.ai_timing;a->ai.phase_x2=state.ai_phase;
+    a->stats.cpu_cycles=state.cycles;a->owed=state.owed;a->aram_left=state.aram_left;
+    a->dma=state.dma;a->aid_head=state.aid_head;a->aid_count=state.aid_count;a->masks=state.masks;
+    memcpy(a->aid_events,state.aid_events,sizeof(state.aid_events));
+    memcpy(a->regs,state.regs,sizeof(state.regs));
+    a->dsp_irq=(state.flags&STATE_DSP_IRQ)!=0;a->aram_irq=(state.flags&STATE_ARAM_IRQ)!=0;
+    a->aram_active=(state.flags&STATE_ARAM_ACTIVE)!=0;a->engine_pending=(state.flags&STATE_ENGINE_PENDING)!=0;
+    ai_irq(a,(a->ai.control&0xcu)==0xcu);
+    publish(a);
+    return true;
+}
+
+uint32_t gcn_native_audio_output_rate(const GcnNativeAudio* a) {return a->dma.sample_rate;}

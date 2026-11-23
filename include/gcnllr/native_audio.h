@@ -27,6 +27,11 @@ uint64_t gcn_native_audio_deadline(const GcnNativeAudio*);
 bool gcn_native_audio_read(GcnNativeAudio*,uint32_t address,uint8_t size,uint64_t*);
 bool gcn_native_audio_write(GcnNativeAudio*,uint32_t address,uint8_t size,uint64_t);
 GcnNativeAudioStats gcn_native_audio_stats(const GcnNativeAudio*);
+/* Current-build device state. The machine saves RAM/ARAM and owns the host
+ * audio queue. The caller frees the captured byte buffer. */
+bool gcn_native_audio_capture(GcnNativeAudio*,uint8_t** bytes,size_t* size);
+bool gcn_native_audio_restore(GcnNativeAudio*,const uint8_t* bytes,size_t size);
+uint32_t gcn_native_audio_output_rate(const GcnNativeAudio*);
 #ifdef __cplusplus
 }
 #endif

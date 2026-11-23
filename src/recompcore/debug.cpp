@@ -59,6 +59,15 @@ FILE* exclusive_file(const char* path) {
 }
 struct Client {Socket socket=invalid_socket;std::string input,output;size_t sent{};};
 Value number(u64 n) {return Value(double(n));}
+Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
+    static constexpr const char* keys[]={"thread_saves","rfi_interrupt","self_saved",
+        "self_interrupt","after_fiber_switch","foreign_interrupt"};
+    static_assert(std::size(keys)==GCN_RESUME_EVENT_COUNT);
+    Object result;
+    for(unsigned event=0;event<GCN_RESUME_EVENT_COUNT;event++)
+        result[keys[event]]=number(counts[event]);
+    return Value(result);
+}
 void close_client(Client& c) {if(c.socket!=invalid_socket)close_socket(c.socket);c=Client{};}
 bool uint_field(const Object& o,const char* key,u32 limit,u32& result,bool required=true) {
     const auto it=o.find(key);if(it==o.end())return !required;
@@ -66,6 +75,15 @@ bool uint_field(const Object& o,const char* key,u32 limit,u32& result,bool requi
     const double value=it->second.get<double>();
     if (!std::isfinite(value) || value<0 || value>limit || std::floor(value)!=value) return false;
     result=u32(value);return true;
+}
+bool mouse_axis(const Object& fields,const char* key,double limit,float& result) {
+    const auto item=fields.find(key);
+    if(item==fields.end())return true;
+    if(!item->second.is<double>())return false;
+    const double value=item->second.get<double>();
+    if(!std::isfinite(value) || std::abs(value)>limit)return false;
+    result=static_cast<float>(value);
+    return true;
 }
 const std::string* string_field(const Object& o,const char* key) {
     const auto it=o.find(key);return it!=o.end() && it->second.is<std::string>() ? &it->second.get<std::string>() : nullptr;
@@ -125,6 +143,14 @@ struct GcnNativeDebug {
     }
     Object command(const Object& r) {
         const auto* cmd=string_field(r,"cmd");if(!cmd)return error("missing cmd");
+        if (*cmd=="save_state" || *cmd=="load_state") {
+            const auto* path=string_field(r,"path");
+            if (!paused || !config.state_file || !path || path->empty() || path->find('\0')!=std::string::npos)
+                return error("state file requires a paused checkpoint-enabled play session and a path");
+            if (!config.state_file(config.user,path->c_str(),*cmd=="load_state"))
+                return error("state file operation failed");
+            return {{"ok",Value(true)}};
+        }
         if (*cmd=="request_present_capture") {
             if (!config.request_present || !config.request_present())
                 return error("composed present capture unavailable");
@@ -166,18 +192,24 @@ struct GcnNativeDebug {
             u64 begin=first ? first : last>=limit ? last-limit+1 : oldest;
             if(begin<oldest)begin=oldest;
             static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
-                "copy_ns","present_ns","audio_present_ns","debug_ns"};
+                "copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
             static_assert(sizeof(keys)/sizeof(*keys)==GCN_FRAME_PHASE_COUNT);
             picojson::array samples;
             for(u64 field=begin;field && field<=last && field-begin<limit;field++) {
                 const auto& sample=ring->samples[field%GCN_FRAME_COST_CAPACITY];
                 if(sample.field!=field)continue;
-                Object row{{"field",number(field)},{"xfb_generation",number(sample.xfb_generation)},
+                Object row{{"field",number(field)},{"time_ns",number(sample.time_ns)},
+                    {"xfb_generation",number(sample.xfb_generation)},
+                    {"disc_io_ns",number(sample.disc_io_ns)},
+                    {"audio_submit_ns",number(sample.work.audio_submit_ns)},
                     {"fifo_bytes",number(sample.work.fifo_bytes)},
                     {"draws",number(sample.work.draws)},{"display_copies",number(sample.work.display_copies)},
                     {"texture_copies",number(sample.work.texture_copies)},
                     {"resident_materializations",number(sample.work.resident_materializations)},
-                    {"gx_readback_ns",number(sample.work.gx_readback_ns)}};
+                    {"gx_readback_ns",number(sample.work.gx_readback_ns)},
+                    {"sampled_resumes",number(sample.work.sampled_resumes)},
+                    {"resume_sample_ns",number(sample.work.resume_sample_ns)},
+                    {"native_resume",native_resume_counts(sample.work.native_resume)}};
                 for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++)
                     row[keys[phase]]=number(sample.phase_ns[phase]);
                 samples.emplace_back(row);
@@ -208,6 +240,12 @@ struct GcnNativeDebug {
             result["paused"]=Value(paused);
             result["pi_cause"]=number(s.pi_cause);result["pi_mask"]=number(s.pi_mask);
             result["vi_interrupts"]=number(s.vi_interrupts);result["external_interrupts"]=number(s.external_interrupts);
+            result["native_resume"]=native_resume_counts(s.native_resume);
+            if(s.rollback_active) {
+                result["rollback"]=Value(Object{{"tick",number(s.rollback_tick)},
+                    {"confirmed",number(s.rollback_confirmed)},{"desyncs",number(s.rollback_desyncs)},
+                    {"held",Value(s.rollback_held)}});
+            }
             result["last_interrupt"]=number(s.last_interrupt);
             result["draws"]=number(s.draws);result["presents"]=number(s.presents);result["xfb_generation"]=number(s.xfb_generation);
             result["resident_copies"]=number(s.resident_copies);
@@ -217,6 +255,10 @@ struct GcnNativeDebug {
             result["resident_texture_hits"]=number(s.resident_texture_hits);
             result["resident_texture_materializations"]=number(s.resident_texture_materializations);
             result["resident_texture_incompatible"]=number(s.resident_texture_incompatible);
+        } else if(*cmd=="disc_state") {
+            result["reads"]=number(s.disc_reads);
+            result["last_offset"]=number(s.last_disc_offset);result["last_size"]=number(s.last_disc_size);
+            result["fields"]=number(s.fields);
         } else if(*cmd=="present_state") {
             result["fields"]=number(s.fields);result["presents"]=number(s.presents);result["draws"]=number(s.draws);
             result["xfb_generation"]=number(s.xfb_generation);
@@ -275,6 +317,10 @@ struct GcnNativeDebug {
             }
             if(!config.write_ram(config.user,offset,bytes.data(),length))return error("RAM write failed");
             result["wrote"]=number(length);
+        } else if(*cmd=="netplay_hold") {
+            u32 tick=0;
+            if(!config.rollback_hold || !uint_field(r,"tick",UINT32_MAX,tick) ||
+               !config.rollback_hold(config.user,tick))return error("netplay hold could not be set");
         } else if(*cmd=="fullscreen") {
             const auto enabled=r.find("enabled");
             if (!config.fullscreen || enabled==r.end() || !enabled->second.is<bool>() ||
@@ -284,6 +330,19 @@ struct GcnNativeDebug {
             if(!config.resize_window || !uint_field(r,"width",16384,width) ||
                !uint_field(r,"height",16384,height) || width<64 || height<64 ||
                !config.resize_window(config.user,width,height))return error("window resize failed");
+        } else if(*cmd=="set_keyboard_mouse" || *cmd=="clear_keyboard_mouse") {
+            u32 port=0;
+            if(!config.keyboard_mouse || !uint_field(r,"port",3,port))
+                return error("keyboard/mouse observation is unavailable");
+            GcnllrKeyboardMouseInput input{};
+            float visor=0;
+            if(!mouse_axis(r,"yaw",3.2,input.yaw) || !mouse_axis(r,"pitch",3.2,input.pitch) ||
+               !mouse_axis(r,"strafe",1,input.strafe) || !mouse_axis(r,"visor_step",1,visor) ||
+               std::floor(visor)!=visor)
+                return error("invalid keyboard/mouse input");
+            input.visor_step=static_cast<int32_t>(visor);
+            if(!config.keyboard_mouse(config.user,port,*cmd=="set_keyboard_mouse" ? &input : nullptr))
+                return error("could not set keyboard/mouse input");
         } else if(*cmd=="clear_controller") {
             u32 port=0;
             if (!config.controller || !uint_field(r,"port",3,port) ||

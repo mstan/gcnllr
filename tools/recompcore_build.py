@@ -264,10 +264,10 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False) -> Path:
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
-    if netplay and (not function_manifest or graphics!='aurora'):
-        raise ValueError('Netplay requires a function-native title with Aurora graphics')
+    if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
+        raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
@@ -275,7 +275,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if firmware_sampler=='native' and firmware_services not in ('native-gx','native-gx-inline'):
         raise ValueError('Native sampler requires the verified native GX caller provider')
     if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
-    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' else 'packet'
+    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and not game_state else 'packet'
     if gx_one_copy and (not gpu_frame_packets or protected_xfb_memory or render_pipeline!='retail'):
         raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
     if gpu_frame_packets and not gpu_owned_textures:
@@ -294,7 +294,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if compiled_surfaces and render_pipeline!='retail':raise ValueError('Prepared surfaces require the Aurora retail renderer')
     if direct_display_copy and (graphics!='aurora' or resident_xfb or gx_submission!='segmented'):
         raise ValueError('Direct display copies require eager Aurora graphics')
-    if render_pipeline=='retail':fifo_worker=False
+    if render_pipeline=='retail' or game_state:fifo_worker=False
     else:vertex_preparation='reference'
     if render_pipeline not in ('packet','retail'):raise ValueError('Unknown render pipeline')
     if render_pipeline=='retail' and graphics!='aurora':raise ValueError('Native retail pipeline requires Aurora')
@@ -431,6 +431,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_COPY_OWNER='+copy_owner,
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
+    configure.append('-DGCNLLR_NATIVE_THP_VIDEO='+('ON' if native_thp_video else 'OFF'))
+    configure.append('-DGCNLLR_GAME_STATE='+('ON' if game_state else 'OFF'))
     configure.extend(('-DGCNLLR_RECOMP_NETPLAY='+('ON' if netplay else 'OFF'),
                       '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
     if function_manifest:
@@ -482,12 +484,18 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
             'function_stack_spans':function_stack_spans,
+            'native_thp_video':native_thp_video,
+            'game_state':game_state,
             'render_pipeline':render_pipeline,
             'vertex_preparation':vertex_preparation,'compiled_surfaces':compiled_surfaces,'persistent_geometry':persistent_geometry,'direct_display_copy':direct_display_copy,
             'firmware_sampler':firmware_sampler,
             'gx_submission':gx_submission,
             'scanout_interpolation':graphics=='aurora' and gx_submission=='queued',
+            'fixed_display_aspect':graphics=='aurora',
+            'keyboard_mouse':graphics=='aurora' and bool(function_manifest and
+                'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE ' in function_manifest.read_text(encoding='utf-8')),
             'netplay':netplay,
+            'netplay_input_replay':netplay and not game_state,
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',
@@ -588,11 +596,13 @@ def main():
     parser.add_argument('--native-pipeline',action='store_true',help='Experimental consolidated draw and FIFO ingress provider')
     parser.add_argument('--netplay',action='store_true',help='Build the shared Recomp Net delay-sync provider')
     parser.add_argument('--recomp-net-root',type=Path,help='Use a local Recomp Net checkout with startup profile negotiation')
+    parser.add_argument('--native-thp-video', action='store_true', help='Use the host THP decoder at verified title call sites')
+    parser.add_argument('--game-state', action='store_true', help='Build current-build block-native checkpoints')
     args = parser.parse_args()
     if args.jobs < 1: parser.error('jobs must be positive')
     print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
         direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
-        function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root))
+        function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,game_state=args.game_state))
 
 
 if __name__ == '__main__': main()

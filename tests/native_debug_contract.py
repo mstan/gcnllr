@@ -62,10 +62,14 @@ try:
             time.sleep(.005)
         assert replay['tick']==last_tick+2 and replay['applied']==1,replay
         assert call('read_ram',addr=44,len=8)['data']=='0280000100000000'
-        frame=call('execution_state')['fields']
+        execution=call('execution_state')
+        frame=execution['fields']
+        assert execution['native_resume']['self_saved']==frame*4
         costs=call('frame_costs',first_field=frame-1,limit=2)
         assert costs['last_available']==frame and [row['field'] for row in costs['samples']]==[frame-1,frame]
         assert all(row['guest_ns']==100 and row['draws']==2 for row in costs['samples'])
+        assert all(row['native_resume']['self_saved']==4 and row['native_resume']['rfi_interrupt']==0
+                   and row['sampled_resumes']==1 and row['resume_sample_ns']==75 for row in costs['samples'])
         assert not call('frame_costs',limit=0)['ok']
         with tempfile.TemporaryDirectory(prefix='gcnllr-debug-') as directory:
             path=Path(directory)/'frame.ppm';capture=call('screenshot',path=str(path))

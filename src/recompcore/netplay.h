@@ -6,31 +6,52 @@
 #include "recomp_net/session.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 
 typedef struct GcnNetplay {
     RNetSession* session;
     GcnllrPad local_pad;
     GcnllrPad pads[4];
+    GcnllrKeyboardMouseInput local_mouse, mouse[4];
+    unsigned char mouse_slots;
     unsigned char ports[4];
     unsigned char count, local_slot;
+    unsigned char aspect_width, aspect_height;
     bool local_override;
+    bool local_mouse_enabled;
+    FILE* input_recording;
+    FILE* input_playback;
 } GcnNetplay;
+
+static inline bool gcn_netplay_active(const GcnNetplay* net) {
+    return net->session || net->input_playback;
+}
 
 typedef struct GcnNetplayView {
     unsigned x, y, columns, rows;
+    unsigned trim_lines;
 } GcnNetplayView;
+
+static inline GcnllrPad gcn_netplay_neutral_pad(void) {
+    return (GcnllrPad){.stick_x=128,.stick_y=128,.substick_x=128,.substick_y=128};
+}
 
 typedef uint32_t (*GcnNetplayReadWord)(void* context, uint32_t address);
 /* Title bindings run only at the generated draw observation entry. */
 GcnNetplayView gcn_netplay_title_view(const GcnNetplay*, GcnNetplayReadWord,
                                      void* context, uint32_t self, uint32_t flags);
 
-bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7]);
+bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],bool blank_card,
+                      const char* record_path,const char* playback_path);
 void gcn_netplay_close(GcnNetplay*);
 /* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
 int gcn_netplay_ready(GcnNetplay*);
+/* Admission also returns 2 at the end of a local recording. */
 int gcn_netplay_admit(GcnNetplay*);
 void gcn_netplay_advance(GcnNetplay*);
 void gcn_netplay_wait(GcnNetplay*);
+#ifdef GCNLLR_RECOMP_ROLLBACK
+bool gcn_netplay_pump(GcnNetplay*);
+#endif
 
 #endif

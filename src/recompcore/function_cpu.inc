@@ -9,6 +9,48 @@ extern const size_t dr_native_dol_code_count;
 extern const DrNativeRelCode* const dr_native_rel_codes[];
 extern const size_t dr_native_rel_code_count;
 
+bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
+                               GcnllrKeyboardMouseInput* output) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    GcnNativeMachine* m=native->host;
+#ifdef GCNLLR_NATIVE_DEBUG
+    if(m->keyboard_mouse_overrides&(1u<<port)) {
+        GcnllrKeyboardMouseInput* sample=&m->keyboard_mouse_inputs[port];
+        *output=*sample;
+        if(consume&GCNLLR_MOUSE_TAKE_AIM)sample->yaw=sample->pitch=0;
+        if(consume&GCNLLR_MOUSE_TAKE_VISOR)sample->visor_step=0;
+        return true;
+    }
+#endif
+#ifdef GCNLLR_RECOMP_NETPLAY
+    GcnNetplay* net=&m->netplay;
+    if(gcn_netplay_active(net)) {
+        // Arm the selected local device from gameplay, then consume only the
+        // input published for this simulation tick, including for the owner.
+        if(!net->input_playback && port==net->ports[net->local_slot] && !net->local_override) {
+            GcnllrKeyboardMouseInput local;
+            gcnllr_native_gx_keyboard_mouse(0,consume & (GCNLLR_MOUSE_NO_ACTIVATE |
+                                           GCNLLR_MOUSE_COMBAT | GCNLLR_MOUSE_MORPH_BALL),&local);
+        }
+        for(unsigned slot=0;slot<net->count;++slot) {
+            if(net->ports[slot]!=port || !(net->mouse_slots&(1u<<slot)))continue;
+            GcnllrKeyboardMouseInput* sample=&net->mouse[slot];
+            *output=*sample;
+            if(consume&GCNLLR_MOUSE_TAKE_AIM)sample->yaw=sample->pitch=0;
+            if(consume&GCNLLR_MOUSE_TAKE_VISOR)sample->visor_step=0;
+            return true;
+        }
+        return false;
+    }
+#endif
+    return !(m->controller_overrides&(1u<<port)) &&
+        gcnllr_native_gx_keyboard_mouse(port,consume,output);
+#else
+    (void)native; (void)port; (void)consume; (void)output;
+    return false;
+#endif
+}
+
 enum {
     FUNCTION_EXTERNAL_VECTOR = 0x500u,
     FUNCTION_DECREMENTER_VECTOR = 0x900u,
@@ -22,7 +64,6 @@ enum {
 typedef struct GcnNativeInterruptFrame {
     struct GcnNativeInterruptFrame* previous;
     u32 pc, context;
-    jmp_buf returned;
 } GcnNativeInterruptFrame;
 
 static _Noreturn void function_leave(GcnNativeMachine*);
@@ -42,6 +83,59 @@ static u8* function_ram(GcnNativeMachine* m, u32 offset, u32 size) {
     u8* bytes=m->cpu->ram+offset;
     return gcn_native_memory_prepare_pointer(m->cpu->ram,m->cpu->ram_size,bytes,size,false)
         ? bytes : NULL;
+}
+
+#ifdef GCNLLR_NATIVE_THP_VIDEO
+typedef struct GcnThpOutput {
+    GcnNativeMachine* machine;
+    const u32* addresses;
+} GcnThpOutput;
+
+static u8* function_thp_span(GcnNativeMachine* m,u32 address,u32 bytes,bool write) {
+    u32 offset;
+    u8* ptr=get_ram_ptr(m->cpu,address,bytes,&offset);
+    if(!ptr || offset>m->cpu->ram_size || bytes>m->cpu->ram_size-offset ||
+       ptr!=m->cpu->ram+offset)return NULL;
+    if(!write)return function_ram(m,offset,bytes);
+    return image_writing(m,offset,bytes) && dma_memory_written(m,offset,bytes) ? ptr : NULL;
+}
+
+static u8* function_thp_plane(void* user,unsigned plane,u32 bytes) {
+    GcnThpOutput* output=user;
+    return function_thp_span(output->machine,output->addresses[plane],bytes,true);
+}
+
+void dr_native_thp_video(DrNativeCpu* native,u32 guest_length) {
+    GcnNativeMachine* m=native->host;
+    const u8* length=function_thp_span(m,guest_length,4,false);
+    if(!length)function_unsupported(native,native->lr-4u,guest_length);
+    const u32 bytes=dr_native_read_be(length,4);
+    const u8* packet=function_thp_span(m,native->gpr[3],bytes,false);
+    if(!packet || !bytes)function_unsupported(native,native->lr-4u,native->gpr[3]);
+    if(!m->thp_video)m->thp_video=gcn_thp_video_open();
+    GcnThpOutput output={m,native->gpr+4};
+    if(!gcn_thp_video_decode(m->thp_video,packet,bytes,function_thp_plane,&output))
+        function_unsupported(native,native->lr-4u,native->gpr[3]);
+    native->gpr[3]=0;
+}
+#endif
+
+static void function_resume_landed(DrNativeCpu* native) {
+    GcnNativeMachine* m=native->host;
+    m->function_resume_ticks+=gcn_frame_now()-m->function_resume_started;
+    ++m->function_resume_samples;
+    native->resume_landed=NULL;
+}
+
+static void function_resume(GcnNativeMachine* m,void* continuation,GcnNativeResumeEvent event) {
+    DrNativeCpu* native=&m->function_cpu;
+    if(!continuation || native->resume)function_unsupported(native,m->cpu->pc,0);
+    ++m->function_resume_events[event];
+    if((++m->function_resume_serial&63u)==0) {
+        m->function_resume_started=gcn_frame_now();
+        native->resume_landed=function_resume_landed;
+    }
+    native->resume=continuation;
 }
 
 #include "function_threads.inc"
@@ -195,17 +289,15 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     memcpy(floating,native->fpr,sizeof(floating));
     const u32 fpscr=native->fpscr;
     m->function_interrupt=&frame;
-    bool resumed;
-    DR_NATIVE_CAPTURE_CONTEXT(frame.returned,resumed);
-    if(!resumed) {
-        cpu->exception=0;
-        cpu->msr|=PPC_MSR_IR|PPC_MSR_DR;
-        native->gpr[3]=exception;
-        native->gpr[4]=context_address;
-        native->gpr[5]=handler;
-        dr_native_linked(native,pc,handler)(native,m->function_memory.base);
-        function_unsupported(native,pc,handler);
-    }
+    cpu->exception=0;
+    cpu->msr|=PPC_MSR_IR|PPC_MSR_DR;
+    native->gpr[3]=exception;
+    native->gpr[4]=context_address;
+    native->gpr[5]=handler;
+    dr_native_linked(native,pc,handler)(native,m->function_memory.base);
+    if(native->resume!=&frame)function_unsupported(native,pc,handler);
+    native->resume=NULL;
+    if(native->resume_landed)native->resume_landed(native);
     m->function_interrupt=frame.previous;
     memcpy(native->fpr,floating,sizeof(floating));
     native->fpscr=fpscr;
@@ -224,6 +316,10 @@ static void function_debug_pump(DrNativeCpu* native) {
     }
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEBUG);
     gcn_native_debug_pump(m->debug);
+    if(gcn_native_debug_paused(m->debug) && !gcn_native_audio_host_pause()) {
+        m->failed=true;
+        function_leave(m);
+    }
     while(gcn_native_debug_paused(m->debug) && !gcn_native_debug_quit(m->debug)) {
         gcn_native_debug_idle();
         gcn_native_debug_pump(m->debug);
@@ -236,6 +332,42 @@ static void function_debug_pump(DrNativeCpu* native) {
 }
 
 #endif
+
+float dr_native_netplay_render_aspect(const DrNativeCpu* native) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    const GcnNetplay* net=&((const GcnNativeMachine*)native->host)->netplay;
+    if(gcn_netplay_active(net))return (float)net->aspect_width/net->aspect_height;
+#else
+    (void)native;
+#endif
+    return 0.f;
+}
+
+float dr_native_netplay_intro_aspect(const DrNativeCpu* native) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    const GcnNativeMachine* m=native->host;
+    if(m->netplay_view.trim_lines)return dr_native_netplay_render_aspect(native);
+#else
+    (void)native;
+#endif
+    return 0.f;
+}
+
+bool dr_native_netplay_view_framing(DrNativeCpu* native,float scale,float anchor_x,float anchor_y) {
+#if defined(GCNLLR_RECOMP_NETPLAY) && defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    GcnNativeMachine* m=native->host;
+    if(!gcn_netplay_active(&m->netplay) || m->netplay_view.rows<2)return false;
+    if(!gcn_native_graphics_flush_gather(&m->graphics) ||
+       !gcnllr_native_gx_view_framing(scale,anchor_x,anchor_y)) {
+        m->failed=true;
+        function_leave(m);
+    }
+    return true;
+#else
+    (void)native;(void)scale;(void)anchor_x;(void)anchor_y;
+    return false;
+#endif
+}
 
 #ifdef GCNLLR_RECOMP_NETPLAY
 static u32 netplay_read_word(void* context,u32 address) {
@@ -258,22 +390,62 @@ static void netplay_observe_overlay(GcnNativeMachine* m,bool begin) {
         return;
     }
     if(!gcn_native_graphics_flush_gather(&m->graphics) ||
-       !gcnllr_native_gx_overlay_layout(view.columns,view.rows,tiles,width,height))
+       !gcnllr_native_gx_overlay_layout(view.columns,view.rows,tiles,width,height,
+                                       (float)m->netplay.aspect_width/m->netplay.aspect_height))
         m->failed=true;
     m->netplay_overlay=begin;
 }
 #endif
 
-#if defined(GCNLLR_NATIVE_DEBUG) || defined(GCNLLR_RECOMP_NETPLAY)
+#ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
+bool dr_native_scoreboard_draw(const DrNativeCpu* native) {
+    return ((const GcnNativeMachine*)native->host)->function_scoreboard_draw;
+}
+
+float dr_native_netplay_scoreboard_aspect(const DrNativeCpu* native,bool* grid) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    const GcnNativeMachine* m=native->host;
+    if(m->netplay_overlay) {
+        if(grid)*grid=m->netplay_view.columns==2;
+        return dr_native_netplay_render_aspect(native);
+    }
+#else
+    (void)native;(void)grid;
+#endif
+    return 0.f;
+}
+
+void dr_native_netplay_scoreboard_split(DrNativeCpu* native,float split,float shift) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    GcnNativeMachine* m=native->host;
+    if(m->netplay_overlay &&
+       (!gcn_native_graphics_flush_gather(&m->graphics) || !gcnllr_native_gx_overlay_split(split,shift))) {
+        m->failed=true;
+        function_leave(m);
+    }
+#else
+    (void)native;(void)split;(void)shift;
+#endif
+}
+#endif
+
+#if defined(GCNLLR_NATIVE_DEBUG) || defined(GCNLLR_RECOMP_NETPLAY) || defined(GCNLLR_NETPLAY_OVERLAY_ENTRY)
 static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
+#ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
+    if((pc&~1u)==GCNLLR_NETPLAY_OVERLAY_ENTRY) {
+        m->function_scoreboard_draw=(pc&1u)==0;
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if((pc&~1u)==GCNLLR_NETPLAY_OVERLAY_ENTRY && m->netplay.session) {
-        netplay_observe_overlay(m,!(pc&1u));
-        if(m->failed)function_leave(m);
+        if(gcn_netplay_active(&m->netplay)) {
+            netplay_observe_overlay(m,m->function_scoreboard_draw);
+            if(m->failed)function_leave(m);
+        }
+#endif
         return;
     }
-    if(pc==GCNLLR_NETPLAY_VIEW_ENTRY && m->netplay.session) {
+#endif
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(pc==GCNLLR_NETPLAY_VIEW_ENTRY && gcn_netplay_active(&m->netplay)) {
         m->netplay_view=gcn_netplay_title_view(&m->netplay,netplay_read_word,m,
                                                native->gpr[3],native->gpr[4]);
         m->netplay_view_field=gcn_vi_get_field_count();
@@ -291,7 +463,7 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     }
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(m->netplay.session) {
+    if(gcn_netplay_active(&m->netplay)) {
         /* A title-side input boundary runs outside the nested VI/SI device
          * callbacks, so peer waits can service the window and debugger. */
         netplay_pads(m);
@@ -345,6 +517,41 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
         function_service(native,pc);
         now=(u32)m->cpu->timebase;
     }
+}
+
+/* The caller has proved this is a frame slot wait. Other runnable threads use
+ * the original SDK scheduling path. Only an idle main thread advances time
+ * straight to the next real device event or the existing abort deadline. */
+bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
+                              u32 pending_slots,u32 aborted,u64 started) {
+    GcnNativeMachine* m=native->host;
+    if(m->function_interrupt || !(m->cpu->msr&PPC_MSR_EE))return false;
+    const u8* current_context=function_ram(m,0xd4u,4);
+    const u8* current_thread=function_ram(m,0xe4u,4);
+    if(!current_context || !current_thread || !dr_native_read_be(current_thread,4) ||
+       dr_native_read_be(current_context,4)!=dr_native_read_be(current_thread,4))return false;
+    const u8* queue=function_ram(m,ready_queue&0x1fffffffu,4);
+    const u8* pending=function_ram(m,pending_slots&0x1fffffffu,4);
+    const u8* stop=function_ram(m,aborted&0x1fffffffu,1);
+    const u8* bus_clock=function_ram(m,0xf8u,4);
+    if(!queue || !pending || !stop || !bus_clock)
+        function_unsupported(native,pc,pending_slots);
+    const u64 abort_ticks=(u64)(dr_native_read_be(bus_clock,4)/4000u)*250u;
+    if(!abort_ticks)function_unsupported(native,pc,0xf8u);
+    if(dr_native_read_be(queue,4))return false;
+
+    ++m->function_waits;
+    function_service(native,pc);
+    while(!native->resume && (s32)dr_native_read_be(pending,4)>0 && !*stop) {
+        const u64 elapsed=m->cpu->timebase-started;
+        if(elapsed>=abort_ticks)return true;
+        if(!(m->cpu->msr&PPC_MSR_EE) || dr_native_read_be(queue,4))return false;
+        const u64 deadline=machine_device_deadline(m);
+        const u64 until_abort=(abort_ticks-elapsed)*12u-m->clock_registers.remainder;
+        function_advance_time(m,deadline<until_abort ? (deadline ? deadline : 1u) : until_abort);
+        function_service(native,pc);
+    }
+    return true;
 }
 
 static void function_limit_deadline(GcnNativeMachine* m, DrNativeCpu* native) {
@@ -488,10 +695,14 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
         ppc_rfi(m->cpu,pc);
         if(m->cpu->exception)function_unsupported(native,pc,m->cpu->exception);
         if(m->function_interrupt && m->cpu->pc==m->function_interrupt->pc &&
-           function_context_address(m)==m->function_interrupt->context)
-            dr_native_resume_context(m->function_interrupt->returned);
-        if(pc==dr_native_thread_load_rfi && (m->function_thread || m->function_interrupt))
+           function_context_address(m)==m->function_interrupt->context) {
+            function_resume(m,m->function_interrupt,GCN_RESUME_RFI_INTERRUPT);
+            return 0;
+        }
+        if(pc==dr_native_thread_load_rfi && (m->function_thread || m->function_interrupt)) {
             function_thread_switch(native,pc);
+            return 0;
+        }
         if(m->cpu->pc==(native->lr&~3u))break;
         /* OS memory setup enters a complete MEM1 function in real mode.
          * Other continuations need a dedicated native context binding. */
@@ -581,8 +792,11 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay)m->function_cpu.observe_entry=function_observe_entry;
 #endif
+#ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
+    if(m->pixel_aspect_address)m->function_cpu.observe_entry=function_observe_entry;
+#endif
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(m->netplay.session)m->function_cpu.observe_entry=function_observe_entry;
+    if(gcn_netplay_active(&m->netplay))m->function_cpu.observe_entry=function_observe_entry;
 #endif
     memcpy(m->function_cpu.gpr,m->cpu->gpr,sizeof(m->function_cpu.gpr));
     m->function_cpu.lr=m->cpu->lr;m->function_cpu.ctr=m->cpu->ctr;
@@ -592,16 +806,8 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         m->function_cpu.fpr[i].lane[0]=m->cpu->fpr[i];
         m->function_cpu.fpr[i].lane[1]=m->cpu->ps1[i];
     }
-#if defined(DR_NATIVE_COMPACT_CONTEXT) && defined(GCNLLR_COMPACT_CONTEXT_BINDINGS)
-    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY policy={0};
-    dr_native_use_compact_context=!getenv("GCNLLR_TEST_CRT_CONTEXT") &&
-        GetProcessMitigationPolicy(GetCurrentProcess(),ProcessUserShadowStackPolicy,&policy,sizeof(policy)) &&
-        !policy.EnableUserShadowStack && !policy.SetContextIpValidation;
-    fprintf(stderr,"[system-function-context] provider=%s\n",
-            dr_native_use_compact_context ? "compact" : "CRT");
-#endif
     m->function_running=true;
-    m->title_entered=true;
+    begin_title_presentation(m);
 #if !GCNLLR_NATIVE_VIDEO_READS
     gcn_vi_set_si_poll_schedule(&m->video,&m->peripherals.si.next_poll_halfline);
 #if GCNLLR_INDEPENDENT_SERVICES
@@ -613,6 +819,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_GUEST);
     if(setjmp(m->function_exit)==0) {
         linked[offset/4u](&m->function_cpu,m->function_memory.base);
+        if(m->function_cpu.resume)function_unsupported(&m->function_cpu,m->cpu->pc,0);
         function_clock_commit(m,NATIVE_TIME_SHUTDOWN);
     }
     gcn_frame_phase(&m->frame_cost,previous);
@@ -632,6 +839,19 @@ static bool function_cpu_run(GcnNativeMachine* m) {
             (unsigned long long)m->external_interrupts,(unsigned long long)m->clock_registers.deliveries,
             (unsigned long long)rel.bindings,(unsigned long long)rel.verifications,
             (unsigned long long)m->function_waits,(unsigned long long)m->function_switches);
+    fprintf(stderr,"[system-function-resume] saves=%llu rfi_interrupt=%llu self_saved=%llu self_interrupt=%llu after_fiber_switch=%llu foreign_interrupt=%llu\n",
+            (unsigned long long)m->function_resume_events[GCN_RESUME_THREAD_SAVE],
+            (unsigned long long)m->function_resume_events[GCN_RESUME_RFI_INTERRUPT],
+            (unsigned long long)m->function_resume_events[GCN_RESUME_SELF_SAVED],
+            (unsigned long long)m->function_resume_events[GCN_RESUME_SELF_INTERRUPT],
+            (unsigned long long)m->function_resume_events[GCN_RESUME_AFTER_FIBER_SWITCH],
+            (unsigned long long)m->function_resume_events[GCN_RESUME_FOREIGN_INTERRUPT]);
+    for(unsigned i=0;i<sizeof(m->function_save_callers)/sizeof(m->function_save_callers[0]);i++) {
+        if(m->function_save_callers[i].samples)
+            fprintf(stderr,"[system-native-thread-save] caller=%08X parent=%08X samples=%llu period=4096\n",
+                m->function_save_callers[i].caller,m->function_save_callers[i].parent,
+                (unsigned long long)m->function_save_callers[i].samples);
+    }
     gcn_native_rel_destroy(m->function_rels);
     m->function_rels=NULL;
     m->function_rel_sections=NULL;

@@ -134,6 +134,12 @@ captured-page discovery is not a substitute for complete title REL support.
 
 ## Run and inspect
 
+Native game launches skip the GameCube BIOS picture and audio by default.
+The normal firmware setup and retail disc loader still run. Set
+`GCNLLR_SHOW_BIOS=1` before launching a game, or pass `--show-bios` to
+`gcnllr-native-reset`, to see the full logo sequence. The standalone BIOS
+diagnostic still displays the BIOS by default.
+
 ```powershell
 # Automated reference run: muted, no foreground window, localhost diagnostics
 py -3 tools/gcnllr.py run reference --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/firmware --session menu --duration 120

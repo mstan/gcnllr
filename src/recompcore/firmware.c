@@ -98,7 +98,8 @@ static void persist_sram(void* user) {
 
 GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config) {
     if (!config || !config->cpu || !config->cpu->ram ||
-        !config->scrambled_ipl || config->ipl_size != 0x200000u) return NULL;
+        !config->scrambled_ipl || config->ipl_size != 0x200000u ||
+        (config->volatile_card_a && config->memory_card[0])) return NULL;
     GcnRecompcoreFirmware* f = calloc(1, sizeof(*f));
     if (!f) return NULL;
     f->config = *config;
@@ -136,8 +137,11 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     gcn_exi_set_irq(&f->exi, irq, f);
     f->exi.trace_card = trace_card;
     f->exi.trace_user = f;
-    for(u32 slot=0;slot<2;slot++)if(config->memory_card[slot]) {
-        f->cards[slot]=gcn_native_card_open(config->memory_card[slot]);
+    for(u32 slot=0;slot<2;slot++) {
+        const bool blank=slot==0 && config->volatile_card_a;
+        if(!blank && !config->memory_card[slot])continue;
+        f->cards[slot]=blank ? gcn_native_card_open_volatile_blank() :
+            gcn_native_card_open(config->memory_card[slot]);
         if(!f->cards[slot]){gcn_recompcore_firmware_destroy(f);return NULL;}
         GcnMemcard* device=gcn_native_card_device(f->cards[slot]);
         card_flash_id(&f->exi,slot,device->data);
@@ -162,7 +166,7 @@ bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool forc
     if(f->stats.persistence_failed)return false;
     if(!force && cycles-f->last_flush<486000000ull)return true;
     f->last_flush=cycles;
-    for(u32 slot=0;slot<2;slot++)if(f->cards[slot] && gcn_native_card_device(f->cards[slot])->dirty) {
+    for(u32 slot=0;slot<2;slot++)if(f->config.memory_card[slot] && gcn_native_card_device(f->cards[slot])->dirty) {
         if(!gcn_native_card_flush(f->cards[slot])){f->stats.persistence_failed=true;return false;}
         f->stats.card_flushes++;
     }
@@ -171,6 +175,57 @@ bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool forc
         persist_sram(f);
     }
     return !f->stats.persistence_failed;
+}
+
+static bool volatile_profile(const GcnRecompcoreFirmware* f) {
+    return f && !f->config.sram_path && !f->cards[0] && !f->cards[1] &&
+        !f->stats.persistence_failed;
+}
+
+bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware* f,GcnFirmwareState* state) {
+    if(!state || !volatile_profile(f))return false;
+    const GcnExi* exi=&f->exi;
+    memset(state,0,sizeof(*state));
+    memcpy(state->channels,exi->channels,sizeof(state->channels));
+    memcpy(state->sram,exi->sram,sizeof(state->sram));
+    memcpy(state->rom_offset,exi->rom_offset,sizeof(state->rom_offset));
+    memcpy(state->dev_pos,exi->dev_pos,sizeof(state->dev_pos));
+    memcpy(state->prev_cs,exi->prev_cs,sizeof(state->prev_cs));
+    for(u32 channel=0;channel<GCN_EXI_CHANNELS;channel++) {
+        state->op[channel]=(u8)exi->op[channel];
+        state->have_cmd[channel]=(u8)exi->have_cmd[channel];
+    }
+    state->rtc_counter=exi->rtc.counter;
+    state->rtc_anchor_cycles=exi->rtc.anchor_cycles;
+    state->rtc_running=exi->rtc.running!=0;
+    state->last_flush=f->last_flush;
+    state->irq=(u8)f->irq;
+    return true;
+}
+
+bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware* f,const GcnFirmwareState* state) {
+    if(!state || !volatile_profile(f) || state->rtc_running>1 || state->irq>1)return false;
+    for(u32 channel=0;channel<GCN_EXI_CHANNELS;channel++) {
+        if(state->op[channel]>GCN_EXI_OP_SRAM_WRITE || state->prev_cs[channel]>7 ||
+            state->have_cmd[channel]>1)return false;
+    }
+    GcnExi* exi=&f->exi;
+    memcpy(exi->channels,state->channels,sizeof(state->channels));
+    memcpy(exi->sram,state->sram,sizeof(state->sram));
+    memcpy(exi->rom_offset,state->rom_offset,sizeof(state->rom_offset));
+    memcpy(exi->dev_pos,state->dev_pos,sizeof(state->dev_pos));
+    memcpy(exi->prev_cs,state->prev_cs,sizeof(state->prev_cs));
+    for(u32 channel=0;channel<GCN_EXI_CHANNELS;channel++) {
+        exi->op[channel]=state->op[channel];
+        exi->have_cmd[channel]=state->have_cmd[channel];
+    }
+    exi->rtc.counter=state->rtc_counter;
+    exi->rtc.anchor_cycles=state->rtc_anchor_cycles;
+    exi->rtc.running=state->rtc_running;
+    f->last_flush=state->last_flush;
+    exi->irq_level=state->irq;
+    f->irq=state->irq!=0;
+    return true;
 }
 
 void gcn_recompcore_firmware_reset_cpu(GcnRecompcoreFirmware* f) {

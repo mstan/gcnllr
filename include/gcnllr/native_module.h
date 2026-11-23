@@ -33,6 +33,10 @@ typedef struct GcnNativeModuleFastConfig {
 /* Select and initialize the donor's fixed CPU/MEM1 storage BEFORE reset.
  * Loads native code only. Never installs guest DOL/REL bytes or boot globals. */
 GcnNativeModule* gcn_native_module_open(const char* absolute_path,const char game_id[6]);
+/* An embedded title can use a BIOS-only owner for the same CPU and MEM1.
+ * A module carrying title code must still match the mounted title. */
+GcnNativeModule* gcn_native_module_open_for_embedded_title(const char* absolute_path,
+    const char game_id[6],const char* ipl_sha256);
 /* No mounted title is required for a firmware-bearing module. Its exact IPL,
  * CPU ABI and physical memory contract must match before reset. */
 GcnNativeModule* gcn_native_module_open_bios(const char*,const char* ipl_sha256);

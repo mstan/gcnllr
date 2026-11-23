@@ -2,7 +2,7 @@
   "version": 1,
   "powerpc_core": {
     "url": "git@github.com:mstan/powerpc-recomp-core.git",
-    "commit": "4fe554ed8ba6cfc30d2c89b0f7939c7cc1a8543a",
+    "commit": "37e2aa7077321161fabe1c4941e75c01307aaac9",
     "path": "third_party/lle/recompiler",
     "license": "GPL-3.0-or-later",
     "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9"
@@ -16,7 +16,7 @@
   },
   "bluewake": {
     "url": "https://github.com/chrissotraidis/bluewake.git",
-    "commit": "99ac007bd73477aa617f237c695cc27759135d9f",
+    "commit": "6d9a3a9795ef38d807597691eb17cece198cab7b",
     "path": "third_party/bluewake",
     "license": "GPL-3.0-or-later",
     "role": "Separate Wind Waker comparison runtime and real source builder; not the machine foundation",
@@ -35,14 +35,14 @@
   },
   "machine_core": {
     "url": "git@github.com:mstan/gc-wii-core.git",
-    "commit": "fea95b0ed75c768bf43062328b1937d21996ebf8",
+    "commit": "83c864e9a2d5daf14f8bc564edc035a371138255",
     "path": "third_party/lle/runtime",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level machine and device floor"
   },
   "dsp_core": {
     "url": "git@github.com:mstan/gc-dsp-core.git",
-    "commit": "6cc82e9667010c2b06fa82137f9e0ff0e3b05b01",
+    "commit": "c0dcf6f75f8f5faaa583c0f571c9a7d83580face",
     "path": "third_party/lle/runtime/dsp_lle",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level DSP interpreter and static AOT"

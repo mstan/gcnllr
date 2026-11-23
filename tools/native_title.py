@@ -8,12 +8,15 @@ is intentionally outside this small orchestration entry.
 """
 from __future__ import annotations
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 
@@ -48,6 +51,24 @@ def identity(path):
     return {'path': str(Path(path).resolve()), 'sha256': sha(path)}
 
 
+def seed_graphics_device_cache(directory: Path, source: Path) -> None:
+    """Snapshot an existing Dawn cache into a new cache directory."""
+    target = directory / 'dawn_cache.db'
+    if target.exists() or not source.is_file():
+        return
+    try:
+        # Copy committed rows, including rows still held in the source WAL.
+        # The caller holds the destination profile lock.
+        with TemporaryDirectory(dir=directory, prefix='device-cache-') as temporary:
+            pending = Path(temporary) / target.name
+            with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True)) as previous, \
+                 closing(sqlite3.connect(pending)) as current:
+                previous.backup(current)
+            pending.replace(target)
+    except (OSError, sqlite3.Error) as error:
+        print(f'Could not reuse the graphics device cache: {error}', file=sys.stderr)
+
+
 def checked_checkout(path, expected):
     # Deliberately identical to the title's existing exact clean-pin policy.
     actual = subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
@@ -68,9 +89,14 @@ def verified_binary(receipt, key):
 def closure(host_path, module_path, bios, disc):
     host = read(host_path)
     exe = verified_binary(host, 'executable')
-    if module_path is None and host.get('configuration', {}).get('title_cpu') != 'function-native':
-        raise ValueError('The selected native host requires its title module')
-    dll = verified_binary(read(module_path), 'module') if module_path is not None else None
+    configuration = host.get('configuration', {})
+    if module_path is None:
+        if configuration.get('title_cpu') != 'function-native':
+            raise ValueError('The selected native host requires its title module')
+        if configuration.get('firmware_cpu') == 'module':
+            raise ValueError('The selected native host requires its BIOS module')
+    module = read(module_path) if module_path is not None else None
+    dll = verified_binary(module, 'module') if module_path is not None else None
     libraries = {}
     for name, expected in host['runtime_libraries'].items():
         if Path(name).name != name or '/' in name or '\\' in name:
@@ -82,10 +108,12 @@ def closure(host_path, module_path, bios, disc):
     files = {name: identity(bios / name) for name in ('ipl.bin', 'dsp_rom.bin', 'dsp_coef.bin')}
     if files['ipl.bin']['sha256'] != host['firmware']['identity']['ipl']:
         raise ValueError('IPL differs from native host')
-    result = {'host_receipt': identity(host_path), 'executable': identity(exe),
+    result = {'host_receipt': identity(host_path),
+              'executable': {'path': str(exe), 'sha256': host['sha256']},
               'runtime_libraries': libraries, 'bios': files, 'disc': identity(disc)}
     if dll is not None:
-        result.update(module_receipt=identity(module_path), module=identity(dll))
+        result.update(module_receipt=identity(module_path),
+                      module={'path': str(dll), 'sha256': module['sha256']})
     return result
 
 

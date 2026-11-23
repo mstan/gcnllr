@@ -4,8 +4,9 @@ typedef struct GcnNativeThread {
     GcnNativeMachine* machine;
     GcnNativeFiber* fiber;
     GcnNativeInterruptFrame* interrupt;
+    uintptr_t saved_interrupt;
     u32 context, resume_pc;
-    jmp_buf* saved;
+    void* saved;
     jmp_buf exit;
 } GcnNativeThread;
 
@@ -32,8 +33,34 @@ static GcnNativeThread* function_root_thread(GcnNativeMachine* m,u32 context) {
     return root;
 }
 
+/* Sample the original SDK save's caller and its parent. The generated ABI
+ * publishes the guest stack pointer at this call boundary. The guest's own
+ * frame links supply return PCs even though execution is on the host stack. */
+static void function_sample_thread_save(GcnNativeMachine* m,u32 sp) {
+    const u8* frame=function_ram(m,sp-0x80000000u,4);
+    if(!frame)return;
+    const u32 caller_sp=dr_native_read_be(frame,4);
+    if(caller_sp<=sp)return;
+    const u8* caller_frame=function_ram(m,caller_sp-0x80000000u,8);
+    if(!caller_frame)return;
+    const u32 caller=dr_native_read_be(caller_frame+4,4);
+    const u32 parent_sp=dr_native_read_be(caller_frame,4);
+    const u8* parent_frame=parent_sp>caller_sp
+        ? function_ram(m,parent_sp-0x80000000u,8) : NULL;
+    const u32 parent=parent_frame ? dr_native_read_be(parent_frame+4,4) : 0u;
+    for(unsigned i=0;i<sizeof(m->function_save_callers)/sizeof(m->function_save_callers[0]);i++) {
+        if(m->function_save_callers[i].samples &&
+           (m->function_save_callers[i].caller!=caller || m->function_save_callers[i].parent!=parent))
+            continue;
+        m->function_save_callers[i].caller=caller;
+        m->function_save_callers[i].parent=parent;
+        ++m->function_save_callers[i].samples;
+        break;
+    }
+}
+
 static void function_thread_save(DrNativeCpu* native,u32 context,u32 resume_pc,
-                                 jmp_buf* continuation,const u32* registers) {
+                                 void* continuation,const u32* registers) {
     GcnNativeMachine* m=native->host;
     if(!m->function_thread && !function_root_thread(m,context))
         function_unsupported(native,resume_pc,context);
@@ -49,6 +76,9 @@ static void function_thread_save(DrNativeCpu* native,u32 context,u32 resume_pc,
         function_unsupported(native,resume_pc,context);
     thread->resume_pc=resume_pc;
     thread->saved=continuation;
+    thread->saved_interrupt=(uintptr_t)m->function_interrupt;
+    if((++m->function_resume_events[GCN_RESUME_THREAD_SAVE]&4095u)==0)
+        function_sample_thread_save(m,registers[1]);
 }
 
 static void function_threads_reap(GcnNativeMachine* m) {
@@ -72,19 +102,28 @@ static void function_thread_entry(void* user) {
     const u32 start=m->cpu->pc;
     const u32 exit=native->lr;
     dr_native_linked(native,start,start)(native,m->function_memory.base);
+    if(native->resume)function_unsupported(native,start,thread->context);
     dr_native_linked(native,start,exit)(native,m->function_memory.base);
     function_unsupported(native,start,exit);
 }
 
-static _Noreturn void function_thread_resume(GcnNativeThread* thread) {
+static void function_thread_resume(GcnNativeThread* thread,bool switched) {
     GcnNativeMachine* m=thread->machine;
     const u32 target=m->cpu->pc;
-    if(thread->interrupt && thread->interrupt->pc==target)
-        dr_native_resume_context(thread->interrupt->returned);
+    if(thread->interrupt && thread->interrupt->pc==target) {
+        if(thread->interrupt!=m->function_interrupt)
+            ++m->function_resume_events[GCN_RESUME_FOREIGN_INTERRUPT];
+        function_resume(m,thread->interrupt,switched ? GCN_RESUME_AFTER_FIBER_SWITCH : GCN_RESUME_SELF_INTERRUPT);
+        return;
+    }
     if(thread->saved && thread->resume_pc==target) {
-        jmp_buf* continuation=thread->saved;
+        void* continuation=thread->saved;
         thread->saved=NULL;
-        dr_native_resume_context(*continuation);
+        if(thread->saved_interrupt!=(uintptr_t)m->function_interrupt)
+            ++m->function_resume_events[GCN_RESUME_FOREIGN_INTERRUPT];
+        thread->saved_interrupt=0;
+        function_resume(m,continuation,switched ? GCN_RESUME_AFTER_FIBER_SWITCH : GCN_RESUME_SELF_SAVED);
+        return;
     }
     function_unsupported(&m->function_cpu,target,thread->context);
 }
@@ -94,7 +133,7 @@ static u32 function_context_address(GcnNativeMachine* m) {
     return active ? dr_native_read_be(active,4) : 0;
 }
 
-static _Noreturn void function_thread_switch(DrNativeCpu* native,u32 observer) {
+static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     GcnNativeMachine* m=native->host;
     if(!m->function_thread && (!m->function_interrupt ||
        !function_root_thread(m,m->function_interrupt->context)))
@@ -123,7 +162,10 @@ static _Noreturn void function_thread_switch(DrNativeCpu* native,u32 observer) {
         target->next=m->function_threads;
         m->function_threads=target;
     }
-    if(source==target)function_thread_resume(target);
+    if(source==target) {
+        function_thread_resume(target,false);
+        return;
+    }
     if(source!=m->function_root) {
         const u32 offset=source->context-0x80000000u;
         const u8* state=function_ram(m,offset+0x2c8u,2);
@@ -147,7 +189,7 @@ static _Noreturn void function_thread_switch(DrNativeCpu* native,u32 observer) {
     }
     if(m->function_thread!=source)function_unsupported(native,observer,context);
     function_threads_reap(m);
-    function_thread_resume(source);
+    function_thread_resume(source,true);
 }
 
 static void function_threads_close(GcnNativeMachine* m) {

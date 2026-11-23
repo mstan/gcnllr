@@ -8,7 +8,10 @@ static CPUState cpu{};
 static u8 ram[4096]{};
 static u64 fields{};
 static GcnFrameCostRing costs{};
-static void state(void*,GcnNativeDebugState* s) {s->fields=fields;s->cycles=fields*100;s->dispatches=fields*10;}
+static void state(void*,GcnNativeDebugState* s) {
+    s->fields=fields;s->cycles=fields*100;s->dispatches=fields*10;
+    s->native_resume[GCN_RESUME_SELF_SAVED]=fields*4;
+}
 static void input(void*,const GcnllrPad* p,bool enabled) {
     ram[32]=u8(p->buttons);ram[33]=p->stick_x;ram[34]=p->substick_y;ram[35]=enabled;
 }
@@ -40,6 +43,9 @@ int main() {
             sample.field=fields;
             sample.phase_ns[GCN_FRAME_GUEST]=100;
             sample.work.draws=2;
+            sample.work.native_resume[GCN_RESUME_SELF_SAVED]=4;
+            sample.work.sampled_resumes=1;
+            sample.work.resume_sample_ns=75;
             costs.last_field=fields;
             gcn_native_debug_replay_tick(server);
         }

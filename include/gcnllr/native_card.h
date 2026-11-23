@@ -6,6 +6,7 @@ typedef struct GcnNativeCard GcnNativeCard;
 /* Mount an existing, correctly sized raw flash image without formatting it.
  * The store owns the device and holds an exclusive writer lock until close. */
 GcnNativeCard* gcn_native_card_open(const char* path);
+GcnNativeCard* gcn_native_card_open_volatile_blank(void);
 GcnMemcard* gcn_native_card_device(GcnNativeCard*);
 /* Coalesce guest flash mutations; atomically replace the backing image.
  * A failed flush retains dirty data and preserves the previous backing file. */

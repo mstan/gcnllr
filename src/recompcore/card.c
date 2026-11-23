@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/native_card.h"
+#include "gcnllr/card_format.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +65,18 @@ failed:
     gcn_native_card_close(s);return NULL;
 }
 GcnMemcard* gcn_native_card_device(GcnNativeCard* s) {return s?&s->device:NULL;}
+GcnNativeCard* gcn_native_card_open_volatile_blank(void) {
+    static const u8 serial[12]={'g','c','n','l','l','r',' ','n','e','t',' ','A'};
+    const u32 size=GCN_CARD_STANDARD_BLOCKS*GCN_CARD_BLOCK_SIZE;
+    GcnNativeCard* card=calloc(1,sizeof(*card));
+    if(!card)return NULL;
+    card->lock=NO_LOCK;
+    u8* data=malloc(size);
+    if(!data){free(card);return NULL;}
+    gcn_card_format_blank(data,GCN_CARD_STANDARD_BLOCKS,0,serial,0);
+    gcn_memcard_init(&card->device,data,size);
+    return card;
+}
 bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size) {
     char* temporary=suffix(path,".gcnllr-tmp");
     if(!temporary)return false;
@@ -93,7 +106,7 @@ bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size) {
     return ok;
 }
 bool gcn_native_card_flush(GcnNativeCard* s) {
-    if(!s || !s->device.dirty)return true;
+    if(!s || !s->path || !s->device.dirty)return true;
     const bool ok=gcn_native_persist_bytes(s->path,s->device.data,s->device.size_bytes);
     if(ok)s->device.dirty=0;
     else fprintf(stderr,"[system-card] persistence failed, old image retained: %s\n",s->path);

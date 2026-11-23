@@ -5,6 +5,8 @@
  */
 #include "gcnllr/recompcore_peripherals.h"
 #include "gxruntime/guest_memory_dirty.h"
+#include "frame_cost.h"
+#include <stdlib.h>
 #include <string.h>
 
 /* Same DVD drive lifecycle and RequestError encoding as the maintained
@@ -33,6 +35,99 @@ static bool seek_disc(FILE* file, u64 offset) {
 #else
     return offset <= INT64_MAX && fseeko(file, (off_t)offset, SEEK_SET)==0;
 #endif
+}
+enum { DISC_RANGE_CAPACITY=4096, DISC_TRACE_CAPACITY=16384 };
+typedef struct {u64 offset,size;u8* bytes;} GcnDiscRange;
+typedef struct {u64 offset,time_ticks,io_ticks;u32 size;} GcnDiscRead;
+typedef struct GcnDiscPreparation {
+    GcnDiscRange ranges[DISC_RANGE_CAPACITY];
+    GcnDiscRead* reads;
+    const char* trace_output;
+    size_t count,read_count;
+    u64 cached_bytes,hit_reads,miss_reads;
+} GcnDiscPreparation;
+
+static void free_disc_preparation(GcnDiscPreparation* prep) {
+    if(!prep)return;
+    for(size_t i=0;i<prep->count;i++)free(prep->ranges[i].bytes);
+    free(prep->reads);
+    free(prep);
+}
+
+static bool load_disc_ranges(GcnDiscPreparation* prep,FILE* disc,u64 disc_size,const char* path) {
+    FILE* plan=fopen(path,"r");
+    if(!plan)return false;
+    const u64 start=gcn_frame_now();
+    u64 previous_end=0;
+    bool valid=true;
+    for(;;) {
+        unsigned long long offset,size;
+        const int parsed=fscanf(plan,"%llu%llu",&offset,&size);
+        if(parsed==EOF)break;
+        if(parsed!=2 || !size || offset<previous_end || offset>disc_size ||
+           size>disc_size-offset || size>SIZE_MAX || prep->count==DISC_RANGE_CAPACITY) {
+            valid=false;
+            break;
+        }
+        GcnDiscRange* range=&prep->ranges[prep->count++];
+        *range=(GcnDiscRange){offset,size,malloc((size_t)size)};
+        if(!range->bytes || !seek_disc(disc,offset) ||
+           fread(range->bytes,1,(size_t)size,disc)!=(size_t)size) {
+            valid=false;
+            break;
+        }
+        previous_end=offset+size;
+        prep->cached_bytes+=size;
+    }
+    valid=valid && !ferror(plan) && prep->count>0;
+    fclose(plan);
+    if(valid)
+        fprintf(stderr,"[native-di] prefetched ranges=%zu bytes=%llu mount_ticks=%llu\n",prep->count,
+            (unsigned long long)prep->cached_bytes,(unsigned long long)(gcn_frame_now()-start));
+    return valid;
+}
+
+static const u8* find_disc_range(GcnDiscPreparation* prep,u64 offset,u32 size) {
+    if(!prep || !prep->count)return NULL;
+    size_t lo=0,hi=prep->count;
+    while(lo<hi) {
+        const size_t mid=lo+(hi-lo)/2;
+        if(prep->ranges[mid].offset<=offset)lo=mid+1;
+        else hi=mid;
+    }
+    if(lo) {
+        const GcnDiscRange* range=&prep->ranges[lo-1];
+        const u64 start=offset-range->offset;
+        if(start<range->size && size<=range->size-start) {
+            prep->hit_reads++;
+            return range->bytes+(size_t)start;
+        }
+    }
+    prep->miss_reads++;
+    return NULL;
+}
+
+static void finish_disc_preparation(GcnDiscPreparation* prep) {
+    if(!prep)return;
+    if(prep->count)
+        fprintf(stderr,"[native-di] range-provider hits=%llu demand_reads=%llu\n",
+            (unsigned long long)prep->hit_reads,(unsigned long long)prep->miss_reads);
+    if(prep->reads) {
+        FILE* trace=fopen(prep->trace_output,"wx");
+        if(trace) {
+            fputs("offset,size,time_ticks,io_ticks\n",trace);
+            const size_t count=prep->read_count<DISC_TRACE_CAPACITY ? prep->read_count:DISC_TRACE_CAPACITY;
+            for(size_t i=0;i<count;i++) {
+                const GcnDiscRead* read=&prep->reads[i];
+                fprintf(trace,"%llu,%u,%llu,%llu\n",(unsigned long long)read->offset,read->size,
+                    (unsigned long long)read->time_ticks,(unsigned long long)read->io_ticks);
+            }
+            fclose(trace);
+            if(prep->read_count>count)
+                fprintf(stderr,"[native-di] discarded %zu trace entries\n",prep->read_count-count);
+        }
+    }
+    free_disc_preparation(prep);
 }
 static u8* dma_pointer(DolDiCommand* command, u32 size) {
     CPUState* cpu=command->cpu;
@@ -102,18 +197,45 @@ static DolDiCommandResult di_command(void* user, DolDiCommand* command) {
         const u32 size=subcommand==0x40 ? 32 : command->command[2];
         u8* target=dma_pointer(command,size);
         if ((subcommand!=0 && subcommand!=0x40) || !size || !target ||
-            size!=command->dma_length || offset>p->disc_size || size>p->disc_size-offset ||
-            !seek_disc(p->disc,offset)) {
+            size!=command->dma_length || offset>p->disc_size || size>p->disc_size-offset) {
             p->drive_error=0x00052100u;
             return DOL_DI_COMMAND_ERROR;
         }
-        if(!dma_before(p,command,size))return DOL_DI_COMMAND_ERROR;
-        const size_t actual=fread(target,1,size,p->disc);
+        GcnDiscPreparation* prep=p->disc_preparation;
+        const u8* cached=find_disc_range(prep,offset,size);
+        const u64 seek_start=gcn_frame_now();
+        u64 io_ticks=0;
+        if(!cached) {
+            const bool seek_ok=seek_disc(p->disc,offset);
+            io_ticks=gcn_frame_now()-seek_start;
+            if(!seek_ok) {
+                p->disc_io_ticks+=io_ticks;
+                p->drive_error=0x00052100u;
+                return DOL_DI_COMMAND_ERROR;
+            }
+        }
+        if(!dma_before(p,command,size)) {
+            p->disc_io_ticks+=io_ticks;
+            return DOL_DI_COMMAND_ERROR;
+        }
+        const u64 io_start=gcn_frame_now();
+        size_t actual=size;
+        if(cached)
+            memcpy(target,cached,size);
+        else
+            actual=fread(target,1,size,p->disc);
+        io_ticks+=gcn_frame_now()-io_start;
+        p->disc_io_ticks+=io_ticks;
+        if(prep && prep->reads) {
+            const size_t index=prep->read_count++;
+            if(index<DISC_TRACE_CAPACITY)prep->reads[index]=(GcnDiscRead){offset,seek_start,io_ticks,size};
+        }
         /* Publish every actual write before the register device signals
          * completion, including a short read that returns a drive error. */
         if (actual) dma_after(p,command,(u32)actual);
         if (actual!=size) {p->drive_error=0x00031100u;return DOL_DI_COMMAND_ERROR;}
         p->disc_reads++;p->disc_bytes+=size;
+        p->last_disc_offset=offset;p->last_disc_size=size;
         return DOL_DI_COMMAND_COMPLETE;
     }
     p->drive_error=0x00052000u; /* invalid command; never fabricate success */
@@ -144,7 +266,25 @@ bool gcn_native_peripherals_mount(GcnNativePeripherals* p, const char* path) {
     const s64 length=valid ? (s64)ftello(file) : -1;
 #endif
     if (!valid || length<32) {fclose(file);return false;}
+    GcnDiscPreparation* prep=NULL;
+    const char* plan=getenv("GCNLLR_DISC_PREFETCH_PLAN");
+    const char* trace=getenv("GCNLLR_DISC_READ_TRACE");
+    if ((plan && *plan) || (trace && *trace)) {
+        prep=calloc(1,sizeof(*prep));
+        if(!prep || (plan && *plan && !load_disc_ranges(prep,file,(u64)length,plan))) {
+            free_disc_preparation(prep);fclose(file);return false;
+        }
+        if(trace && *trace) {
+            prep->reads=malloc(DISC_TRACE_CAPACITY*sizeof(*prep->reads));
+            if(!prep->reads) {
+                free_disc_preparation(prep);fclose(file);return false;
+            }
+            prep->trace_output=trace;
+        }
+    }
     if (p->disc) fclose(p->disc);
+    finish_disc_preparation(p->disc_preparation);
+    p->disc_preparation=prep;
     p->disc=file;p->disc_size=(u64)length;p->drive_error=0;
     dol_di_set_disc_present(&p->di,true);
     gcn_native_peripherals_reset_drive(p,false);
@@ -152,6 +292,7 @@ bool gcn_native_peripherals_mount(GcnNativePeripherals* p, const char* path) {
 }
 void gcn_native_peripherals_close(GcnNativePeripherals* p) {
     if (p->disc) fclose(p->disc);
+    finish_disc_preparation(p->disc_preparation);p->disc_preparation=NULL;
     p->disc=NULL;p->disc_size=0;
     dol_di_set_disc_present(&p->di,false);
     gcn_native_peripherals_reset_drive(p,false);
@@ -176,5 +317,39 @@ bool gcn_native_peripherals_write(GcnNativePeripherals* p, CPUState* cpu, u32 ad
     gcn_si_write(&p->si,cpu,address,(u32)value,size);
     if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART))
         p->pad_transfers++;
+    return true;
+}
+
+void gcn_native_peripherals_capture(const GcnNativePeripherals* p,GcnNativePeripheralsState* state) {
+    memset(state,0,sizeof(*state));
+    memcpy(state->di,&p->di,sizeof(state->di));
+    memcpy(state->si,&p->si,sizeof(state->si));
+    state->input[0]=p->si.input;
+    memcpy(state->input+1,p->si.other_inputs,sizeof(p->si.other_inputs));
+    state->next_poll_halfline=p->si.next_poll_halfline;
+    state->drive_error=p->drive_error;state->drive_state=p->drive_state;
+    state->streaming_enabled=p->streaming_enabled;
+    state->disc_present=p->disc!=NULL;state->disc_size=p->disc_size;
+}
+
+bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePeripheralsState* state) {
+    if(!p || !state || state->drive_state>DRIVE_ID_NOT_READ ||
+       (state->drive_state>DRIVE_CHANGED && state->drive_state<DRIVE_MOTOR_STOPPED) ||
+       state->streaming_enabled>1u ||
+       state->disc_present!=(p->disc!=NULL) || state->disc_size!=p->disc_size)return false;
+    GcnSi serial={0};
+    memcpy(&serial,state->si,sizeof(state->si));
+    if(serial.irq_level<0 || serial.irq_level>1)return false;
+    for(unsigned port=0;port<GCN_SI_CHANNELS;port++) {
+        const GcnSiChannel* channel=&serial.ch[port];
+        if(channel->connected>1u || channel->rdst>1u || channel->norep>1u)return false;
+    }
+    memcpy(&p->di,state->di,sizeof(state->di));
+    memcpy(&p->si,state->si,sizeof(state->si));
+    p->si.input=state->input[0];
+    memcpy(p->si.other_inputs,state->input+1,sizeof(p->si.other_inputs));
+    p->si.next_poll_halfline=state->next_poll_halfline;
+    p->drive_error=state->drive_error;p->drive_state=state->drive_state;
+    p->streaming_enabled=state->streaming_enabled!=0;
     return true;
 }

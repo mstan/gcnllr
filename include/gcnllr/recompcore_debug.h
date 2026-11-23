@@ -4,6 +4,7 @@
 #include "core/cpu.h"
 #include "gcnllr/display.h"
 #include "gcnllr/native_audio_host.h"
+#include "gcnllr/native_gx.h"
 #include "gcnllr/recompcore_frame_cost.h"
 #ifdef __cplusplus
 extern "C" {
@@ -20,6 +21,11 @@ typedef struct GcnNativeDebugState {
     u32 pi_cause,pi_mask,dsp_control,dsp_mail_to_high,dsp_mail_from_high;
     u32 cp_status,cp_control,cp_distance,pe_control,pe_finish,vi_di0;
     u64 vi_interrupts,external_interrupts;
+    u64 native_resume[GCN_RESUME_EVENT_COUNT];
+    u32 rollback_tick,rollback_confirmed,rollback_desyncs;
+    bool rollback_active,rollback_held;
+    u64 disc_reads,last_disc_offset;
+    u32 last_disc_size;
     u64 pe_finish_signals,pe_finish_interrupts;
     u32 last_interrupt,vi_halfline;
     u16 vi_registers[64];
@@ -41,6 +47,9 @@ typedef struct GcnNativeDebugConfig {
     bool (*request_present)(void);
     bool (*take_present)(const u8** rgba,u32* width,u32* height);
     bool (*fullscreen)(bool enabled);
+    bool (*state_file)(void*,const char* path,bool load);
+    bool (*rollback_hold)(void*,u32 tick);
+    bool (*keyboard_mouse)(void*,u32 port,const GcnllrKeyboardMouseInput* input);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

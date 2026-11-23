@@ -102,12 +102,12 @@ static bool verified(GcnNativeModule* m,u32 address) {
 static bool edge(void* user,CPUState* cpu,u32 address) {
     GcnNativeModule* m=user;
     if(!verified(m,address))return true;
-    if(m->entry_observer && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return true;
+    if(m->skip_fast.single[0] && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return true;
     return m->boundary && m->boundary(m->boundary_user,cpu,address);
 }
 static bool can_skip(void* user,const CPUState* cpu,u32 address) {
     GcnNativeModule* m=user;
-    if(m->entry_observer && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return false;
+    if(m->skip_fast.single[0] && (address==m->skip_fast.single[0] || address==m->skip_fast.single[1]))return false;
     if(cpu!=m->cpu || !verified(m,address) || (m->boundary && m->boundary(m->boundary_user,m->cpu,address)))return false;
     m->stats.boundary_skips++;return true;
 }
@@ -171,7 +171,7 @@ static bool firmware_valid(const GcnFirmwareModuleApi* a,const char* hash) {
     }
     return true;
 }
-static GcnNativeModule* module_open(const char* path,const char* game_id,const char* ipl) {
+static GcnNativeModule* module_open(const char* path,const char* game_id,const char* ipl,bool allow_firmware_only) {
     GcnNativeModule* m=calloc(1,sizeof(*m));
     if(!m)return NULL;
     const char* error="could not load native library";
@@ -182,7 +182,7 @@ static GcnNativeModule* module_open(const char* path,const char* game_id,const c
     const StaticRecompModuleDesc* d=m->descriptor;
     if(!d || d->abi_version!=MODULE_FIXED_STORAGE_ABI ||
        d->cpu_abi_version!=GXRUNTIME_CPU_ABI_VERSION || d->cpu_state_size!=sizeof(CPUState) ||
-       !d->dispatch || (game_id && memcmp(d->game_id,game_id,6)) || d->game_id[6]) {
+       !d->dispatch || d->game_id[6]) {
         error="native module ABI/storage/title identity mismatch";goto failed;
     }
     GcnGetFirmwareModuleApi get_firmware=(GcnGetFirmwareModuleApi)symbol(m->library,"gcnllr_firmware_module_v2");
@@ -190,7 +190,10 @@ static GcnNativeModule* module_open(const char* path,const char* game_id,const c
         m->firmware=get_firmware();
         if(!firmware_valid(m->firmware,ipl)){error="native firmware ABI/IPL/physical memory mismatch";goto failed;}
     } else if(ipl){error="BIOS-only launch requires matching native firmware extension";goto failed;}
-    const bool firmware_only=!game_id && m->firmware && !d->num_chunk_ranges;
+    const bool firmware_only=allow_firmware_only && m->firmware && !d->num_chunk_ranges;
+    if(game_id && !firmware_only && memcmp(d->game_id,game_id,6)) {
+        error="native module title identity mismatch";goto failed;
+    }
     if((!d->num_chunk_ranges && !firmware_only) || d->num_chunk_ranges>1000000 ||
        (d->num_chunk_ranges && (!d->chunk_ranges || !d->chunk_hashes)) ||
        (firmware_only && (d->num_code_ranges || d->num_rel_modules))) {
@@ -282,10 +285,13 @@ failed:
     fprintf(stderr,"[system-module] %s\n",error);gcn_native_module_close(m);return NULL;
 }
 GcnNativeModule* gcn_native_module_open(const char* path,const char game_id[6]) {
-    return game_id?module_open(path,game_id,NULL):NULL;
+    return game_id?module_open(path,game_id,NULL,false):NULL;
+}
+GcnNativeModule* gcn_native_module_open_for_embedded_title(const char* path,const char game_id[6],const char* ipl) {
+    return game_id && ipl?module_open(path,game_id,ipl,true):NULL;
 }
 GcnNativeModule* gcn_native_module_open_bios(const char* path,const char* ipl) {
-    return ipl?module_open(path,NULL,ipl):NULL;
+    return ipl?module_open(path,NULL,ipl,true):NULL;
 }
 bool gcn_native_module_firmware_bind(GcnNativeModule* m,const char* ipl,GcnFirmwareModuleCaller caller,GcnFirmwareModuleBoundary boundary,void* user) {
     if(!m || !ipl || !firmware_valid(m->firmware,ipl))return false;
@@ -334,7 +340,7 @@ void gcn_native_module_set_boundary(GcnNativeModule* m,GcnNativeModuleBoundary f
     if(m){m->skip_fast.simple=0;m->stats.inline_boundary=false;m->boundary=fn;m->boundary_user=user;}
 }
 bool gcn_native_module_watch_entry(GcnNativeModule* m,u32 address,void (*observe)(void*),void* user) {
-    if(!m || !observe || address<0x80003100u || (address&3u) || chunk(m,address)<0)return false;
+    if(!m || address<0x80003100u || (address&3u) || chunk(m,address)<0)return false;
     m->skip_fast.single[0]=address;
     m->skip_fast.single[1]=address|0x40000000u;
     m->entry_observer=observe;

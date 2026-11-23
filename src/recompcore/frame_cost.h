@@ -65,20 +65,28 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     gcn_frame_account(ring);
     GcnFrameCost* sample=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
     sample->field=field;
+    sample->time_ns=gcn_frame_ns(ring,ring->cursor);
     sample->xfb_generation=xfb_generation;
     for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
         sample->phase_ns[phase]=gcn_frame_ns(ring,ring->ticks[phase]);
         ring->ticks[phase]=0;
     }
     const GcnFrameWork* prev=&ring->work_cursor;
+    sample->disc_io_ns=gcn_frame_ns(ring,work.disc_io_ticks-prev->disc_io_ticks);
     sample->work=(GcnFrameWork){
-        work.fifo_bytes-prev->fifo_bytes,
-        work.draws-prev->draws,
-        work.display_copies-prev->display_copies,
-        work.texture_copies-prev->texture_copies,
-        work.resident_materializations-prev->resident_materializations,
-        work.gx_readback_ns-prev->gx_readback_ns,
+        .fifo_bytes=work.fifo_bytes-prev->fifo_bytes,
+        .draws=work.draws-prev->draws,
+        .display_copies=work.display_copies-prev->display_copies,
+        .texture_copies=work.texture_copies-prev->texture_copies,
+        .resident_materializations=work.resident_materializations-prev->resident_materializations,
+        .gx_readback_ns=work.gx_readback_ns-prev->gx_readback_ns,
+        .disc_io_ticks=work.disc_io_ticks-prev->disc_io_ticks,
+        .audio_submit_ns=work.audio_submit_ns-prev->audio_submit_ns,
+        .sampled_resumes=work.sampled_resumes-prev->sampled_resumes,
+        .resume_sample_ns=work.resume_sample_ns-prev->resume_sample_ns,
     };
+    for(unsigned event=0;event<GCN_RESUME_EVENT_COUNT;event++)
+        sample->work.native_resume[event]=work.native_resume[event]-prev->native_resume[event];
     ring->work_cursor=work;
     ring->last_field=field;
 }
