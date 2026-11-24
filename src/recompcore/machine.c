@@ -1273,7 +1273,7 @@ int main(int argc, char** argv) {
     mmio_profile_init();
     const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
     const bool capture_misses = !capture || strcmp(capture,"0");
-    bool boot=false,play=false,hidden=false,muted=false,unpaced=false,start_paused=false;
+    bool boot=false,play=false,menu=false,hidden=false,muted=false,unpaced=false,start_paused=false;
     const char* show_bios_env=getenv("GCNLLR_SHOW_BIOS");
     bool show_bios=show_bios_env && !strcmp(show_bios_env,"1");
     u16 debug_port=0;
@@ -1299,6 +1299,7 @@ int main(int argc, char** argv) {
     for (int i=2;i<argc;i++) {
         if (!strcmp(argv[i],"--boot")) boot=true;
         else if (!strcmp(argv[i],"--play")) play=boot=true;
+        else if (!strcmp(argv[i],"--menu")) menu=boot=true;
         else if (!strcmp(argv[i],"--show-bios")) show_bios=true;
         else if (!strcmp(argv[i],"--hidden")) hidden=true;
         else if (!strcmp(argv[i],"--mute")) muted=true;
@@ -1351,9 +1352,13 @@ int main(int argc, char** argv) {
             const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
         }
         else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
-        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
     }
     if (start_paused && !debug_port) return 2;
+    if (menu && (play || disc || !module_path || !data || !cache)) {
+        fprintf(stderr,"[system-native] --menu requires a BIOS-only module and graphics paths\n");
+        return 2;
+    }
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     const bool title_provider=true;
 #else
@@ -1399,7 +1404,7 @@ int main(int argc, char** argv) {
         }
         machine.pixel_aspect_address=(u32)address;
     }
-    if (!play) {
+    if (!play && !menu) {
         if (!dispatch_limit) dispatch_limit=5000000u;
         if (!guest_seconds) guest_seconds=8;
     }

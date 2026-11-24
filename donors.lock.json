@@ -15,7 +15,8 @@
     "role": "Preferred native graphics/service foundation; not ModernGekko"
   },
   "bluewake": {
-    "url": "https://github.com/chrissotraidis/bluewake.git",
+    "url": "git@github.com:mstan/bluewake-gcnllr.git",
+    "upstream": "https://github.com/chrissotraidis/bluewake.git",
     "commit": "6d9a3a9795ef38d807597691eb17cece198cab7b",
     "path": "third_party/bluewake",
     "license": "GPL-3.0-or-later",
