@@ -35,7 +35,7 @@
   },
   "machine_core": {
     "url": "git@github.com:mstan/gc-wii-core.git",
-    "commit": "83c864e9a2d5daf14f8bc564edc035a371138255",
+    "commit": "37303e7ac6d9c66207d04f2e78196e206820b05d",
     "path": "third_party/lle/runtime",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level machine and device floor"
