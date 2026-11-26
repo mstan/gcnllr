@@ -9,10 +9,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
-#include <sys/stat.h>
+#include <direct.h>
+#define make_directory(p) _mkdir(p)
+#define remove_directory(p) _rmdir(p)
+#else
+#include <unistd.h>
+#define make_directory(p) mkdir(p,0700)
+#define remove_directory(p) rmdir(p)
 #endif
 static void create(const char* p,u32 size) {
 #ifdef _WIN32
@@ -60,10 +67,14 @@ int main(int argc,char** argv) {
     u8 pattern[128];for(u32 i=0;i<128;i++)pattern[i]=(u8)(i^0x5A);
     program(card,0x2000,pattern);assert(card->dirty && !memcmp(card->data+0x2000,pattern,128));
     assert(file_byte(path,0x2000)==0xFF); /* flush is deliberately coalesced */
-    create(temporary,8); /* unexpected scratch must not be overwritten */
+    create(temporary,8); /* Unique shared temporaries leave old sidecars intact. */
+    char retained[4096];snprintf(retained,sizeof retained,"%s.retained",path);
+    assert(!rename(path,retained));assert(!make_directory(path));
     assert(!gcn_native_card_flush(store) && card->dirty);
-    assert(file_byte(path,0x2000)==0xFF && file_byte(temporary,0)==0xFF);
-    assert(!remove(temporary));assert(gcn_native_card_flush(store) && !card->dirty);
+    assert(file_byte(retained,0x2000)==0xFF && file_byte(temporary,0)==0xFF);
+    assert(!remove_directory(path));assert(!rename(retained,path));
+    assert(gcn_native_card_flush(store) && !card->dirty);
+    assert(file_byte(temporary,0)==0xFF);assert(!remove(temporary));
     assert(file_byte(path,0x2000)==pattern[0] && file_byte(path,0x2001)==pattern[1]);
     assert(file_byte(path,0x2080)==0xFF && gcn_native_card_close(store));
     store=gcn_native_card_open(path);assert(store);

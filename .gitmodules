@@ -10,3 +10,9 @@
 [submodule "third_party/lle/runtime"]
 	path = third_party/lle/runtime
 	url = git@github.com:mstan/gc-wii-core.git
+[submodule "external/shared-cores/recomp-persistence-core"]
+	path = external/shared-cores/recomp-persistence-core
+	url = https://github.com/mstan/recomp-persistence-core-candidate-20261124.git
+[submodule "external/shared-cores/recomp-diagnostics-core"]
+	path = external/shared-cores/recomp-diagnostics-core
+	url = https://github.com/mstan/recomp-diagnostics-core-candidate-20261124.git
