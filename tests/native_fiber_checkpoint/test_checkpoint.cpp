@@ -57,9 +57,16 @@ int main() {
     auto* other=gcn_native_fibers_open_checkpointable();CHECK(other);
     CHECK(!gcn_native_fibers_restore(other,early));gcn_native_fibers_close(other);
     CHECK(gcn_native_fibers_restore(set,early));
+    auto* parked=gcn_native_fibers_capture(set);CHECK(parked);if(!parked)return 1;
     /* Closing the source immediately cannot invalidate pending restoration. */
     gcn_native_fibers_checkpoint_close(early);
+    advance(set,first,a,4);
+    auto* partial=gcn_native_fibers_capture(set);CHECK(partial);if(!partial)return 1;
+    advance(set,second,b,4);
+    CHECK(gcn_native_fibers_restore(set,parked));gcn_native_fibers_checkpoint_close(parked);
     advance(set,first,a,4);advance(set,second,b,4);
+    CHECK(gcn_native_fibers_restore(set,partial));gcn_native_fibers_checkpoint_close(partial);
+    advance(set,first,a,5);advance(set,second,b,4);
     CHECK(gcn_native_fibers_restore(set,later));gcn_native_fibers_checkpoint_close(later);
     advance(set,first,a,8);advance(set,second,b,8);
     advance(set,transient,future,2);

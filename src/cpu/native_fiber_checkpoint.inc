@@ -112,17 +112,25 @@ GcnNativeFiberCheckpoint* gcn_native_fibers_capture(GcnNativeFibers* set) {
             if(fiber->discarded)continue;
             GcnFiberImage image;image.fiber=fiber;image.finished=fiber->finished;
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-            if(!fiber->context_valid || fiber->pending) { delete checkpoint;return nullptr; }
-            image.context=fiber->suspended;image.low=image.context.Rsp;
-            image.bytes.resize(fiber->stack_high-image.low);
+            if(fiber->pending) {
+                // Restore parks this logical image until its fiber next runs.
+                // A replay may checkpoint again before every guest thread has
+                // resumed; retain its queued bytes, never the abandoned stack.
+                image=*fiber->pending;
+            } else {
+                if(!fiber->context_valid) { delete checkpoint;return nullptr; }
+                image.context=fiber->suspended;image.low=image.context.Rsp;
+                image.bytes.resize(fiber->stack_high-image.low);
+                std::memcpy(image.bytes.data(),reinterpret_cast<void*>(image.low),image.bytes.size());
+            }
 #elif defined(__linux__)
             image.context=fiber->handle;
             image.low=reinterpret_cast<std::uintptr_t>(fiber->handle.uc_stack.ss_sp);
             image.bytes.resize(fiber->handle.uc_stack.ss_size);
+            std::memcpy(image.bytes.data(),reinterpret_cast<void*>(image.low),image.bytes.size());
 #else
             delete checkpoint;return nullptr;
 #endif
-            std::memcpy(image.bytes.data(),reinterpret_cast<void*>(image.low),image.bytes.size());
             checkpoint->images.push_back(std::move(image));
         }
     } catch(const std::bad_alloc&) { delete checkpoint;return nullptr; }

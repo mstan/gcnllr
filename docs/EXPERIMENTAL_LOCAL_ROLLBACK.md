@@ -70,11 +70,13 @@ both peers at 258 confirmed and verified ticks, including independent pad
 inputs, with no reported fork. The HLE serializer needed a shared-provider fix
 for uninitialized structure padding; the state hash was not filtered.
 
-This is not a completed online rollback product. A real 180 ms packet-delay
-run reached a misprediction but found that recapture rejected pending restored
-fibers before replay. That continuation case, measured startup budgets, full
-launcher ICE handoff and complete match qualification remain open. This finite
-prefix check is not gameplay or audio acceptance.
+The parked-fiber provider also captures queued restored images before all
+threads resume. That case has Windows GCC/clang-cl regression coverage. A real
+180 ms one-way packet-delay run triggered a misprediction and eight replayed
+ticks on each peer, then settled both at 241 confirmed and verified ticks with
+no reported fork. This remains a finite prefix check, not full gameplay or
+audio acceptance. Measured startup budgets, full launcher ICE handoff and
+complete online/match qualification remain open.
 
 ## Shared contract
 
