@@ -79,8 +79,11 @@ def checked_checkout(path, expected):
     return actual
 
 
-def verified_binary(receipt, key):
-    path = Path(receipt[key]).resolve()
+def verified_binary(receipt, key, base=None):
+    path = Path(receipt[key])
+    if not path.is_absolute() and base is not None:
+        path = Path(base) / path
+    path = path.resolve()
     if sha(path) != receipt['sha256']:
         raise ValueError('Built binary differs from receipt: ' + str(path))
     return path
@@ -88,7 +91,7 @@ def verified_binary(receipt, key):
 
 def closure(host_path, module_path, bios, disc):
     host = read(host_path)
-    exe = verified_binary(host, 'executable')
+    exe = verified_binary(host, 'executable', Path(host_path).parent)
     configuration = host.get('configuration', {})
     if module_path is None:
         if configuration.get('title_cpu') != 'function-native':
@@ -96,7 +99,7 @@ def closure(host_path, module_path, bios, disc):
         if configuration.get('firmware_cpu') == 'module':
             raise ValueError('The selected native host requires its BIOS module')
     module = read(module_path) if module_path is not None else None
-    dll = verified_binary(module, 'module') if module_path is not None else None
+    dll = verified_binary(module, 'module', Path(module_path).parent) if module_path is not None else None
     libraries = {}
     for name, expected in host['runtime_libraries'].items():
         if Path(name).name != name or '/' in name or '\\' in name:

@@ -212,6 +212,36 @@ class Fixture(unittest.TestCase):
         FlowBoundary.scenario = [0x00305014, 0x812fff84, None]
         FlowBoundary.tamper = None
 
+    def test_relative_runtime_closure_survives_relocation_and_still_checks_dlls(self):
+        bundle = self.root / 'unpacked'
+        exe = put(bundle / 'runtime/game.exe', b'host fixture')
+        dll = put(exe.parent / 'SDL3.dll', b'library fixture')
+        module = put(exe.parent / 'bios.dll', b'module fixture')
+        tool.write(bundle / 'receipts/host.json', {
+            'executable': '../runtime/game.exe', 'sha256': tool.sha(exe),
+            'runtime_libraries': {'SDL3.dll': tool.sha(dll)},
+            'firmware': {'identity': {'ipl': tool.sha(self.bios / 'ipl.bin')}}})
+        tool.write(bundle / 'receipts/module.json', {
+            'module': '../runtime/bios.dll', 'sha256': tool.sha(module)})
+        relocated = self.root / 'moved game'
+        # Both exact paths are owned fixtures below the same temporary root.
+        bundle.relative_to(self.root)
+        relocated.relative_to(self.root)
+        bundle.rename(relocated)
+        previous_directory = Path.cwd()
+        try:
+            os.chdir(self.framework)
+            result = tool.closure(relocated / 'receipts/host.json',
+                relocated / 'receipts/module.json', self.bios, self.disc)
+        finally:
+            os.chdir(previous_directory)
+        self.assertEqual(Path(result['executable']['path']), relocated / 'runtime/game.exe')
+        self.assertEqual(Path(result['module']['path']), relocated / 'runtime/bios.dll')
+        put(relocated / 'runtime/SDL3.dll', b'changed library')
+        with self.assertRaisesRegex(ValueError, 'Runtime library changed'):
+            tool.closure(relocated / 'receipts/host.json',
+                relocated / 'receipts/module.json', self.bios, self.disc)
+
     def flow(self):
         # Exercise the exact git commands/clean-pin guard while substituting
         # only git's external replies (no private checkout/source edits).
