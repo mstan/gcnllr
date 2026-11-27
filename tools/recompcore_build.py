@@ -515,6 +515,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'netplay_input_replay':netplay and bool(function_manifest),
             'local_rollback':netplay and game_state and bool(function_manifest),
             'netplay_packet_pipe':netplay and os.name=='nt',
+            'netplay_full_identity':netplay,
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',

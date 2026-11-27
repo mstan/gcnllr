@@ -124,14 +124,22 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],RNetSyncMode mod
     const size_t count=strlen(args[3]);
     const size_t identity_length=strlen(args[6]);
     char wire_identity[9]={0};
-    if((identity_length>8 && identity_length!=64) ||
+    if(identity_length!=64 ||
        strspn(args[6],"0123456789abcdefABCDEF")!=identity_length)return false;
+    rnet_u8 full_identity[32];
+    for(size_t i=0;i<32;++i) {
+        const unsigned char a=(unsigned char)args[6][i*2];
+        const unsigned char b=(unsigned char)args[6][i*2+1];
+        const unsigned high=a>='a'?a-'a'+10u:a>='A'?a-'A'+10u:a-'0';
+        const unsigned low=b>='a'?b-'a'+10u:b>='A'?b-'A'+10u:b-'0';
+        full_identity[i]=(rnet_u8)((high<<4)|low);
+    }
     memcpy(wire_identity,args[6],identity_length<8 ? identity_length : 8);
     rnet_u32 id,slot,delay,identity;
     if(count<2 || count>4 || !parse_u32(args[0],10,&id) || !id ||
        !parse_u32(args[1],10,&slot) || slot>=count ||
        !parse_u32(args[2],10,&delay) || delay<(mode==RNET_SYNC_LOCAL_V4 ? 0u:2u) || delay>20 ||
-       !parse_u32(wire_identity,16,&identity) || !identity ||
+       !parse_u32(wire_identity,16,&identity) ||
        (!playback_path && !args[4][0]) || (record_path && playback_path) ||
        ((record_path || playback_path) && identity_length!=64) || (pipe && playback_path))
         return false;
@@ -194,7 +202,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],RNetSyncMode mod
     net->session=rnet_session_create(&config,&host);
     if(!net->session)return false;
     identity=(identity^GCN_NETPLAY_ROW_VERSION)*16777619u;
-    if(rnet_experiment_profiles_begin(net->session,identity ? identity : 1,&caps,mode)) {
+    if(rnet_experiment_profiles_begin_full(net->session,identity ? identity : 1,&caps,mode,full_identity)) {
         fprintf(stderr,"[netplay] simulation profile registration failed\n");
         goto failed;
     }
