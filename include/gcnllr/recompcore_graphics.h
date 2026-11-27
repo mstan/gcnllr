@@ -68,6 +68,9 @@ bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
+/* Preserve the VI submission/completion boundary even when replay suppresses
+ * host scanout. Does not present, poll host input or modify scanout caches. */
+bool gcn_native_graphics_scanout_boundary(GcnNativeGraphics*);
 bool gcn_native_graphics_present(GcnNativeGraphics*,u32 address,u32 width,u32 height,u32 stride);
 void gcn_native_graphics_stop(GcnNativeGraphics*);
 #ifdef __cplusplus

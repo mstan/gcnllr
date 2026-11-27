@@ -2,10 +2,10 @@
 
 This is an experimental implementation for the shared
 [recomp-net experiment](https://github.com/RetroPortingToolKit/recomp-net/pull/56).
-The client candidate is `5ec347a1061bf0890a212ba36a7ced27234ba5f1`
+The client candidate is `ae0f188d9979326a07d1aaf61851e1f044e06d14`
 (wire 4, module ABI 1.4). The function-native snapshot mechanism has a bounded
-real-game replay proof. The experimental local-driver binding has a finite LAN
-prefix check; impaired-packet replay and online game qualification remain
+real-game replay proof. The local-driver binding has a finite impaired LAN
+gameplay check; full-match, online and performance qualification remain
 incomplete. The existing delay path remains the comparison route.
 
 ## Native continuation component
@@ -77,6 +77,36 @@ ticks on each peer, then settled both at 241 confirmed and verified ticks with
 no reported fork. This remains a finite prefix check, not full gameplay or
 audio acceptance. Measured startup budgets, full launcher ICE handoff and
 complete online/match qualification remain open.
+
+A longer two-process HLE run with 180 ms one-way UDP ingress delay reaches
+Sidehopper Station and settles both peers at 6,722 confirmed and verified
+ticks. It performs 66 and 243 replay ticks respectively without a confirmed
+fork; complete recorded inputs match. Actual captures show independent camera
+motion, firing and Morph Ball. Rows retain distinct pad, trigger and mouse
+values. This does not qualify all arenas, complete matches, peer-local window
+cropping, audio judgment or the deployed online service.
+
+Replay retains the same VI FIFO submission and ordered copy-service boundary
+as live execution while suppressing host scanout. Volatile CPU register
+mirrors are refreshed from the parked native ABI before snapshots/digests;
+debugger polling must not determine their values. Full RAM, including XFB
+bytes, remains in the confirmed digest.
+
+Function-native snapshots share immutable 4 KiB MEM1/ARAM pages. Capture
+compares every quiescent byte and copies changed pages, preserving direct CPU,
+DMA, GPU, HLE and valid mod writers without depending on an incomplete dirty
+map. Retained branches own their page references. A matched 241-tick impaired
+pilot copied about 99.2% fewer RAM/ARAM bytes; it still compared all bytes.
+Capture callbacks including retirement averaged about 7.1–7.2 ms and restores
+19.7–20.4 ms in that contended pair. These are bounded pilot observations,
+not a qualified game speed or replay-headroom result.
+
+`--netplay-pipe READ_HANDLE WRITE_HANDLE PATH` selects the private Windows
+packet transport explicitly. The runtime owns its session and local driver;
+the launcher owns completed ICE agents and routing. A pipe failure cannot
+silently select UDP. The engine advertises this capability and local rollback
+in its build receipt. Complete launcher/Python/runtime handoff qualification
+remains open; the component subprocess test alone does not establish it.
 
 ## Shared contract
 

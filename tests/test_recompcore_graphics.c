@@ -159,7 +159,19 @@ int main(void) {
     assert(drains==before_drains && services==before_services+1);
     assert(submitted==before_submitted+32 && !pending_copy);
     assert(g.xfb_generation==before_generation+1 && g.presented_generation==g.xfb_generation);
-    assert(!memcmp(cpu.ram+0x2000,expected,8));g.renderer=&api;
+    assert(!memcmp(cpu.ram+0x2000,expected,8));
+    /* A replayed VI keeps FIFO/copy effects at the same boundary without
+     * presenting or marking an image as shown to the host. */
+    const unsigned replay_presents=ram_presents;
+    const u64 replay_presented=g.presented_generation;
+    assert(gcn_native_graphics_gather_bytes(&g,queued,sizeof(queued)));
+    cpu.ram[0x2002]=0x77;pending_copy=true;
+    assert(gcn_native_graphics_scanout_boundary(&g));
+    assert(drains==before_drains && services==before_services+2);
+    assert(submitted==before_submitted+64 && !pending_copy);
+    assert(!memcmp(cpu.ram+0x2000,expected,8));
+    assert(g.xfb_generation==before_generation+2 && g.presented_generation==replay_presented);
+    assert(ram_presents==replay_presents);g.renderer=&api;
     assert(!config.write_copy(config.user,cpu.ram_size-4,expected,8,0,0,0,0) && g.failed);
     gcn_native_graphics_stop(&g);cpu_free(&cpu);
 #ifdef _WIN32

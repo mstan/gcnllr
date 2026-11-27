@@ -38,6 +38,10 @@ static void function_machine_checkpoint_close(GcnFunctionMachineCheckpoint* save
 }
 static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNativeMachine* m) {
     if(!function_machine_checkpoint_boundary(m) || !gcn_native_graphics_drain(&m->graphics))return NULL;
+    // The volatile ABI register mirrors are derived from the parked native
+    // registers, not from how often the debugger happened to poll. Callee-
+    // saved native locals remain owned by their retained continuations.
+    function_sync_cpu(&m->function_cpu);
     GcnFunctionMachineCheckpoint* saved=calloc(1,sizeof(*saved));
     if(!saved)return NULL;
     saved->owner=m;

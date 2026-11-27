@@ -39,6 +39,7 @@
 #include "frame_cost.h"
 #ifdef GCNLLR_GAME_STATE
 #include "save_state.h"
+#include "gcnllr/memory_image.h"
 enum {GCN_CHECKPOINT_BUILD_ID_SIZE=32};
 extern const GcnllrNativeGxCheckpointApi* gcnllr_native_gx_get_checkpoint_api(u32 abi);
 #endif
@@ -109,6 +110,8 @@ typedef struct GcnNativeMachine {
     bool function_controlled;
 #ifdef GCNLLR_GAME_STATE
     GcnFunctionMachineCheckpoint* function_snapshots[4];
+    GcnMemoryImage* last_mem1_image;
+    GcnMemoryImage* last_aram_image;
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
     GcnFunctionLocal* function_local;
@@ -182,6 +185,7 @@ typedef struct GcnNativeMachine {
 static GcnNativeMachine machine;
 #if defined(GCNLLR_GAME_STATE) && defined(GCNLLR_FUNCTION_NATIVE_CPU)
 static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine*);
+static void function_sync_cpu(DrNativeCpu*);
 static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheckpoint*);
 static void function_checkpoint_close(GcnFunctionCheckpoint*);
 #endif
@@ -606,6 +610,15 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
         (!m->skip_bios || (m->title_entered && m->graphics.xfb_generation!=m->firmware_xfb_generation))) {
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+        if(m->replaying) {
+            // VI still submits preceding FIFO bytes and serves ordered copy
+            // effects. Skipping this with host presentation delays guest RAM
+            // publication until a later checkpoint and changes the tick.
+            if(!gcn_native_graphics_scanout_boundary(&m->graphics))m->failed=true;
+            return;
+        }
+#endif
 #ifdef GCNLLR_RECOMP_NETPLAY
         if(gcn_netplay_active(&m->netplay)) {
             const GcnNetplayView view=gcn_vi_get_field_count()-m->netplay_view_field<=3u
@@ -633,6 +646,9 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
          * hidden firmware fields. Only the host scanout is skipped. */
         if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
     }
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+    if(m->replaying)return;
+#endif
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
     m->quit = m->host_graphics.quit;
@@ -650,7 +666,7 @@ static void begin_title_presentation(GcnNativeMachine* m) {
 static void field_present(void* user,double seconds) {
     GcnNativeMachine* m=user;
 #if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
-    if(m->replaying)return;
+    if(m->replaying) {present_field(m,0);return;}
 #endif
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
@@ -1339,6 +1355,7 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     const char* netplay_args[7]={0};
     RNetSyncMode netplay_mode=RNET_SYNC_EPISODE_V3;
+    GcnNetplayPipeConfig netplay_pipe={0};
     const char* netplay_record=NULL;
     const char* netplay_playback=NULL;
     bool netplay_blank_card=false;
@@ -1382,6 +1399,15 @@ int main(int argc, char** argv) {
         }
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
+        else if (!strcmp(argv[i],"--netplay-pipe") && i+3<argc && !netplay_pipe.input) {
+            u64 values[3];
+            for(unsigned j=0;j<3;++j) {
+                char* end;const char* text=argv[++i];values[j]=strtoull(text,&end,10);
+                if(*text<'0' || *text>'9' || *end || !values[j] ||
+                   values[j]>(j<2 ? (u64)UINTPTR_MAX:3u))return 2;
+            }
+            netplay_pipe=(GcnNetplayPipeConfig){(uintptr_t)values[0],(uintptr_t)values[1],(u8)values[2]};
+        }
         else if (!strcmp(argv[i],"--netplay-mode") && i+1<argc) {
             const char* mode=argv[++i];
             if(!strcmp(mode,"local"))netplay_mode=RNET_SYNC_LOCAL_V4;
@@ -1441,7 +1467,8 @@ int main(int argc, char** argv) {
     }
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if((netplay_blank_card || netplay_record || netplay_playback) && !netplay_args[0])return 2;
+    if((netplay_blank_card || netplay_record || netplay_playback || netplay_pipe.input) && !netplay_args[0])return 2;
+    if(netplay_pipe.input && (netplay_playback || !rnet_packet_pipe_available()))return 2;
     if(netplay_mode==RNET_SYNC_LOCAL_V4 && !netplay_args[0])return 2;
 #ifndef GCNLLR_RECOMP_LOCAL
     if(netplay_mode==RNET_SYNC_LOCAL_V4)return 2;
@@ -1747,7 +1774,7 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0] && !machine.failed) {
         if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_mode,netplay_blank_card,
-                            netplay_record,netplay_playback)) {
+                            netplay_record,netplay_playback,netplay_pipe.input?&netplay_pipe:NULL)) {
             fprintf(stderr,"[netplay] could not open the match input provider\n");
             machine.failed=true;
         } else {

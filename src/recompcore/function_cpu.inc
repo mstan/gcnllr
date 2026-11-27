@@ -311,8 +311,8 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     native->fpscr=fpscr;
 }
 
-#ifdef GCNLLR_NATIVE_DEBUG
-static void function_debug_pump(DrNativeCpu* native) {
+#if defined(GCNLLR_NATIVE_DEBUG) || defined(GCNLLR_GAME_STATE)
+static void function_sync_cpu(DrNativeCpu* native) {
     GcnNativeMachine* m=native->host;
     memcpy(m->cpu->gpr,native->gpr,sizeof(native->gpr));
     m->cpu->lr=native->lr;m->cpu->ctr=native->ctr;
@@ -322,6 +322,12 @@ static void function_debug_pump(DrNativeCpu* native) {
         m->cpu->fpr[i]=native->fpr[i].lane[0];
         m->cpu->ps1[i]=native->fpr[i].lane[1];
     }
+}
+#endif
+#ifdef GCNLLR_NATIVE_DEBUG
+static void function_debug_pump(DrNativeCpu* native) {
+    GcnNativeMachine* m=native->host;
+    function_sync_cpu(native);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEBUG);
     gcn_native_debug_pump(m->debug);
 #ifdef GCNLLR_GAME_STATE
@@ -888,6 +894,8 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     for(unsigned i=0;i<4;++i) {
         function_machine_checkpoint_close(m->function_snapshots[i]);m->function_snapshots[i]=NULL;
     }
+    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=NULL;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=NULL;
 #endif
     function_threads_close(m);
     m->function_interrupt=NULL;

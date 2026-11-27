@@ -26,6 +26,10 @@ typedef struct GcnCoreCheckpoint {
     u8* audio;
     u32 mem1_size;
     size_t audio_size;
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    GcnMemoryImage* mem1_image;
+    GcnMemoryImage* aram_image;
+#endif
 } GcnCoreCheckpoint;
 
 static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
@@ -33,6 +37,10 @@ static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
     free(state->mem1);
     free(state->aram);
     free(state->audio);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    gcn_memory_image_release(state->mem1_image);
+    gcn_memory_image_release(state->aram_image);
+#endif
     free(state);
 }
 
@@ -46,9 +54,12 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!state)return NULL;
 
     state->mem1_size=m->cpu->ram_size;
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
     state->mem1=malloc(state->mem1_size);
     state->aram=malloc(ARAM_SIZE);
-    if(!state->mem1 || !state->aram ||
+    if(!state->mem1 || !state->aram) {gcn_core_checkpoint_close(state);return NULL;}
+#endif
+    if(
        !gcn_recompcore_firmware_capture(m->firmware,&state->firmware) ||
        !gcn_vi_capture(&m->video,&state->vi) ||
        !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size)
@@ -63,8 +74,20 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     }
 
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    state->mem1_image=gcn_memory_image_capture(m->cpu->ram,state->mem1_size,m->last_mem1_image);
+    state->aram_image=gcn_memory_image_capture(aram_buffer(),ARAM_SIZE,m->last_aram_image);
+    if(!state->mem1_image || !state->aram_image) {gcn_core_checkpoint_close(state);return NULL;}
+    // Fresh images each have one reference. Keep a comparison ancestor even
+    // after its containing history slot is evicted or a branch is truncated.
+    (void)gcn_memory_image_retain(state->mem1_image);
+    (void)gcn_memory_image_retain(state->aram_image);
+    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=state->mem1_image;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=state->aram_image;
+#else
     memcpy(state->mem1,m->cpu->ram,state->mem1_size);
     memcpy(state->aram,aram_buffer(),ARAM_SIZE);
+#endif
     memcpy(state->locked_cache,m->locked_cache,sizeof(state->locked_cache));
     memcpy(state->pi,m->pi,sizeof(state->pi));
     memcpy(state->spr,m->spr,sizeof(state->spr));
@@ -107,8 +130,13 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
     const u32 size=state->mem1_size;
     if(!image_writing(m,0,size) || !dma_memory_written(m,0,size))return false;
 
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(!gcn_memory_image_restore(state->mem1_image,m->cpu->ram,size) ||
+       !gcn_memory_image_restore(state->aram_image,aram_buffer(),ARAM_SIZE))return false;
+#else
     memcpy(m->cpu->ram,state->mem1,size);
     memcpy(aram_buffer(),state->aram,ARAM_SIZE);
+#endif
     memcpy(m->cpu,state->cpu_registers,sizeof(state->cpu_registers));
     memcpy(m->locked_cache,state->locked_cache,sizeof(state->locked_cache));
     memcpy(m->pi,state->pi,sizeof(m->pi));

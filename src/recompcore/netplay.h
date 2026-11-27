@@ -5,6 +5,7 @@
 #include "gcnllr/native_gx.h"
 #include "recomp_net/session.h"
 #include "recomp_net/local_rollback.h"
+#include "recomp_net/packet_pipe.h"
 #include "gcnllr/netplay_input.h"
 
 #include <stdbool.h>
@@ -12,6 +13,7 @@
 
 typedef struct GcnNetplay {
     RNetSession* session;
+    RNetPacketPipe* packet_pipe;
     GcnllrPad local_pad;
     GcnllrPad pads[4];
     GcnllrKeyboardMouseInput local_mouse, mouse[4];
@@ -50,8 +52,12 @@ typedef uint32_t (*GcnNetplayReadWord)(void* context, uint32_t address);
 GcnNetplayView gcn_netplay_title_view(const GcnNetplay*, GcnNetplayReadWord,
                                      void* context, uint32_t self, uint32_t flags);
 
+typedef struct GcnNetplayPipeConfig {
+    uintptr_t input,output;
+    unsigned char path;
+} GcnNetplayPipeConfig;
 bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],RNetSyncMode,bool blank_card,
-                      const char* record_path,const char* playback_path);
+                      const char* record_path,const char* playback_path,const GcnNetplayPipeConfig*);
 void gcn_netplay_close(GcnNetplay*);
 /* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
 int gcn_netplay_ready(GcnNetplay*);

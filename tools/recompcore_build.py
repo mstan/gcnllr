@@ -87,7 +87,7 @@ def machine_sources() -> dict:
     files += [ROOT/'tools/bios_module_build.py']
     files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp',
               ROOT/'src/cpu/native_fiber_checkpoint.inc']
-    files += [ROOT/'include/gcnllr/netplay_input.h',
+    files += [ROOT/'include/gcnllr/netplay_input.h',ROOT/'include/gcnllr/memory_image.h',
               ROOT/'include/gcnllr/native_function_sdk.h',ROOT/'include/gcnllr/native_sdk_math.h',
               ROOT/'tools/function_sdk.py']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
@@ -512,7 +512,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'keyboard_mouse':graphics=='aurora' and bool(function_manifest and
                 'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE ' in function_manifest.read_text(encoding='utf-8')),
             'netplay':netplay,
-            'netplay_input_replay':netplay and not game_state,
+            'netplay_input_replay':netplay and bool(function_manifest),
+            'local_rollback':netplay and game_state and bool(function_manifest),
+            'netplay_packet_pipe':netplay and os.name=='nt',
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',

@@ -24,6 +24,9 @@ struct GcnFunctionLocal {
     u32 hold_at;
     u64 saves,loads,digests,save_us,load_us,digest_us;
     u64 max_save_us,max_load_us,max_digest_us;
+    u64 capture_us,retire_us,memory_scanned,memory_copied;
+    u32 active_tick,probe_first,probe_last;
+    bool active_replay,probe;
 };
 static u64 function_local_now(void* user) {
     const GcnNativeMachine* m=user;
@@ -34,9 +37,12 @@ static int function_local_save(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
     const u64 start=function_local_now(m);
     GcnFunctionMachineCheckpoint* state=function_machine_checkpoint_capture(m);
-    const u64 cost=function_local_now(m)-start;
-    ++local->saves;local->save_us+=cost;if(cost>local->max_save_us)local->max_save_us=cost;
-    if(!state)return 0;
+    const u64 captured=function_local_now(m);
+    ++local->saves;local->capture_us+=captured-start;
+    if(!state) {local->save_us+=captured-start;return 0;}
+    local->memory_scanned+=state->core->mem1_size+ARAM_SIZE;
+    local->memory_copied+=gcn_memory_image_copied_bytes(state->core->mem1_image)+
+        gcn_memory_image_copied_bytes(state->core->aram_image);
     GcnFunctionLocalSlot* slot=&local->slots[0];
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         GcnFunctionLocalSlot* candidate=&local->slots[i];
@@ -44,7 +50,11 @@ static int function_local_save(void* user,u32 tick) {
         if(!candidate->state || (slot->state && candidate->tick<slot->tick))slot=candidate;
     }
     function_machine_checkpoint_close(slot->state);
-    *slot=(GcnFunctionLocalSlot){tick,state};return 1;
+    *slot=(GcnFunctionLocalSlot){tick,state};
+    const u64 end=function_local_now(m),cost=end-start;
+    local->retire_us+=end-captured;local->save_us+=cost;
+    if(cost>local->max_save_us)local->max_save_us=cost;
+    return 1;
 }
 static int function_local_load(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
@@ -82,6 +92,7 @@ static void function_local_predict(void* user,int seat,u32 tick,
 }
 static void function_local_publish(void* user,u32 tick,const RNetInputSample* rows,int count,int replay) {
     GcnNativeMachine* m=user;
+    m->function_local->active_tick=tick;m->function_local->active_replay=replay!=0;
     if(!gcn_netplay_publish(&m->netplay,tick,rows,count,replay!=0)) {m->failed=true;return;}
     GcnFunctionLocalRows* saved=&m->function_local->rows[tick%RNET_LOCAL_HISTORY];
     saved->tick=tick;saved->valid=true;memcpy(saved->rows,rows,(size_t)count*sizeof(*rows));
@@ -105,12 +116,12 @@ static void function_local_resim_end(void* user) {
     if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
 #endif
 }
-static void function_local_probe(GcnNativeMachine* m,const char* name,const void* bytes,size_t size) {
+static void function_local_probe(GcnNativeMachine* m,u32 tick,const char* name,const void* bytes,size_t size) {
     if(!m->netplay.recording_path)return;
     char path[4096];
-    const int n=snprintf(path,sizeof(path),"%s.first-%s.bin",m->netplay.recording_path,name);
+    const int n=snprintf(path,sizeof(path),"%s.tick%u-%s.bin",m->netplay.recording_path,tick,name);
     if(n<0 || (size_t)n>=sizeof(path))return;
-    FILE* file=fopen(path,"wbx");
+    FILE* file=fopen(path,"wb");
     if(file) {fwrite(bytes,1,size,file);fclose(file);}
 }
 static u32 function_local_digest(void* user) {
@@ -125,29 +136,39 @@ static u32 function_local_digest(void* user) {
                                           m->cpu->ram_size,false)) {
         free(audio);m->failed=true;return 0;
     }
+    function_sync_cpu(&m->function_cpu);
     u64 hash=XXH3_64bits_withSeed(m->cpu,offsetof(CPUState,external_read),m->clock.absolute_cycles);
-    const char* probe=getenv("GCNLLR_LOCAL_STATE_PROBE");
-    if(local->digests==0 && probe && !strcmp(probe,"1")) {
-        fprintf(stderr,"[netplay-first-digest] cycles=%llu fields=%u cpu=%016llx native=%016llx ram=%016llx aram=%016llx audio=%016llx\n",
+    GcnNativePeripheralsState peripherals;
+    gcn_native_peripherals_capture(&m->peripherals,&peripherals);
+    if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last) {
+        fprintf(stderr,"[netplay-digest-probe] tick=%u replay=%u cycles=%llu fields=%u cpu=%016llx native=%016llx ram=%016llx aram=%016llx audio=%016llx peripherals=%016llx clock=%016llx cp=%016llx pe=%016llx\n",
+            local->active_tick,(u32)local->active_replay,
             (unsigned long long)m->clock.absolute_cycles,(u32)gcn_vi_get_field_count(),
             (unsigned long long)XXH3_64bits(m->cpu,offsetof(CPUState,external_read)),
             (unsigned long long)XXH3_64bits(&m->function_cpu,offsetof(DrNativeCpu,gqr)),
             (unsigned long long)XXH3_64bits(m->cpu->ram,m->cpu->ram_size),
             (unsigned long long)XXH3_64bits(aram_buffer(),ARAM_SIZE),
-            (unsigned long long)XXH3_64bits(audio,audio_size));
-        function_local_probe(m,"cpu",m->cpu,offsetof(CPUState,external_read));
-        function_local_probe(m,"native",&m->function_cpu,offsetof(DrNativeCpu,gqr));
-        function_local_probe(m,"ram",m->cpu->ram,m->cpu->ram_size);
-        function_local_probe(m,"aram",aram_buffer(),ARAM_SIZE);
-        function_local_probe(m,"audio",audio,audio_size);
+            (unsigned long long)XXH3_64bits(audio,audio_size),
+            (unsigned long long)XXH3_64bits(&peripherals,sizeof(peripherals)),
+            (unsigned long long)XXH3_64bits(&m->clock_registers,sizeof(m->clock_registers)),
+            (unsigned long long)XXH3_64bits(m->graphics.cp.reg,sizeof(m->graphics.cp.reg)),
+            (unsigned long long)XXH3_64bits(m->graphics.pe.reg,sizeof(m->graphics.pe.reg)));
+        if(local->active_tick==local->probe_first) {
+            function_local_probe(m,local->active_tick,"cpu",m->cpu,offsetof(CPUState,external_read));
+            function_local_probe(m,local->active_tick,"native",&m->function_cpu,offsetof(DrNativeCpu,gqr));
+            function_local_probe(m,local->active_tick,"ram",m->cpu->ram,m->cpu->ram_size);
+            function_local_probe(m,local->active_tick,"aram",aram_buffer(),ARAM_SIZE);
+            function_local_probe(m,local->active_tick,"audio",audio,audio_size);
+            function_local_probe(m,local->active_tick,"peripherals",&peripherals,sizeof(peripherals));
+            function_local_probe(m,local->active_tick,"clock",&m->clock_registers,sizeof(m->clock_registers));
+        }
     }
 #define GCN_LOCAL_HASH(value) hash=XXH3_64bits_withSeed(&(value),sizeof(value),hash)
     GCN_LOCAL_HASH(m->function_cpu.gpr);GCN_LOCAL_HASH(m->function_cpu.fpr);
     GCN_LOCAL_HASH(m->function_cpu.cr);GCN_LOCAL_HASH(m->function_cpu.lr);
     GCN_LOCAL_HASH(m->function_cpu.ctr);GCN_LOCAL_HASH(m->function_cpu.xer);
     GCN_LOCAL_HASH(m->function_cpu.fpscr);GCN_LOCAL_HASH(m->function_work);
-    GcnNativePeripheralsState peripherals;
-    gcn_native_peripherals_capture(&m->peripherals,&peripherals);GCN_LOCAL_HASH(peripherals);
+    GCN_LOCAL_HASH(peripherals);
     GCN_LOCAL_HASH(m->clock_registers);GCN_LOCAL_HASH(m->interrupts);
     GCN_LOCAL_HASH(m->graphics.cp.reg);GCN_LOCAL_HASH(m->graphics.pe.reg);
 #undef GCN_LOCAL_HASH
@@ -163,6 +184,15 @@ static bool function_local_open(GcnNativeMachine* m) {
     GcnFunctionLocal* local=calloc(1,sizeof(*local));
     if(!local)return false;
     m->function_local=local;
+    const char* probe=getenv("GCNLLR_LOCAL_STATE_PROBE");
+    const char* range=getenv("GCNLLR_LOCAL_STATE_PROBE_TICKS");
+    if(probe && !strcmp(probe,"1"))local->probe=true;
+    if(range) {
+        unsigned first,last;char trailing;
+        if(sscanf(range,"%u:%u%c",&first,&last,&trailing)==2 && first<=last) {
+            local->probe=true;local->probe_first=first;local->probe_last=last;
+        }
+    }
     const RNetLocalConfig config={.session=m->netplay.session,.seats=m->netplay.count,
         .local_seat=m->netplay.local_slot,.row_size=GCN_NETPLAY_ROW_BYTES,
         .delay=(u32)rnet_session_committed_delay(m->netplay.session),
@@ -227,7 +257,8 @@ static bool function_local_hold(void* user,u32 tick) {
     if(tick<rnet_local_tick(local->driver)+(local->running ? 1u:0u))return false;
     // Debug requests can arrive inside an admitted guest tick. Apply the
     // driver's root-only request after that tick finishes, before next poll.
-    local->hold=local->hold_pending=true;local->hold_at=tick;return true;
+    if(!local->running && !rnet_local_set_hold(local->driver,tick))return false;
+    local->hold=true;local->hold_pending=local->running;local->hold_at=tick;return true;
 }
 static void function_local_close(GcnNativeMachine* m) {
     GcnFunctionLocal* local=m->function_local;
@@ -245,12 +276,15 @@ static void function_local_close(GcnNativeMachine* m) {
                     FILE* file=fopen(path,"wbx");
                     if(file) {
                         fprintf(file,"{\"driver\":%s,\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
-                            "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu}}\n",
+                            "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu,"
+                            "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu}}\n",
                             report,(unsigned long long)local->saves,(unsigned long long)local->save_us,
                             (unsigned long long)local->max_save_us,(unsigned long long)local->loads,
                             (unsigned long long)local->load_us,(unsigned long long)local->max_load_us,
                             (unsigned long long)local->digests,(unsigned long long)local->digest_us,
-                            (unsigned long long)local->max_digest_us);
+                            (unsigned long long)local->max_digest_us,(unsigned long long)local->capture_us,
+                            (unsigned long long)local->retire_us,(unsigned long long)local->memory_scanned,
+                            (unsigned long long)local->memory_copied);
                         fclose(file);
                     }
                     free(path);
