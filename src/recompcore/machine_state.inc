@@ -65,12 +65,9 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(
        !gcn_recompcore_firmware_capture(m->firmware,&state->firmware) ||
        !gcn_vi_capture(&m->video,&state->vi) ||
-       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size)
-#ifndef GCNLLR_FUNCTION_NATIVE_CPU
-       ||
+       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size) ||
        !gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
                                           state->mem1_size,false)
-#endif
        ) {
         gcn_core_checkpoint_close(state);
         return NULL;

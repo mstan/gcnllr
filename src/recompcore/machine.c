@@ -187,6 +187,7 @@ typedef struct GcnNativeMachine {
 static GcnNativeMachine machine;
 #if defined(GCNLLR_GAME_STATE) && defined(GCNLLR_FUNCTION_NATIVE_CPU)
 static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine*);
+static const DrNativeCpu* function_checkpoint_registers(const GcnFunctionCheckpoint*,u64* work);
 static void function_sync_cpu(DrNativeCpu*);
 static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheckpoint*);
 static void function_checkpoint_close(GcnFunctionCheckpoint*);

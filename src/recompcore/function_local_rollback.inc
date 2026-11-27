@@ -27,6 +27,9 @@ struct GcnFunctionLocal {
     u64 capture_us,retire_us,memory_scanned,memory_copied,memory_hashed;
     u32 active_tick,probe_first,probe_last;
     bool active_replay,probe;
+    bool sealed;
+    u32 sealed_tick;
+    u64 sealed_reuses;
 };
 static u64 function_local_now(void* user) {
     const GcnNativeMachine* m=user;
@@ -41,6 +44,11 @@ static u64 function_local_work_now(void* user) {
 }
 static int function_local_save(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    if(local->sealed && local->sealed_tick==tick) {
+        local->sealed=false;
+        for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i)
+            if(local->slots[i].state && local->slots[i].tick==tick) {++local->sealed_reuses;return 1;}
+    }
     const u64 start=function_local_now(m);
     GcnFunctionMachineCheckpoint* state=function_machine_checkpoint_capture(m);
     const u64 captured=function_local_now(m);
@@ -65,6 +73,7 @@ static int function_local_save(void* user,u32 tick) {
 }
 static int function_local_load(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    local->sealed=false;
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         const GcnFunctionLocalSlot* slot=&local->slots[i];
         if(!slot->state || slot->tick!=tick)continue;
@@ -78,6 +87,7 @@ static int function_local_load(void* user,u32 tick) {
 }
 static void function_local_drop(void* user,u32 tick) {
     GcnFunctionLocal* local=((GcnNativeMachine*)user)->function_local;
+    local->sealed=false;
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         GcnFunctionLocalSlot* slot=&local->slots[i];
         if(slot->state && slot->tick>tick) {
@@ -131,22 +141,17 @@ static void function_local_probe(GcnNativeMachine* m,u32 tick,const char* name,c
     FILE* file=fopen(path,"wb");
     if(file) {fwrite(bytes,1,size,file);fclose(file);}
 }
-static u32 function_local_digest(void* user) {
-    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved) {
+    GcnFunctionLocal* local=m->function_local;
     const u64 start=function_local_now(m);
-    u8* audio=NULL;size_t audio_size=0;
-    // Hash canonical guest bytes, never process-specific fiber/resource handles.
-    // Joining audio first prevents a writer racing the RAM/ARAM observations.
-    if(!services_observe(m,GCN_DOMAIN_ALL) ||
-       !gcn_native_audio_capture(m->native_audio,&audio,&audio_size) ||
-       !gcn_native_memory_prepare_pointer(m->cpu->ram,m->cpu->ram_size,m->cpu->ram,
-                                          m->cpu->ram_size,false)) {
-        free(audio);m->failed=true;return 0;
-    }
-    function_sync_cpu(&m->function_cpu);
-    u64 hash=XXH3_64bits_withSeed(m->cpu,offsetof(CPUState,external_read),m->clock.absolute_cycles);
-    GcnNativePeripheralsState peripherals;
-    gcn_native_peripherals_capture(&m->peripherals,&peripherals);
+    const GcnCoreCheckpoint* core=saved->core;
+    u64 work;
+    const DrNativeCpu* native=function_checkpoint_registers(saved->function,&work);
+    const u8* audio=core->audio;const size_t audio_size=core->audio_size;
+    // One quiesced immutable checkpoint owns both the hash and next snapshot.
+    // Process-specific continuations/resource handles never enter the digest.
+    u64 hash=XXH3_64bits_withSeed(core->cpu_registers,sizeof(core->cpu_registers),core->cycles);
+    const GcnNativePeripheralsState peripherals=core->peripherals;
     if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last) {
         fprintf(stderr,"[netplay-digest-probe] tick=%u replay=%u cycles=%llu fields=%u cpu=%016llx native=%016llx ram=%016llx aram=%016llx audio=%016llx peripherals=%016llx clock=%016llx cp=%016llx pe=%016llx\n",
             local->active_tick,(u32)local->active_replay,
@@ -171,34 +176,42 @@ static u32 function_local_digest(void* user) {
         }
     }
 #define GCN_LOCAL_HASH(value) hash=XXH3_64bits_withSeed(&(value),sizeof(value),hash)
-    GCN_LOCAL_HASH(m->function_cpu.gpr);GCN_LOCAL_HASH(m->function_cpu.fpr);
-    GCN_LOCAL_HASH(m->function_cpu.cr);GCN_LOCAL_HASH(m->function_cpu.lr);
-    GCN_LOCAL_HASH(m->function_cpu.ctr);GCN_LOCAL_HASH(m->function_cpu.xer);
-    GCN_LOCAL_HASH(m->function_cpu.fpscr);GCN_LOCAL_HASH(m->function_work);
+    GCN_LOCAL_HASH(native->gpr);GCN_LOCAL_HASH(native->fpr);
+    GCN_LOCAL_HASH(native->cr);GCN_LOCAL_HASH(native->lr);
+    GCN_LOCAL_HASH(native->ctr);GCN_LOCAL_HASH(native->xer);
+    GCN_LOCAL_HASH(native->fpscr);GCN_LOCAL_HASH(work);
     GCN_LOCAL_HASH(peripherals);
-    GCN_LOCAL_HASH(m->clock_registers);GCN_LOCAL_HASH(m->interrupts);
-    GCN_LOCAL_HASH(m->graphics.cp.reg);GCN_LOCAL_HASH(m->graphics.pe.reg);
+    GCN_LOCAL_HASH(core->clocks);GCN_LOCAL_HASH(core->interrupts);
+    GCN_LOCAL_HASH(saved->graphics.cp.reg);GCN_LOCAL_HASH(saved->graphics.pe.reg);
 #undef GCN_LOCAL_HASH
-    hash=XXH3_64bits_withSeed(audio,audio_size,hash);free(audio);
-    GcnMemoryImage* mem1=gcn_memory_image_capture_hashed(m->cpu->ram,m->cpu->ram_size,m->last_mem1_image,gcn_core_page_hash);
-    GcnMemoryImage* aram=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
+    hash=XXH3_64bits_withSeed(audio,audio_size,hash);
     u64 mem1_hash,aram_hash;
-    if(!mem1 || !aram || !gcn_memory_image_fingerprint(mem1,&mem1_hash) ||
-       !gcn_memory_image_fingerprint(aram,&aram_hash)) {
-        gcn_memory_image_release(mem1);gcn_memory_image_release(aram);m->failed=true;return 0;
+    if(!gcn_memory_image_fingerprint(core->mem1_image,&mem1_hash) ||
+       !gcn_memory_image_fingerprint(core->aram_image,&aram_hash)) {
+        m->failed=true;return 0;
     }
-    local->memory_scanned+=m->cpu->ram_size+ARAM_SIZE;
-    const u64 copied=gcn_memory_image_copied_bytes(mem1)+gcn_memory_image_copied_bytes(aram);
-    local->memory_copied+=copied;local->memory_hashed+=copied;
-    // These complete byte observations become the next comparison ancestors.
-    // No dirty-write instrumentation, page filtering or unchecked RAM reuse.
-    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=mem1;
-    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=aram;
     hash=XXH3_64bits_withSeed(&mem1_hash,sizeof(mem1_hash),hash);
     hash=XXH3_64bits_withSeed(&aram_hash,sizeof(aram_hash),hash);
     const u64 cost=function_local_now(m)-start;
     ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
     return (u32)hash^(u32)(hash>>32);
+}
+static int function_local_finish_tick(void* user,u32 tick,u32* digest,u64* checkpoint_us) {
+    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    local->sealed=false;
+    if(!services_observe(m,GCN_DOMAIN_ALL))return 0;
+    const u64 before=local->save_us;
+    if(!function_local_save(m,tick+1))return 0;
+    *checkpoint_us=local->save_us-before;
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
+        const GcnFunctionLocalSlot* slot=&local->slots[i];
+        if(slot->state && slot->tick==tick+1) {
+            *digest=function_local_digest_checkpoint(m,slot->state);
+            if(m->failed)return 0;
+            local->sealed=true;local->sealed_tick=tick+1;return 1;
+        }
+    }
+    return 0;
 }
 static bool function_local_open(GcnNativeMachine* m) {
     if(!function_machine_checkpoint_boundary(m))return false;
@@ -221,7 +234,7 @@ static bool function_local_open(GcnNativeMachine* m) {
     const RNetLocalHost host={.ctx=m,.save=function_local_save,.load=function_local_load,
         .drop_after=function_local_drop,.publish=function_local_publish,
         .resim_begin=function_local_resim_begin,.resim_end=function_local_resim_end,
-        .digest=function_local_digest,.now_us=function_local_now,.work_us=function_local_work_now,
+        .finish_tick=function_local_finish_tick,.now_us=function_local_now,.work_us=function_local_work_now,
         .predict=function_local_predict,.neutral=function_local_neutral};
     local->driver=rnet_local_create(&config,&host);
     // The initial candidate measures actual costs. Qualification must supply a
@@ -257,6 +270,9 @@ static bool function_local_admit(GcnNativeMachine* m) {
         if(refusal) {fprintf(stderr,"[netplay-local] refused: %s\n",refusal);return false;}
         if(m->failed)return false;
         if(admission) {local->running=true;return true;}
+        // Host/debug/mod handling can mutate RAM or device state while stalled.
+        // The next save then recaptures every byte, rather than reusing a seal.
+        local->sealed=false;
         netplay_pump_host(m);gcn_netplay_wait(&m->netplay);
     }
     return m->quit && !m->failed;
@@ -298,14 +314,15 @@ static void function_local_close(GcnNativeMachine* m) {
                     if(file) {
                         fprintf(file,"{\"driver\":%s,\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
                             "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu,"
-                            "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu,\"page_hashed_bytes\":%llu}}\n",
+                            "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu,\"page_hashed_bytes\":%llu,\"sealed_reuses\":%llu}}\n",
                             report,(unsigned long long)local->saves,(unsigned long long)local->save_us,
                             (unsigned long long)local->max_save_us,(unsigned long long)local->loads,
                             (unsigned long long)local->load_us,(unsigned long long)local->max_load_us,
                             (unsigned long long)local->digests,(unsigned long long)local->digest_us,
                             (unsigned long long)local->max_digest_us,(unsigned long long)local->capture_us,
                             (unsigned long long)local->retire_us,(unsigned long long)local->memory_scanned,
-                            (unsigned long long)local->memory_copied,(unsigned long long)local->memory_hashed);
+                            (unsigned long long)local->memory_copied,(unsigned long long)local->memory_hashed,
+                            (unsigned long long)local->sealed_reuses);
                         fclose(file);
                     }
                     free(path);

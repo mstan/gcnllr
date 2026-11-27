@@ -26,6 +26,9 @@ struct GcnFunctionCheckpoint {
     u8 vectors;
     bool scoreboard;
 };
+static const DrNativeCpu* function_checkpoint_registers(const GcnFunctionCheckpoint* saved,u64* work) {
+    *work=saved->work;return &saved->native;
+}
 
 static void function_checkpoint_close(GcnFunctionCheckpoint* saved) {
     if(!saved)return;
