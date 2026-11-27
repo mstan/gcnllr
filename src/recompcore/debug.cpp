@@ -234,6 +234,7 @@ struct GcnNativeDebug {
             if(s.rollback_active) {
                 result["rollback"]=Value(Object{{"tick",number(s.rollback_tick)},
                     {"confirmed",number(s.rollback_confirmed)},{"desyncs",number(s.rollback_desyncs)},
+                    {"loads",number(s.rollback_loads)},{"replay_ticks",number(s.rollback_replay_ticks)},
                     {"held",Value(s.rollback_held)}});
             }
             result["last_interrupt"]=number(s.last_interrupt);

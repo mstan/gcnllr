@@ -24,6 +24,7 @@ typedef struct GcnNativeDebugState {
     u64 native_resume[GCN_RESUME_EVENT_COUNT];
     u64 native_sdk_calls[5];
     u32 rollback_tick,rollback_confirmed,rollback_desyncs;
+    u64 rollback_loads,rollback_replay_ticks;
     bool rollback_active,rollback_held;
     u64 disc_reads,last_disc_offset;
     u32 last_disc_size;

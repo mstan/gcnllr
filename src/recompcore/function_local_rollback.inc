@@ -29,7 +29,7 @@ struct GcnFunctionLocal {
     bool active_replay,probe;
     bool sealed;
     u32 sealed_tick;
-    u64 sealed_reuses;
+    u64 sealed_reuses,replay_ticks;
 };
 static u64 function_local_now(void* user) {
     const GcnNativeMachine* m=user;
@@ -200,6 +200,7 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     hash=XXH3_64bits_withSeed(&aram_hash,sizeof(aram_hash),hash);
     const u64 cost=function_local_now(m)-start;
     ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
+    if(local->active_replay)++local->replay_ticks;
     return (u32)hash^(u32)(hash>>32);
 }
 static int function_local_finish_tick(void* user,u32 tick,u32* digest,u64* checkpoint_us) {
@@ -289,6 +290,8 @@ static void function_local_debug(GcnNativeMachine* m,GcnNativeDebugState* state)
     state->rollback_active=true;state->rollback_tick=rnet_local_tick(driver);
     state->rollback_confirmed=rnet_local_confirmed(driver);
     state->rollback_desyncs=rnet_local_refusal(driver) ? 1u:0u;
+    state->rollback_loads=m->function_local->loads;
+    state->rollback_replay_ticks=m->function_local->replay_ticks;
     state->rollback_held=m->function_local->hold &&
         state->rollback_tick>=m->function_local->hold_at &&
         rnet_local_verified(driver)>=m->function_local->hold_at;
