@@ -198,6 +198,12 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     }
     hash=XXH3_64bits_withSeed(&mem1_hash,sizeof(mem1_hash),hash);
     hash=XXH3_64bits_withSeed(&aram_hash,sizeof(aram_hash),hash);
+    if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last)
+        fprintf(stderr,"[netplay-seal-probe] tick=%u replay=%u digest=%08x work=%llu cpu=%016llx native=%016llx mem1=%016llx aram=%016llx\n",
+            local->active_tick,(u32)local->active_replay,(u32)hash^(u32)(hash>>32),(unsigned long long)work,
+            (unsigned long long)XXH3_64bits(core->cpu_registers,sizeof(core->cpu_registers)),
+            (unsigned long long)XXH3_64bits(native,offsetof(DrNativeCpu,gqr)),
+            (unsigned long long)mem1_hash,(unsigned long long)aram_hash);
     const u64 cost=function_local_now(m)-start;
     ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
     if(local->active_replay)++local->replay_ticks;
