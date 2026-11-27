@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.25)
-project(gcnllr_native_debug_contract LANGUAGES CXX)
+project(gcnllr_native_debug_contract LANGUAGES C CXX)
 include(CTest)
 get_filename_component(GCNLLR_ROOT "../../.." ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(_gxr "${GCNLLR_RECOMPCORE}/GXRuntime")
+add_library(gcnllr_memory_access STATIC "${GCNLLR_ROOT}/src/recompcore/memory_access.c")
+target_include_directories(gcnllr_memory_access PUBLIC "${GCNLLR_ROOT}/include")
+target_compile_features(gcnllr_memory_access PUBLIC c_std_11)
 include("${CMAKE_CURRENT_LIST_DIR}/../debug.cmake")

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/native_card.h"
 #include "gcnllr/card_format.h"
+#include <recomp_persistence/atomic_file.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,32 +79,7 @@ GcnNativeCard* gcn_native_card_open_volatile_blank(void) {
     return card;
 }
 bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size) {
-    char* temporary=suffix(path,".gcnllr-tmp");
-    if(!temporary)return false;
-    bool ok=false;
-#ifdef _WIN32
-    HANDLE file=CreateFileA(temporary,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
-    if(file==INVALID_HANDLE_VALUE){free(temporary);return false;}
-    DWORD written=0;
-    ok=WriteFile(file,bytes,size,&written,NULL) && written==size && FlushFileBuffers(file);
-    if(!CloseHandle(file))ok=false;
-    if(ok)ok=MoveFileExA(temporary,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
-    if(!ok)DeleteFileA(temporary); /* only the scratch file created above */
-#else
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0){free(temporary);return false;}
-    size_t done=0;
-    while(done<size) {
-        ssize_t n=write(fd,bytes+done,size-done);
-        if(n<0 && errno==EINTR)continue;
-        if(n<=0)break;done+=(size_t)n;
-    }
-    ok=done==size && fsync(fd)==0;
-    if(close(fd))ok=false;
-    if(ok)ok=rename(temporary,path)==0;
-    if(!ok)unlink(temporary);
-#endif
-    free(temporary);
-    return ok;
+    return recomp_atomic_file_store(path,bytes,size)!=0;
 }
 bool gcn_native_card_flush(GcnNativeCard* s) {
     if(!s || !s->path || !s->device.dirty)return true;

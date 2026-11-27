@@ -4,30 +4,17 @@
  * JSON parsing reuses the pinned RecompCore picojson dependency (BSD license).
  */
 #include "gcnllr/memory_access.h"
+#include <diagnostics_server.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <io.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-using Socket=SOCKET;
-static constexpr Socket invalid_socket=INVALID_SOCKET;
-static void close_socket(Socket s) {closesocket(s);}
-static bool again() {return WSAGetLastError()==WSAEWOULDBLOCK;}
-static bool nonblocking(Socket s) {u_long one=1;return ioctlsocket(s,FIONBIO,&one)==0;}
 #else
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <cerrno>
-using Socket=int;
-static constexpr Socket invalid_socket=-1;
-static void close_socket(Socket s) {close(s);}
-static bool again() {return errno==EAGAIN || errno==EWOULDBLOCK;}
-static bool nonblocking(Socket s) {return fcntl(s,F_SETFL,fcntl(s,F_GETFL,0)|O_NONBLOCK)==0;}
 #endif
 #include "gcnllr/recompcore_debug.h"
 #include <picojson.h>
@@ -57,7 +44,6 @@ FILE* exclusive_file(const char* path) {
     FILE* file=fdopen(fd,"wb");if(!file)close(fd);return file;
 #endif
 }
-struct Client {Socket socket=invalid_socket;std::string input,output;size_t sent{};};
 Value number(u64 n) {return Value(double(n));}
 Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
     static constexpr const char* keys[]={"thread_saves","rfi_interrupt","self_saved",
@@ -68,7 +54,6 @@ Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
         result[keys[event]]=number(counts[event]);
     return Value(result);
 }
-void close_client(Client& c) {if(c.socket!=invalid_socket)close_socket(c.socket);c=Client{};}
 bool uint_field(const Object& o,const char* key,u32 limit,u32& result,bool required=true) {
     const auto it=o.find(key);if(it==o.end())return !required;
     if (!it->second.is<double>()) return false;
@@ -93,8 +78,7 @@ u8 channel(int n) {return u8(n<0 ? 0 : n>255 ? 255 : n);}
 }
 struct GcnNativeDebug {
     GcnNativeDebugConfig config{};
-    Socket listener=invalid_socket;
-    std::array<Client,4> clients;
+    DiagServer* server{};
     u16 port{};
     bool quit{},paused{},checkpoint{};
     u32 checkpoint_field{};
@@ -104,11 +88,7 @@ struct GcnNativeDebug {
     u32 replay_tick{},checkpoint_tick{};
     Clock::time_point next_poll{};
     ~GcnNativeDebug() {
-        for(auto& c:clients) close_client(c);
-        if(listener!=invalid_socket)close_socket(listener);
-#ifdef _WIN32
-        WSACleanup();
-#endif
+        diag_server_destroy(server);
     }
     GcnNativeDebugState state() const {
         GcnNativeDebugState s{};if(config.state)config.state(config.user,&s);return s;
@@ -408,20 +388,16 @@ struct GcnNativeDebug {
 };
 extern "C" GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig* config,u16 port) {
     if(!config || !config->cpu || !config->cpu->ram)return nullptr;
-#ifdef _WIN32
-    WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return nullptr;
-#endif
     auto s=std::make_unique<GcnNativeDebug>();s->config=*config;
-    s->listener=socket(AF_INET,SOCK_STREAM,0);if(s->listener==invalid_socket)return nullptr;
-    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(port);
-    if(bind(s->listener,reinterpret_cast<sockaddr*>(&address),sizeof(address)) || listen(s->listener,4) || !nonblocking(s->listener))return nullptr;
-#ifdef _WIN32
-    int length=sizeof(address);
-#else
-    socklen_t length=sizeof(address);
-#endif
-    if(getsockname(s->listener,reinterpret_cast<sockaddr*>(&address),&length))return nullptr;
-    s->port=ntohs(address.sin_port);return s.release();
+    s->server=diag_server_create(port);
+    if(!s->server || !diag_server_client_limit(s->server,4) ||
+       !diag_server_protocol(s->server,8192,262144,nullptr,nullptr) ||
+       !diag_server_raw_handler(s->server,[](void* user,DiagServer* server,const char* text) {
+           auto* owner=static_cast<GcnNativeDebug*>(user);
+           const std::string response=owner->request(text);
+           diag_server_write(server,response.data(),response.size());
+       },s.get()))return nullptr;
+    s->port=diag_server_port(s->server);return s.release();
 }
 extern "C" u16 gcn_native_debug_port(const GcnNativeDebug* s) {return s ? s->port:0;}
 extern "C" bool gcn_native_debug_quit(const GcnNativeDebug* s) {return s && s->quit;}
@@ -445,33 +421,5 @@ extern "C" void gcn_native_debug_pump(GcnNativeDebug* s) {
     if(!s)return;
     if(s->checkpoint && s->state().fields>=s->checkpoint_field) {s->paused=true;s->checkpoint=false;}
     const auto now=Clock::now();if(now<s->next_poll)return;s->next_poll=now+std::chrono::milliseconds(2);
-    for(auto& c:s->clients)if(c.socket==invalid_socket) {
-        Socket incoming=accept(s->listener,nullptr,nullptr);if(incoming==invalid_socket)break;
-        if(!nonblocking(incoming)){close_socket(incoming);continue;}
-#ifdef SO_NOSIGPIPE
-        int one=1;setsockopt(incoming,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
-#endif
-        c.socket=incoming;
-    }
-    for(auto& c:s->clients) {
-        if(c.socket==invalid_socket)continue;
-        char bytes[4096];int n=recv(c.socket,bytes,sizeof(bytes),0);
-        if(n>0)c.input.append(bytes,size_t(n));
-        else if(n==0 || !again()){close_client(c);continue;}
-        if(c.input.size()>8192 || c.output.size()>262144){close_client(c);continue;}
-        unsigned count=0;
-        for(size_t end;(end=c.input.find('\n'))!=std::string::npos && count++<8;) {
-            c.output+=s->request(c.input.substr(0,end));c.input.erase(0,end+1);
-        }
-        if(c.sent<c.output.size()) {
-#ifdef MSG_NOSIGNAL
-            constexpr int flags=MSG_NOSIGNAL;
-#else
-            constexpr int flags=0;
-#endif
-            n=send(c.socket,c.output.data()+c.sent,int(c.output.size()-c.sent),flags);
-            if(n>0)c.sent+=size_t(n);else if(n==0 || !again()){close_client(c);continue;}
-            if(c.sent==c.output.size()){c.output.clear();c.sent=0;}
-        }
-    }
+    if(!diag_server_poll(s->server))s->quit=true;
 }

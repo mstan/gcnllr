@@ -636,10 +636,12 @@ endif()
 add_library(gcnllr_recompcore_firmware STATIC "${CMAKE_CURRENT_LIST_DIR}/firmware.c"
   "${CMAKE_CURRENT_LIST_DIR}/card.c"
   "${_floor}/src/exi.c" "${_floor}/src/rtc.c" "${_floor}/src/memcard.c" "${_host}/ipl_sram.c")
+include("${GCNLLR_ROOT}/cmake/SharedHostServices.cmake")
+gcnllr_add_shared_host_service(persistence)
 target_include_directories(gcnllr_recompcore_firmware PUBLIC
   "${GCNLLR_ROOT}/include" "${_floor}/include" PRIVATE "${_host}")
 target_link_libraries(gcnllr_recompcore_firmware PUBLIC
-  gcnllr_recompcore_cpu ipl_descramble_core)
+  gcnllr_recompcore_cpu ipl_descramble_core PRIVATE recomp-persistence-core::core)
 if(BUILD_TESTING)
   add_executable(test_native_card "${GCNLLR_ROOT}/tests/test_native_card.c")
   target_link_libraries(test_native_card PRIVATE gcnllr_recompcore_firmware)
