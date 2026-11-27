@@ -10,7 +10,7 @@ typedef struct {
     unsigned char bytes[IMAGE_PAGE_BYTES];
 } GcnMemoryImagePage;
 struct GcnMemoryImage {
-    size_t size,count,copied;
+    size_t size,count,copied,scanned;
     uint32_t references;
     GcnMemoryPageHash hash_page;
     uint64_t fingerprint;
@@ -31,8 +31,8 @@ bool gcn_memory_image_retain(GcnMemoryImage* image) {
 GcnMemoryImage* gcn_memory_image_capture(const void* source,size_t size,const GcnMemoryImage* previous) {
     return gcn_memory_image_capture_hashed(source,size,previous,NULL);
 }
-GcnMemoryImage* gcn_memory_image_capture_hashed(const void* source,size_t size,
-    const GcnMemoryImage* previous,GcnMemoryPageHash hash_page) {
+static GcnMemoryImage* capture_pages(const void* source,size_t size,
+    const GcnMemoryImage* previous,GcnMemoryPageHash hash_page,const uint8_t* dirty) {
     if(!source || !size || size>SIZE_MAX-(IMAGE_PAGE_BYTES-1) ||
        (previous && (previous->size!=size || previous->hash_page!=hash_page)))return NULL;
     const size_t count=(size+IMAGE_PAGE_BYTES-1)/IMAGE_PAGE_BYTES;
@@ -46,7 +46,8 @@ GcnMemoryImage* gcn_memory_image_capture_hashed(const void* source,size_t size,
         const size_t offset=i*IMAGE_PAGE_BYTES;
         const size_t length=size-offset<IMAGE_PAGE_BYTES ? size-offset:IMAGE_PAGE_BYTES;
         GcnMemoryImagePage* old=previous ? previous->pages[i]:NULL;
-        if(old && !memcmp(old->bytes,bytes+offset,length)) {
+        if(!old || !dirty || dirty[i])image->scanned+=length;
+        if(old && ((dirty && !dirty[i]) || !memcmp(old->bytes,bytes+offset,length))) {
             if(old->references==UINT32_MAX) {gcn_memory_image_release(image);return NULL;}
             ++old->references;image->pages[i]=old;
         } else {
@@ -61,6 +62,17 @@ GcnMemoryImage* gcn_memory_image_capture_hashed(const void* source,size_t size,
             (image->fingerprint<<6)+(image->fingerprint>>2);
     }
     return image;
+}
+GcnMemoryImage* gcn_memory_image_capture_hashed(const void* source,size_t size,
+    const GcnMemoryImage* previous,GcnMemoryPageHash hash_page) {
+    return capture_pages(source,size,previous,hash_page,NULL);
+}
+GcnMemoryImage* gcn_memory_image_capture_dirty(const void* source,size_t size,
+    const GcnMemoryImage* previous,GcnMemoryPageHash hash_page,const uint8_t* dirty,size_t count) {
+    if(!dirty || !size || size>SIZE_MAX-(IMAGE_PAGE_BYTES-1) ||
+       count!=(size+IMAGE_PAGE_BYTES-1)/IMAGE_PAGE_BYTES)return NULL;
+    for(size_t i=0;i<count;++i)if(dirty[i]>1)return NULL;
+    return capture_pages(source,size,previous,hash_page,dirty);
 }
 bool gcn_memory_image_fingerprint(const GcnMemoryImage* image,uint64_t* out) {
     if(!image || !out || !image->hash_page)return false;
@@ -78,5 +90,16 @@ bool gcn_memory_image_restore(const GcnMemoryImage* image,void* destination,size
     }
     return true;
 }
+bool gcn_memory_image_matches(const GcnMemoryImage* image,const void* source,size_t size) {
+    if(!image || !source || size!=image->size)return false;
+    const unsigned char* bytes=source;
+    for(size_t i=0;i<image->count;++i) {
+        const size_t offset=i*IMAGE_PAGE_BYTES;
+        const size_t length=size-offset<IMAGE_PAGE_BYTES ? size-offset:IMAGE_PAGE_BYTES;
+        if(!image->pages[i] || memcmp(image->pages[i]->bytes,bytes+offset,length))return false;
+    }
+    return true;
+}
 size_t gcn_memory_image_size(const GcnMemoryImage* image) {return image ? image->size:0;}
 size_t gcn_memory_image_copied_bytes(const GcnMemoryImage* image) {return image ? image->copied:0;}
+size_t gcn_memory_image_scanned_bytes(const GcnMemoryImage* image) {return image ? image->scanned:0;}

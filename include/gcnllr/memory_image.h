@@ -19,12 +19,20 @@ GcnMemoryImage* gcn_memory_image_capture(const void*,size_t,const GcnMemoryImage
 typedef uint64_t (*GcnMemoryPageHash)(const void*,size_t);
 GcnMemoryImage* gcn_memory_image_capture_hashed(const void*,size_t,
     const GcnMemoryImage* previous,GcnMemoryPageHash);
+/* A complete, parked write tracker may prove pages unchanged since previous.
+ * There is one flag per4096-byte page, including a short tail. Dirty pages
+ * still compare their actual bytes. No previous image means a full capture. */
+GcnMemoryImage* gcn_memory_image_capture_dirty(const void*,size_t,
+    const GcnMemoryImage* previous,GcnMemoryPageHash,const uint8_t*,size_t count);
 bool gcn_memory_image_fingerprint(const GcnMemoryImage*,uint64_t*);
 bool gcn_memory_image_restore(const GcnMemoryImage*,void*,size_t);
+/* Independent full-byte observation for qualification/debugging. */
+bool gcn_memory_image_matches(const GcnMemoryImage*,const void*,size_t);
 bool gcn_memory_image_retain(GcnMemoryImage*);
 void gcn_memory_image_release(GcnMemoryImage*);
 size_t gcn_memory_image_size(const GcnMemoryImage*);
 size_t gcn_memory_image_copied_bytes(const GcnMemoryImage*);
+size_t gcn_memory_image_scanned_bytes(const GcnMemoryImage*);
 #ifdef __cplusplus
 }
 #endif

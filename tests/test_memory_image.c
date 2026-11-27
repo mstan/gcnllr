@@ -52,6 +52,24 @@ int main(void) {
     assert(gcn_memory_image_fingerprint(same,&current) && current==baseline);
     assert(!gcn_memory_image_capture(memory,SIZE,first));
     gcn_memory_image_release(same);
+    uint8_t dirty[5]={0};
+    GcnMemoryImage* tracked=gcn_memory_image_capture_dirty(memory,SIZE,first,page_hash,dirty,5);assert(tracked);
+    assert(!gcn_memory_image_scanned_bytes(tracked) && !gcn_memory_image_copied_bytes(tracked));
+    assert(gcn_memory_image_matches(tracked,memory,SIZE));
+    gcn_memory_image_release(tracked);
+    memory[4095]^=3;memory[4096]^=6;memory[SIZE-1]^=9;
+    assert(!gcn_memory_image_matches(first,memory,SIZE));
+    dirty[0]=dirty[1]=dirty[4]=1;
+    tracked=gcn_memory_image_capture_dirty(memory,SIZE,first,page_hash,dirty,5);assert(tracked);
+    GcnMemoryImage* oracle=gcn_memory_image_capture_hashed(memory,SIZE,NULL,page_hash);assert(oracle);
+    assert(gcn_memory_image_scanned_bytes(tracked)==2*4096+13);
+    assert(gcn_memory_image_fingerprint(tracked,&current) && gcn_memory_image_fingerprint(oracle,&independent) && current==independent);
+    assert(gcn_memory_image_matches(tracked,memory,SIZE));
+    assert(gcn_memory_image_restore(tracked,restored,SIZE) && !memcmp(restored,memory,SIZE));
+    assert(!gcn_memory_image_capture_dirty(memory,SIZE,first,page_hash,dirty,4));
+    dirty[2]=2;assert(!gcn_memory_image_capture_dirty(memory,SIZE,first,page_hash,dirty,5));
+    gcn_memory_image_release(tracked);gcn_memory_image_release(oracle);
+    memory[4095]^=3;memory[4096]^=6;memory[SIZE-1]^=9;
     // Exercise every byte, including full-page boundaries and the short tail.
     for(unsigned i=0;i<SIZE;++i) {
         unsigned before=hash_calls;memory[i]^=1;

@@ -55,7 +55,8 @@ static int function_local_save(void* user,u32 tick) {
     const u64 captured=function_local_now(m);
     ++local->saves;local->capture_us+=captured-start;
     if(!state) {local->save_us+=captured-start;return 0;}
-    local->memory_scanned+=state->core->mem1_size+ARAM_SIZE;
+    local->memory_scanned+=gcn_memory_image_scanned_bytes(state->core->mem1_image)+
+        gcn_memory_image_scanned_bytes(state->core->aram_image);
     const u64 copied=gcn_memory_image_copied_bytes(state->core->mem1_image)+
         gcn_memory_image_copied_bytes(state->core->aram_image);
     local->memory_copied+=copied;local->memory_hashed+=copied;
@@ -173,6 +174,11 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     u64 hash=XXH3_64bits_withSeed(core->cpu_registers,sizeof(core->cpu_registers),core->cycles);
     const GcnNativePeripheralsState peripherals=core->peripherals;
     if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last) {
+        if(!gcn_memory_image_matches(core->mem1_image,m->cpu->ram,m->cpu->ram_size) ||
+           !gcn_memory_image_matches(core->aram_image,aram_buffer(),ARAM_SIZE)) {
+            fprintf(stderr,"[netplay-digest-probe] retained image differs from actual memory at tick=%u\n",local->active_tick);
+            m->failed=true;return 0;
+        }
         fprintf(stderr,"[netplay-digest-probe] tick=%u replay=%u cycles=%llu fields=%u cpu=%016llx native=%016llx ram=%016llx aram=%016llx audio=%016llx peripherals=%016llx clock=%016llx cp=%016llx pe=%016llx\n",
             local->active_tick,(u32)local->active_replay,
             (unsigned long long)m->clock.absolute_cycles,(u32)gcn_vi_get_field_count(),

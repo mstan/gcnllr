@@ -114,6 +114,8 @@ typedef struct GcnNativeMachine {
     GcnFunctionMachineCheckpoint* function_snapshots[4];
     GcnMemoryImage* last_mem1_image;
     GcnMemoryImage* last_aram_image;
+    bool snapshot_watch_decided,snapshot_watch;
+    u8 snapshot_dirty[GCN_NATIVE_MEMORY_PAGE_COUNT];
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
     GcnFunctionLocal* function_local;

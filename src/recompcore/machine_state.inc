@@ -75,9 +75,29 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
-    state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
+    if(!m->snapshot_watch_decided) {
+        // The embedded module and native/HLE/mod writers share one MEM1 view.
+        // Alias mappings and independent guards use the complete scan provider.
+        m->snapshot_watch_decided=true;
+        if(!m->function_memory.base && !m->graphics.memory_guards) {
+            if(!m->memory_watch)m->memory_watch=gcn_memory_watch_open(m->cpu->ram,state->mem1_size);
+            m->snapshot_watch=m->memory_watch!=NULL;
+        }
+        fprintf(stderr,"[system-snapshot-memory] MEM1=%s ARAM=complete-scan\n",
+            m->snapshot_watch ? "tracked-pages":"complete-scan");
+    }
+    if(m->snapshot_watch) {
+        if(!gcn_memory_watch_snapshot_dirty(m->memory_watch,m->snapshot_dirty,state->mem1_size/4096u)) {
+            gcn_core_checkpoint_close(state);return NULL;
+        }
+        state->mem1_image=gcn_memory_image_capture_dirty(m->cpu->ram,state->mem1_size,
+            m->last_mem1_image,gcn_core_page_hash,m->snapshot_dirty,state->mem1_size/4096u);
+    } else state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
     state->aram_image=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
     if(!state->mem1_image || !state->aram_image) {gcn_core_checkpoint_close(state);return NULL;}
+    if(m->snapshot_watch && !gcn_memory_watch_snapshot_commit(m->memory_watch)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
     // Fresh images each have one reference. Keep a comparison ancestor even
     // after its containing history slot is evicted or a branch is truncated.
     (void)gcn_memory_image_retain(state->mem1_image);
@@ -133,6 +153,15 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     if(!gcn_memory_image_restore(state->mem1_image,m->cpu->ram,size) ||
        !gcn_memory_image_restore(state->aram_image,aram_buffer(),ARAM_SIZE))return false;
+    if(m->snapshot_watch) {
+        if(!gcn_memory_image_retain(state->mem1_image))return false;
+        if(!gcn_memory_watch_snapshot_commit(m->memory_watch)) {
+            gcn_memory_image_release(state->mem1_image);return false;
+        }
+        // Rebase tracking to the restored branch. Subsequent HLE/mod writes
+        // stay dirty rather than being compared with an abandoned future.
+        gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=state->mem1_image;
+    }
 #else
     memcpy(m->cpu->ram,state->mem1,size);
     memcpy(aram_buffer(),state->aram,ARAM_SIZE);

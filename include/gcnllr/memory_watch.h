@@ -35,6 +35,12 @@ bool gcn_memory_watch_epoch(GcnMemoryWatch*,uint32_t offset,uint32_t size,uint64
  * delivering a user-mode fault. Notify before passing MEM1 to such an API.
  * CPU-side stores/memcpy need no notification. No queries run during the write. */
 bool gcn_memory_watch_prepare_write(GcnMemoryWatch*,uint32_t offset,uint32_t size);
+/* Snapshot owner: sticky writes survive ordinary epoch/cache rearming. Query
+ * while all writers are parked; commit only after the complete image exists.
+ * Every page is armed on commit. Errors refuse the tracked image; they never
+ * authorize reusing unchecked bytes. One canonical view must cover all writers. */
+bool gcn_memory_watch_snapshot_dirty(GcnMemoryWatch*,uint8_t* pages,uint32_t count);
+bool gcn_memory_watch_snapshot_commit(GcnMemoryWatch*);
 GcnMemoryWatchStats gcn_memory_watch_stats(const GcnMemoryWatch*);
 bool gcn_memory_watch_close(GcnMemoryWatch*);
 
