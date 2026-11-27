@@ -458,6 +458,9 @@ void dr_native_netplay_scoreboard_split(DrNativeCpu* native,float split,float sh
 static void function_input_admit(GcnNativeMachine* m) {
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(!(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4))
+#endif
         debug_replay_tick(m);
     }
     if(m->debug && (gcn_native_debug_paused(m->debug) || gcn_native_debug_quit(m->debug)))

@@ -198,6 +198,9 @@ static void function_local_close(GcnNativeMachine*);
 static void function_local_debug(GcnNativeMachine*,GcnNativeDebugState*);
 #endif
 static bool services_observe(GcnNativeMachine*,u32);
+#ifdef GCNLLR_NATIVE_DEBUG
+static void debug_replay_tick(void* user);
+#endif
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
     if(gcn_native_graphics_prepare_memory(&m->graphics,offset,size,writing))return true;
@@ -537,6 +540,11 @@ static bool netplay_wait_for_start(GcnNativeMachine* m) {
 }
 
 static void netplay_sample_host(GcnNetplay* net) {
+#if defined(GCNLLR_FUNCTION_NATIVE_CPU) && defined(GCNLLR_NATIVE_DEBUG) && defined(GCNLLR_RECOMP_LOCAL)
+    // Recorded physical input advances once per live sample. Replayed guest
+    // admissions must never consume the next host input event.
+    if(machine.function_replay && net->mode==RNET_SYNC_LOCAL_V4)debug_replay_tick(&machine);
+#endif
     if(!net->local_mouse_override)net->local_mouse_enabled=false;
     if(!net->local_override) {
         GcnllrGameCubeInput input;
