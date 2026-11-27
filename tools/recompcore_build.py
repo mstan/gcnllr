@@ -71,6 +71,14 @@ def machine_sources() -> dict:
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
     files += [ROOT/'cmake/RecompNet.cmake']
+    # Native output moved under the explicit optional Audio provider. Retain
+    # its real source identity in the existing current-build manifest.
+    audio=ROOT/'external/shared-cores/recomp-audio-core'
+    files += [audio/name for name in (
+        'CMakeLists.txt','include/recomp_audio_aurora.h',
+        'include/recomp_audio_aurora_private.hpp','include/recomp_audio_pcm_batch.hpp',
+        'backends/aurora/provider.cmake','backends/aurora/adapt.cmake',
+        'backends/aurora/session.cpp')]
     files += [ROOT/'tools/firmware_services.py',ROOT/'tools/firmware_native_gx.py',ROOT/'include/gcnllr/firmware_services.h']
     files += [ROOT/'tools/firmware_gx_staged.py']
     files += [ROOT/'tools/firmware_font_plan.py',ROOT/'tools/aurora_retail.py']

@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 include("${CMAKE_CURRENT_LIST_DIR}/adapt_audio.cmake")
 add_library(gcnllr_native_audio_host STATIC
-  "${CMAKE_CURRENT_LIST_DIR}/audio_host.cpp" "${GCNLLR_ADAPTED_AUDIO}")
+  "${CMAKE_CURRENT_LIST_DIR}/audio_host.cpp")
 target_compile_features(gcnllr_native_audio_host PRIVATE cxx_std_20)
+if(GCNLLR_GAME_STATE AND GCNLLR_RECOMP_NETPLAY)
+  target_compile_definitions(gcnllr_native_audio_host PUBLIC GCNLLR_RECOMP_ROLLBACK=1)
+endif()
 target_include_directories(gcnllr_native_audio_host PUBLIC "${GCNLLR_ROOT}/include"
   PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${_gxr}/include" "${_gxr}/backends/aurora")
-target_link_libraries(gcnllr_native_audio_host PRIVATE SDL3::SDL3)
+target_link_libraries(gcnllr_native_audio_host PUBLIC recomp-audio::aurora-gpl PRIVATE SDL3::SDL3)
 if(BUILD_TESTING)
   add_executable(test_native_audio_host "${GCNLLR_ROOT}/tests/test_native_audio_host.cpp")
   target_compile_features(test_native_audio_host PRIVATE cxx_std_20)
@@ -23,4 +26,6 @@ if(BUILD_TESTING)
       COMMAND_EXPAND_LISTS)
   endif()
   add_test(NAME native_audio_host_contract COMMAND test_native_audio_host)
+  add_test(NAME native_audio_host_controls COMMAND test_native_audio_host --controls)
+  set_tests_properties(native_audio_host_contract native_audio_host_controls PROPERTIES TIMEOUT 0)
 endif()

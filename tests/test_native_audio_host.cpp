@@ -12,7 +12,52 @@
 #include <fstream>
 #include <string>
 #include <SDL3/SDL_timer.h>
-int main() {
+static int controls() {
+    assert(gcn_native_audio_host_start(true,true));
+    assert(!gcn_native_audio_host_start(true,true));
+    gx_aurora::g_audio_prebuffer_ms=1000; // Keep a deterministic paused queue.
+    gx_aurora::g_audio_max_queue_ms=1;
+    s16 pcm[128]{};
+    dol_platform_audio_push(pcm,64);
+    const auto first=gcn_native_audio_host_stats();
+    assert(first.pushes==1 && first.queued_bytes==sizeof(pcm) && !first.playing);
+    assert(gcn_native_audio_host_pause());
+    assert(gcn_native_audio_host_stats().queued_bytes==first.queued_bytes);
+    dol_platform_audio_push(pcm,64);
+    const auto dropped=gcn_native_audio_host_stats();
+    assert(dropped.dropped_frames==64 && dropped.queued_bytes==first.queued_bytes);
+    assert(!dropped.stretched_pushes);
+    dol_platform_audio_push(pcm,8); // Discontinuity discards this pending tail.
+    assert(gcn_native_audio_host_discontinuity(48000));
+    auto state=gcn_native_audio_host_stats();
+    assert(!state.queued_bytes && state.sample_rate==48000 && state.pushes==2);
+    dol_platform_audio_set_sample_rate(12345);
+    assert(gcn_native_audio_host_stats().sample_rate==32000);
+    gcn_native_audio_host_suppress(true);
+    dol_platform_audio_push(pcm,64);
+    assert(gcn_native_audio_host_stats().pushes==2);
+    gcn_native_audio_host_suppress(false);
+#ifdef GCNLLR_RECOMP_ROLLBACK
+    dol_platform_audio_push(pcm,8);
+    gcn_native_audio_host_replay(true,32000); // Flush before suppressing replay PCM.
+    const auto before=gcn_native_audio_host_stats();
+    dol_platform_audio_push(pcm,64);
+    dol_platform_audio_set_sample_rate(48000);
+    state=gcn_native_audio_host_stats();
+    assert(state.producer_frames==before.producer_frames && state.pushes==before.pushes);
+    assert(state.sample_rate==32000);
+    gcn_native_audio_host_replay(false,48000);
+    assert(gcn_native_audio_host_stats().sample_rate==48000);
+#endif
+    assert(gcn_native_audio_host_discontinuity(32000));
+    assert(!gcn_native_audio_host_stats().queued_bytes);
+    gcn_native_audio_host_stop();
+    assert(!gx_aurora::g_audio_stream && !dol_platform_available());
+    std::puts("native audio controls: paused queue, drop-new, suppression, discontinuity and replay passed");
+    return 0;
+}
+int main(int argc,char** argv) {
+    if(argc==2 && !std::strcmp(argv[1],"--controls"))return controls();
     const auto capture=std::filesystem::temp_directory_path()/
         ("gcnllr-audio-host-"+std::to_string(SDL_GetPerformanceCounter())+".pcm");
 #ifdef _WIN32
