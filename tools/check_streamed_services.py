@@ -28,7 +28,7 @@ def check(library,owner_library,out,sliced_owner=False):
     dll=c.CDLL(str(library));dll.gcnllr_native_gx_get_api.argtypes=[c.c_uint32]
     dll.gcnllr_native_gx_get_api.restype=c.POINTER(Api)
     pointer=dll.gcnllr_native_gx_get_api(GX_ABI)
-    if not pointer or not pointer.contents.capabilities&4:raise ValueError('Build the ABI11 streamed-copy provider')
+    if not pointer or not pointer.contents.capabilities&4:raise ValueError('Build the current streamed-copy provider')
     api=pointer.contents;mapi=manager_api(owner_library)
     mem=(c.c_uint8*(24*1024*1024))();pages=(c.c_uint8*(len(mem)//4096))()
     timeline=[];errors=[];owned=[];expected={};finishes=[];early_reads=[];retained_at_finish=[]

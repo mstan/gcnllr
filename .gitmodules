@@ -20,3 +20,6 @@
 	path = third_party/recomp-net
 	url = https://github.com/RetroPortingToolKit/recomp-net.git
 	branch = experimental/local-rollback
+[submodule "external/shared-cores/recomp-audio-core"]
+	path = external/shared-cores/recomp-audio-core
+	url = https://github.com/mstan/recomp-audio-core.git
