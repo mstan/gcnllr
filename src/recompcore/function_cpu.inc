@@ -527,6 +527,13 @@ static u64 function_deadline_after(DrNativeCpu* native,u64 remaining) {
 
 static void function_service(DrNativeCpu* native, u32 pc) {
     GcnNativeMachine* m=native->host;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->function_timing_probe)fprintf(stderr,"[netplay-time-service] replay=%u pc=%08x work=%llu committed=%llu deadline=%llu cycles=%llu tb=%llu due=%llu pi=%08x\n",
+        (u32)m->replaying,pc,(unsigned long long)native->work,(unsigned long long)m->function_work,
+        (unsigned long long)native->deadline,(unsigned long long)m->clock.absolute_cycles,
+        (unsigned long long)m->cpu->timebase,(unsigned long long)m->domains.next_due,
+        dol_interrupts_pi_cause(&m->interrupts)&dol_interrupts_pi_mask(&m->interrupts));
+#endif
     m->cpu->pc=pc;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
     if((m->cpu->msr&PPC_MSR_EE) && (m->clock_registers.decrementer_pending ||
@@ -664,6 +671,12 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
     const bool in_horizon=native->work<native->deadline;
     const bool timebase_read=(operation==DR_NATIVE_TB_READ || operation==DR_NATIVE_SPR_READ)
         && (selector==268u || selector==269u);
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->function_timing_probe && timebase_read && selector==268u)fprintf(stderr,"[netplay-time-read] replay=%u pc=%08x lr=%08x work=%llu committed=%llu deadline=%llu cycles=%llu tb=%llu remainder=%u\n",
+        (u32)m->replaying,pc,native->lr,(unsigned long long)native->work,(unsigned long long)m->function_work,
+        (unsigned long long)native->deadline,(unsigned long long)m->clock.absolute_cycles,
+        (unsigned long long)m->cpu->timebase,(unsigned)m->clock_registers.remainder);
+#endif
     if(timebase_read && in_horizon) {
         const u64 delta=native->work-m->function_work;
         const u64 timebase=m->cpu->timebase+delta/12u+(delta%12u+m->clock_registers.remainder)/12u;

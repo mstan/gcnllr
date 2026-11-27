@@ -119,6 +119,11 @@ static void function_local_predict(void* user,int seat,u32 tick,
 static void function_local_publish(void* user,u32 tick,const RNetInputSample* rows,int count,int replay) {
     GcnNativeMachine* m=user;
     m->function_local->active_tick=tick;m->function_local->active_replay=replay!=0;
+    m->function_timing_probe=m->function_local->probe && tick==m->function_local->probe_capture;
+    if(m->function_timing_probe)fprintf(stderr,"[netplay-time-start] tick=%u replay=%u work=%llu committed=%llu deadline=%llu cycles=%llu tb=%llu due=%llu\n",
+        tick,(u32)(replay!=0),(unsigned long long)m->function_cpu.work,(unsigned long long)m->function_work,
+        (unsigned long long)m->function_cpu.deadline,(unsigned long long)m->clock.absolute_cycles,
+        (unsigned long long)m->cpu->timebase,(unsigned long long)m->domains.next_due);
     if(!gcn_netplay_publish(&m->netplay,tick,rows,count,replay!=0)) {m->failed=true;return;}
     GcnFunctionLocalRows* saved=&m->function_local->rows[tick%RNET_LOCAL_HISTORY];
     saved->tick=tick;saved->valid=true;memcpy(saved->rows,rows,(size_t)count*sizeof(*rows));

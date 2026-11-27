@@ -117,6 +117,7 @@ typedef struct GcnNativeMachine {
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
     GcnFunctionLocal* function_local;
+    bool function_timing_probe;
 #endif
     u64 function_switches;
     u64 function_sdk_calls[5];
