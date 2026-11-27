@@ -42,7 +42,7 @@ extern "C" BluewakeDspAdapter* bluewake_dsp_adapter_create_hle_console(
     return bluewake_dsp_adapter_create_hle(user,pointer,aram,size,timebase,interrupt);
 }
 struct RecordingState {uint32_t magic,cpu_image;uint16_t control,reserved;};
-extern "C" size_t bluewake_dsp_adapter_save_state(const BluewakeDspAdapter* a,uint8_t** bytes) {
+extern "C" size_t bluewake_dsp_adapter_save_state(BluewakeDspAdapter* a,uint8_t** bytes) {
     REQUIRE(a==live && bytes);
     const RecordingState saved{0x53505344u,a->cpu_image,a->control,0};
     *bytes=static_cast<uint8_t*>(std::malloc(sizeof saved));REQUIRE(*bytes);
