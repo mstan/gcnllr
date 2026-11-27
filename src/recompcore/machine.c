@@ -63,6 +63,8 @@ typedef enum {
     NATIVE_TIME_SERVICE, NATIVE_TIME_READ, NATIVE_TIME_WRITE, NATIVE_TIME_GATHER,
     NATIVE_TIME_SYSTEM, NATIVE_TIME_REPLAY, NATIVE_TIME_SHUTDOWN, NATIVE_TIME_COUNT,
 } GcnNativeTimeOrigin;
+typedef struct GcnFunctionCheckpoint GcnFunctionCheckpoint;
+typedef struct GcnFunctionMachineCheckpoint GcnFunctionMachineCheckpoint;
 #endif
 
 typedef struct GcnNativeMachine {
@@ -95,8 +97,16 @@ typedef struct GcnNativeMachine {
     struct GcnNativeThread* function_root;
     struct GcnNativeThread* function_threads;
     struct GcnNativeThread* function_retired;
+    struct GcnNativeThread* function_allocations;
     GcnNativeFibers* function_fibers;
+    bool function_input_boundary;
+    bool function_done;
+    bool function_controlled;
+#ifdef GCNLLR_GAME_STATE
+    GcnFunctionMachineCheckpoint* function_snapshots[4];
+#endif
     u64 function_switches;
+    u64 function_sdk_calls[5];
     u64 function_resume_events[GCN_RESUME_EVENT_COUNT];
     u64 function_resume_serial,function_resume_started;
     u64 function_resume_samples,function_resume_ticks;
@@ -160,6 +170,11 @@ typedef struct GcnNativeMachine {
 #endif
 } GcnNativeMachine;
 static GcnNativeMachine machine;
+#if defined(GCNLLR_GAME_STATE) && defined(GCNLLR_FUNCTION_NATIVE_CPU)
+static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine*);
+static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheckpoint*);
+static void function_checkpoint_close(GcnFunctionCheckpoint*);
+#endif
 static bool services_observe(GcnNativeMachine*,u32);
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
@@ -700,6 +715,7 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
     s->vi_interrupts=m->vi_interrupts;s->external_interrupts=m->external_interrupts;s->last_interrupt=m->last_interrupt;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     memcpy(s->native_resume,m->function_resume_events,sizeof(s->native_resume));
+    memcpy(s->native_sdk_calls,m->function_sdk_calls,sizeof(s->native_sdk_calls));
 #endif
     s->pe_finish_signals=m->graphics.finish_signals;s->pe_finish_interrupts=m->pe_finish_interrupts;
     GcnNativeAudioStats a=gcn_native_audio_stats(m->native_audio);
@@ -773,6 +789,9 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
 }
 #ifdef GCNLLR_GAME_STATE
 #include "machine_state.inc"
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+#include "function_machine_state.inc"
+#else
 #ifdef GCNLLR_RECOMP_ROLLBACK
 #include "machine_rollback.inc"
 #endif
@@ -801,6 +820,7 @@ static bool debug_state_file(void* user,const char* path,bool load) {
     gcn_machine_checkpoint_close(renderer,state);
     return saved;
 }
+#endif
 #endif
 static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
 #ifdef GCNLLR_RECOMP_NETPLAY
@@ -1369,6 +1389,9 @@ int main(int argc, char** argv) {
     machine.skip_bios=play && !show_bios;
     if(play)fprintf(stderr,"[system-boot] BIOS presentation %s\n",machine.skip_bios ? "skipped":"enabled");
 #ifdef GCNLLR_GAME_STATE
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(start_state) {fprintf(stderr,"[system-native] native continuations require same-process snapshots\n");return 2;}
+#endif
     if(start_state && !checkpoint_id)return 2;
     if(checkpoint_id) {
         const size_t digits=2u*sizeof(machine.checkpoint_build);
@@ -1631,7 +1654,7 @@ int main(int argc, char** argv) {
 #endif
     ,&machine)){fprintf(stderr,"[system-native] required firmware execution module is unavailable\n");machine.failed=true;}
 #endif
-#ifdef GCNLLR_GAME_STATE
+#if defined(GCNLLR_GAME_STATE) && !defined(GCNLLR_FUNCTION_NATIVE_CPU)
     if(start_state && !machine.failed &&
        !machine_load_checkpoint(&machine,gcnllr_native_gx_get_checkpoint_api(GCNLLR_NATIVE_GX_CHECKPOINT_ABI),start_state,true)) {
         fprintf(stderr,"[system-native] startup checkpoint could not be loaded\n");
@@ -1646,7 +1669,11 @@ int main(int argc, char** argv) {
         dc.keyboard_mouse=debug_keyboard_mouse;
 #endif
 #ifdef GCNLLR_GAME_STATE
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+        dc.snapshot=debug_function_snapshot;
+#else
         if(checkpoint_id)dc.state_file=debug_state_file;
+#endif
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
         dc.rollback_hold=rollback_hold;

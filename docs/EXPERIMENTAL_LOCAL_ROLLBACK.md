@@ -1,10 +1,11 @@
 # GameCube engine: experimental local rollback
 
-This is an integration-preparation draft for the shared
+This is an experimental implementation for the shared
 [recomp-net experiment](https://github.com/RetroPortingToolKit/recomp-net/pull/56).
-The candidate is `fd72202fdf0582acd2f27bcfbe49b0f7adf49407` (wire 4, module ABI 1.4). Dependency preparation
-does not enable or qualify a local-rollback game. The existing episode/delay
-path remains the comparison route until the host adapter is ready.
+The client candidate is `5ec347a1061bf0890a212ba36a7ced27234ba5f1`
+(wire 4, module ABI 1.4). The function-native snapshot mechanism has a bounded
+real-game replay proof. The local-driver binding and online game qualification
+remain incomplete; the existing delay path remains the comparison route.
 
 ## Native continuation component
 
@@ -19,12 +20,37 @@ execution-state file format.
 The finite continuation contract passes Windows GCC and production clang-cl,
 including stack/FP locals, reactivation after completion, branching history,
 retained/discarded fibers and closing a source snapshot before resumption.
-The actual function-native game controller, complete GPU/audio checkpoint and
-local driver binding remain to be integrated and qualified on Echoes.
+The function-native controller parks every guest continuation, including the
+initial SDK thread, on an owned fiber before input admission. The snapshot
+composition retains thread/REL metadata, CPU and memory/device state, HLE
+audio, owned FIFO storage, GPU memory generations, the retail decoder, and
+independent native/high-resolution EFB attachments. Restore rebuilds derived
+dispatch/renderer caches and preserves retained snapshots across branches.
+Audio writers retire before memory/resource capture; audio reconstruction
+follows restoration of the target memory ownership map.
 
 ## Host boundary
 
-The current checkpoint contract in `src/recompcore/CMakeLists.txt` excludes the fast function-native retail-renderer configuration. A working local mode needs a rewind boundary for native continuations, HLE DSP/audio and GPU-owned memory; removing the configuration guard alone is incorrect. Keep the accepted HLE path and native saves. Snapshot/replay cost and complete pad/mouse transport must be measured on the real title.
+`GCNLLR_GAME_STATE` supports the function-native retail/HLE profile through
+same-process memory slots. It requires actual generated SDK HLE bindings and
+rejects unsupported memory-guard/worker compositions. The shared
+`function-matrix-v1` SDK provider binds five affine matrix leaves during normal
+consumer generation; other guest functions remain AOT. SDK selection without
+bindings is refused rather than mislabeled as HLE.
+
+The first Windows two-controller Echoes Sidehopper Station check saved state,
+advanced 30 native input ticks, restored and repeated the inputs. All 24 MiB of
+guest RAM, observed registers, guest audio registers, cycles/fields and the
+framebuffer matched exactly. A guarded timer RAM mod survived restoration.
+Actual SDK HLE calls advanced; CPU native misses/unsupported instructions and
+DSP interpreter/miss/failure counters remained zero. Captures showed the
+two-player scene advancing. This does not establish full audio acceptance,
+networked determinism or local-driver performance.
+
+Single TCP-observed save/restore costs were 88.6/18.6 ms, including command and
+quiescence overhead. Repeated in-runtime costs and replay headroom must select
+the history/delay budget before online use. Native saves stay separate from
+these disposable execution snapshots.
 
 ## Shared contract
 
@@ -44,8 +70,8 @@ The original retail image remains read-only. Valid guarded runtime image/RAM
 and mod writes remain supported and belong in the snapshot/digest contract.
 Preserve native saves; disposable save states need no cross-build compatibility.
 
-The existing lobby/signaling/Coturn service can carry this protocol. Client
-mesh/TURN integration and deployed-service capacity still need qualification;
+The existing lobby/signaling/Coturn contracts support this topology. Client
+TURN integration and deployed-service capacity still need qualification;
 the retired gameplay UDP SFU is not a fallback.
 
 Before promotion, qualify real HLE racer/shooter A/B workloads, individual

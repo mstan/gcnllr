@@ -51,9 +51,13 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!state->mem1 || !state->aram ||
        !gcn_recompcore_firmware_capture(m->firmware,&state->firmware) ||
        !gcn_vi_capture(&m->video,&state->vi) ||
-       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size) ||
+       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size)
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
+       ||
        !gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
-                                          state->mem1_size,false)) {
+                                          state->mem1_size,false)
+#endif
+       ) {
         gcn_core_checkpoint_close(state);
         return NULL;
     }
@@ -94,8 +98,11 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
     if(!state || !m->cpu || m->cpu->ram_size!=state->mem1_size || !m->aram_live ||
        !gcn_recompcore_firmware_restore(m->firmware,&state->firmware) ||
        !gcn_vi_restore(&m->video,&state->vi) ||
-       !gcn_native_peripherals_restore(&m->peripherals,&state->peripherals) ||
-       !gcn_native_audio_restore(m->native_audio,state->audio,state->audio_size))
+       !gcn_native_peripherals_restore(&m->peripherals,&state->peripherals)
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
+       || !gcn_native_audio_restore(m->native_audio,state->audio,state->audio_size)
+#endif
+       )
         return false;
     const u32 size=state->mem1_size;
     if(!image_writing(m,0,size) || !dma_memory_written(m,0,size))return false;
@@ -131,6 +138,7 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
     return true;
 }
 
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
 typedef struct GcnGraphicsCheckpoint {
     u8 cp[offsetof(GcnCp,irq)],pe[offsetof(GcnPe,irq)];
     u8 gather[sizeof(((GcnNativeGraphics*)0)->gather)];
@@ -269,3 +277,4 @@ static bool gcn_machine_checkpoint_load_file(GcnNativeMachine* m,const GcnllrNat
     bw_state_reader_close(&reader);
     return ok;
 }
+#endif

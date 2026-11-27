@@ -22,6 +22,7 @@ typedef struct GcnNativeDebugState {
     u32 cp_status,cp_control,cp_distance,pe_control,pe_finish,vi_di0;
     u64 vi_interrupts,external_interrupts;
     u64 native_resume[GCN_RESUME_EVENT_COUNT];
+    u64 native_sdk_calls[5];
     u32 rollback_tick,rollback_confirmed,rollback_desyncs;
     bool rollback_active,rollback_held;
     u64 disc_reads,last_disc_offset;
@@ -50,6 +51,7 @@ typedef struct GcnNativeDebugConfig {
     bool (*state_file)(void*,const char* path,bool load);
     bool (*rollback_hold)(void*,u32 tick);
     bool (*keyboard_mouse)(void*,u32 port,const GcnllrKeyboardMouseInput* input);
+    bool (*snapshot)(void*,u32 slot,bool load,bool release);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

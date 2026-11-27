@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MIT
 set(GCNLLR_RECOMP_NET_ROOT "${CMAKE_CURRENT_LIST_DIR}/../third_party/recomp-net" CACHE PATH "Pinned experimental Recomp Net source")
+if(NOT GCNLLR_RECOMP_NET_ROOT)
+  set(GCNLLR_RECOMP_NET_ROOT "${CMAKE_CURRENT_LIST_DIR}/../third_party/recomp-net" CACHE PATH "Pinned experimental Recomp Net source" FORCE)
+endif()
 
 function(gcnllr_add_recomp_net)
   if(TARGET recomp_net::recomp_net)
