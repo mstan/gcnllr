@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <vector>
 
@@ -32,6 +33,28 @@ extern "C" BluewakeDspAdapter* bluewake_dsp_adapter_create_hle(
     live=new BluewakeDspAdapter;
     ++creates;
     return live;
+}
+extern "C" BluewakeDspAdapter* bluewake_dsp_adapter_create_hle_console(
+    void* user,BluewakeDspGuestPointerFn pointer,uint8_t* aram,uint32_t size,
+    BluewakeDspTimebaseFn timebase,BluewakeDspInterruptFn interrupt,int wii,
+    BluewakeDspGuestPointerFn read_pointer,const uint8_t* coefficients,uint32_t coefficient_size) {
+    REQUIRE(!wii && read_pointer && !coefficients && !coefficient_size);
+    return bluewake_dsp_adapter_create_hle(user,pointer,aram,size,timebase,interrupt);
+}
+struct RecordingState {uint32_t magic,cpu_image;uint16_t control,reserved;};
+extern "C" size_t bluewake_dsp_adapter_save_state(BluewakeDspAdapter* a,uint8_t** bytes) {
+    REQUIRE(a==live && bytes);
+    const RecordingState saved{0x53505344u,a->cpu_image,a->control,0};
+    *bytes=static_cast<uint8_t*>(std::malloc(sizeof saved));REQUIRE(*bytes);
+    std::memcpy(*bytes,&saved,sizeof saved);return sizeof saved;
+}
+extern "C" int bluewake_dsp_adapter_load_state(BluewakeDspAdapter* a,const uint8_t* bytes,size_t size) {
+    REQUIRE(a==live);
+    if(!bytes || size!=sizeof(RecordingState))return 0;
+    RecordingState saved;std::memcpy(&saved,bytes,sizeof saved);
+    if(saved.magic!=0x53505344u)return 0;
+    a->cpu_image=saved.cpu_image;a->control=saved.control;
+    return 1;
 }
 extern "C" int bluewake_dsp_adapter_is_hle(const BluewakeDspAdapter* a) {
     return a && a==live;
@@ -175,6 +198,22 @@ int main() {
     REQUIRE(gcn_dsp_engine_peek_mail_high(e,false)==0x9234);
     REQUIRE(read(e,false,true)==0x5678 && live->dsp_queue.empty());
     REQUIRE(gcn_dsp_engine_peek_mail_high(e,false)==0);
+
+    // Exercise the real wrapper's current-build snapshot with a partial CPU
+    // mail and donor control state. No old-build state compatibility is used.
+    REQUIRE(gcn_dsp_engine_write_mail(e,false,0x9234));
+    REQUIRE(gcn_dsp_engine_write_control(e,0x0800));
+    uint8_t* snapshot=nullptr;size_t snapshot_size=0;
+    REQUIRE(gcn_dsp_engine_capture(e,&snapshot,&snapshot_size) && snapshot && snapshot_size);
+    REQUIRE(gcn_dsp_engine_write_mail(e,false,0x4567));
+    REQUIRE(gcn_dsp_engine_write_control(e,0x0000));
+    REQUIRE(gcn_dsp_engine_restore(e,snapshot,snapshot_size));
+    REQUIRE((gcn_dsp_engine_peek_mail_high(e,true)&0x7fff)==0x1234);
+    uint16_t control=0;REQUIRE(gcn_dsp_engine_read_control(e,&control) && control==0x0800);
+    REQUIRE(!gcn_dsp_engine_restore(e,snapshot,snapshot_size-1));
+    REQUIRE((gcn_dsp_engine_peek_mail_high(e,true)&0x7fff)==0x1234);
+    std::free(snapshot);
+    REQUIRE(gcn_dsp_engine_update_pending(e));
 
     const auto stats=gcn_dsp_engine_stats(e);
     REQUIRE(stats.provider==1 && !stats.failed && stats.native_instructions==0 &&

@@ -635,11 +635,11 @@ def main():
     if not compiler:raise RuntimeError('A portable C11 compiler is required for the actual owner fixture')
     manager=out/('owner.dll' if os.name=='nt' else 'owner.so')
     argv=[compiler,'-std=c11','-O2','-shared',*(['-fPIC'] if os.name!='nt' else []),'-I'+str(ROOT/'include'),
-          str(ROOT/'src/recompcore/resident_memory.c'),'-o',str(manager)]
+          str(ROOT/'third_party/lle/runtime/src/resident_memory.c'),'-o',str(manager)]
     subprocess.run(argv,env=env,check=True)
     command=[sys.executable,str(Path(__file__).resolve()),'--library',str(args.library.resolve()),'--out',str(out),'--worker',str(manager)]
-    write_json(out/'inputs.json',{'fixture':digest(Path(__file__)),'manager_source':digest(ROOT/'src/recompcore/resident_memory.c'),
-        'manager_header':digest(ROOT/'include/gcnllr/resident_memory.h'),'compiler':compiler,'compile':argv,'worker':command})
+    write_json(out/'inputs.json',{'fixture':digest(Path(__file__)),'manager_source':digest(ROOT/'third_party/lle/runtime/src/resident_memory.c'),
+        'manager_header':digest(ROOT/'third_party/lle/runtime/include/gcnllr/resident_memory.h'),'compiler':compiler,'compile':argv,'worker':command})
     with (out/'worker.log').open('w') as log:
         result=subprocess.run(command,env=env,stdout=log,stderr=subprocess.STDOUT)
     print((out/'worker.log').read_text(errors='replace')[-5000:],flush=True)
