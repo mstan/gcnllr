@@ -74,7 +74,7 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
 #endif
     return saved;
 }
-static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved) {
+static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool preserve_audio) {
     if(!saved || saved->owner!=m || !function_machine_checkpoint_boundary(m))return false;
     GcnNativeGraphics* g=&m->graphics;
     const GcnNativeGraphics* from=&saved->graphics;
@@ -115,16 +115,16 @@ static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunct
     m->netplay_overlay=saved->overlay;
 #endif
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
-    if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))return false;
+    if(!preserve_audio && !gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))return false;
 #endif
     return true;
 }
-static bool function_machine_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved) {
+static bool function_machine_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool preserve_audio) {
     if(!saved || saved->owner!=m)return false;
     GcnFunctionMachineCheckpoint* backup=function_machine_checkpoint_capture(m);
     if(!backup)return false;
-    bool ok=function_machine_checkpoint_apply(m,saved);
-    if(!ok && !function_machine_checkpoint_apply(m,backup))m->failed=true;
+    bool ok=function_machine_checkpoint_apply(m,saved,preserve_audio);
+    if(!ok && !function_machine_checkpoint_apply(m,backup,preserve_audio))m->failed=true;
     function_machine_checkpoint_close(backup);return ok;
 }
 static bool debug_function_snapshot(void* user,u32 slot,bool load,bool release) {
@@ -134,7 +134,7 @@ static bool debug_function_snapshot(void* user,u32 slot,bool load,bool release) 
         function_machine_checkpoint_close(m->function_snapshots[slot]);m->function_snapshots[slot]=NULL;
         return true;
     }
-    if(load)return function_machine_checkpoint_restore(m,m->function_snapshots[slot]);
+    if(load)return function_machine_checkpoint_restore(m,m->function_snapshots[slot],false);
     GcnFunctionMachineCheckpoint* saved=function_machine_checkpoint_capture(m);
     if(!saved)return false;
     function_machine_checkpoint_close(m->function_snapshots[slot]);m->function_snapshots[slot]=saved;

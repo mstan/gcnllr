@@ -78,7 +78,15 @@ static int function_local_load(void* user,u32 tick) {
         const GcnFunctionLocalSlot* slot=&local->slots[i];
         if(!slot->state || slot->tick!=tick)continue;
         const u64 start=function_local_now(m);
-        const bool ok=function_machine_checkpoint_restore(m,slot->state);
+        // Suppress host submissions/rate changes before restoring HLE state.
+        // Existing speaker PCM belongs to the live host timeline, not RAM.
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+        gcn_native_audio_host_replay(true,0);
+#endif
+        const bool ok=function_machine_checkpoint_restore(m,slot->state,true);
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+        if(!ok)gcn_native_audio_host_replay(false,gcn_native_audio_output_rate(m->native_audio));
+#endif
         const u64 cost=function_local_now(m)-start;
         ++local->loads;local->load_us+=cost;if(cost>local->max_load_us)local->max_load_us=cost;
         return ok;
@@ -121,16 +129,14 @@ static void function_local_publish(void* user,u32 tick,const RNetInputSample* ro
 static void function_local_resim_begin(void* user) {
     GcnNativeMachine* m=user;m->replaying=true;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
-    // The guest DSP keeps running. Only the host speaker sink is suppressed;
-    // capture/restore already separates its output queue from simulation.
-    gcn_native_audio_host_suppress(true);
+    // Keep the existing host queue while the guest DSP replays internally.
+    gcn_native_audio_host_replay(true,0);
 #endif
 }
 static void function_local_resim_end(void* user) {
     GcnNativeMachine* m=user;m->replaying=false;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
-    gcn_native_audio_host_suppress(false);
-    if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
+    gcn_native_audio_host_replay(false,gcn_native_audio_output_rate(m->native_audio));
 #endif
 }
 static void function_local_probe(GcnNativeMachine* m,u32 tick,const char* name,const void* bytes,size_t size) {

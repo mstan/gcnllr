@@ -19,7 +19,7 @@ bool gcn_native_audio_host_present(void);
 bool gcn_native_audio_host_pause(void);
 uint64_t gcn_native_audio_host_submit_ns(void);
 bool gcn_native_audio_host_discontinuity(uint32_t sample_rate);
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL) || defined(RECOMP_AUDIO_AURORA_ROLLBACK)
 void gcn_native_audio_host_replay(bool active,uint32_t restored_sample_rate);
 #endif
 void gcn_native_audio_host_stop(void);
