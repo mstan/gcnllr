@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: MIT
+ * Incremental local correction at the owned function-native input boundary.
+ * Network/history/control state is host-owned and never rewound with a guest.
+ */
+enum { GCN_LOCAL_DEPTH=8, GCN_LOCAL_SNAPSHOTS=GCN_LOCAL_DEPTH+2 };
+extern const u32 dr_native_dol_observed_entry;
+typedef struct {
+    u32 tick;
+    GcnFunctionMachineCheckpoint* state;
+} GcnFunctionLocalSlot;
+typedef struct {
+    u32 tick;
+    bool valid;
+    RNetInputSample rows[4];
+} GcnFunctionLocalRows;
+struct GcnFunctionLocal {
+    RNetLocalDriver* driver;
+    GcnFunctionLocalSlot slots[GCN_LOCAL_SNAPSHOTS];
+    GcnFunctionLocalRows rows[RNET_LOCAL_HISTORY];
+    u32 recorded;
+    bool running;
+    bool hold;
+    bool hold_pending;
+    u32 hold_at;
+    u64 saves,loads,digests,save_us,load_us,digest_us;
+    u64 max_save_us,max_load_us,max_digest_us;
+};
+static u64 function_local_now(void* user) {
+    const GcnNativeMachine* m=user;
+    const u64 now=gcn_frame_now(),frequency=m->frame_cost.ticks_per_second;
+    return now/frequency*1000000ull+(now%frequency)*1000000ull/frequency;
+}
+static int function_local_save(void* user,u32 tick) {
+    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    const u64 start=function_local_now(m);
+    GcnFunctionMachineCheckpoint* state=function_machine_checkpoint_capture(m);
+    const u64 cost=function_local_now(m)-start;
+    ++local->saves;local->save_us+=cost;if(cost>local->max_save_us)local->max_save_us=cost;
+    if(!state)return 0;
+    GcnFunctionLocalSlot* slot=&local->slots[0];
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
+        GcnFunctionLocalSlot* candidate=&local->slots[i];
+        if(candidate->state && candidate->tick==tick) {slot=candidate;break;}
+        if(!candidate->state || (slot->state && candidate->tick<slot->tick))slot=candidate;
+    }
+    function_machine_checkpoint_close(slot->state);
+    *slot=(GcnFunctionLocalSlot){tick,state};return 1;
+}
+static int function_local_load(void* user,u32 tick) {
+    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
+        const GcnFunctionLocalSlot* slot=&local->slots[i];
+        if(!slot->state || slot->tick!=tick)continue;
+        const u64 start=function_local_now(m);
+        const bool ok=function_machine_checkpoint_restore(m,slot->state);
+        const u64 cost=function_local_now(m)-start;
+        ++local->loads;local->load_us+=cost;if(cost>local->max_load_us)local->max_load_us=cost;
+        return ok;
+    }
+    return 0;
+}
+static void function_local_drop(void* user,u32 tick) {
+    GcnFunctionLocal* local=((GcnNativeMachine*)user)->function_local;
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
+        GcnFunctionLocalSlot* slot=&local->slots[i];
+        if(slot->state && slot->tick>tick) {
+            function_machine_checkpoint_close(slot->state);*slot=(GcnFunctionLocalSlot){0};
+        }
+    }
+}
+static void function_local_neutral(void* user,int seat,RNetInputSample* row) {
+    (void)user;(void)seat;
+    const GcnllrPad pad=gcn_netplay_neutral_pad();
+    memset(row,0,sizeof(*row));row->size=GCN_NETPLAY_ROW_BYTES;row->valid=1;
+    (void)gcn_netplay_row_pack(row->bytes,&pad,true,NULL,false);
+}
+static void function_local_predict(void* user,int seat,u32 tick,
+    const RNetInputSample* previous,RNetInputSample* row) {
+    (void)seat;(void)tick;
+    *row=*previous;
+    if(!gcn_netplay_row_predict(row->bytes))((GcnNativeMachine*)user)->failed=true;
+}
+static void function_local_publish(void* user,u32 tick,const RNetInputSample* rows,int count,int replay) {
+    GcnNativeMachine* m=user;
+    if(!gcn_netplay_publish(&m->netplay,tick,rows,count,replay!=0)) {m->failed=true;return;}
+    GcnFunctionLocalRows* saved=&m->function_local->rows[tick%RNET_LOCAL_HISTORY];
+    saved->tick=tick;saved->valid=true;memcpy(saved->rows,rows,(size_t)count*sizeof(*rows));
+    for(int seat=0;seat<count;++seat) {
+        const bool connected=(m->netplay.connected_slots&(1u<<seat))!=0;
+        if(!apply_pad(m,m->netplay.ports[seat],connected ? &m->netplay.pads[seat]:NULL,false))m->failed=true;
+    }
+}
+static void function_local_resim_begin(void* user) {
+    GcnNativeMachine* m=user;m->replaying=true;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    // The guest DSP keeps running. Only the host speaker sink is suppressed;
+    // capture/restore already separates its output queue from simulation.
+    gcn_native_audio_host_suppress(true);
+#endif
+}
+static void function_local_resim_end(void* user) {
+    GcnNativeMachine* m=user;m->replaying=false;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    gcn_native_audio_host_suppress(false);
+    if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
+#endif
+}
+static void function_local_probe(GcnNativeMachine* m,const char* name,const void* bytes,size_t size) {
+    if(!m->netplay.recording_path)return;
+    char path[4096];
+    const int n=snprintf(path,sizeof(path),"%s.first-%s.bin",m->netplay.recording_path,name);
+    if(n<0 || (size_t)n>=sizeof(path))return;
+    FILE* file=fopen(path,"wbx");
+    if(file) {fwrite(bytes,1,size,file);fclose(file);}
+}
+static u32 function_local_digest(void* user) {
+    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    const u64 start=function_local_now(m);
+    u8* audio=NULL;size_t audio_size=0;
+    // Hash canonical guest bytes, never process-specific fiber/resource handles.
+    // Joining audio first prevents a writer racing the RAM/ARAM observations.
+    if(!services_observe(m,GCN_DOMAIN_ALL) ||
+       !gcn_native_audio_capture(m->native_audio,&audio,&audio_size) ||
+       !gcn_native_memory_prepare_pointer(m->cpu->ram,m->cpu->ram_size,m->cpu->ram,
+                                          m->cpu->ram_size,false)) {
+        free(audio);m->failed=true;return 0;
+    }
+    u64 hash=XXH3_64bits_withSeed(m->cpu,offsetof(CPUState,external_read),m->clock.absolute_cycles);
+    const char* probe=getenv("GCNLLR_LOCAL_STATE_PROBE");
+    if(local->digests==0 && probe && !strcmp(probe,"1")) {
+        fprintf(stderr,"[netplay-first-digest] cycles=%llu fields=%u cpu=%016llx native=%016llx ram=%016llx aram=%016llx audio=%016llx\n",
+            (unsigned long long)m->clock.absolute_cycles,(u32)gcn_vi_get_field_count(),
+            (unsigned long long)XXH3_64bits(m->cpu,offsetof(CPUState,external_read)),
+            (unsigned long long)XXH3_64bits(&m->function_cpu,offsetof(DrNativeCpu,gqr)),
+            (unsigned long long)XXH3_64bits(m->cpu->ram,m->cpu->ram_size),
+            (unsigned long long)XXH3_64bits(aram_buffer(),ARAM_SIZE),
+            (unsigned long long)XXH3_64bits(audio,audio_size));
+        function_local_probe(m,"cpu",m->cpu,offsetof(CPUState,external_read));
+        function_local_probe(m,"native",&m->function_cpu,offsetof(DrNativeCpu,gqr));
+        function_local_probe(m,"ram",m->cpu->ram,m->cpu->ram_size);
+        function_local_probe(m,"aram",aram_buffer(),ARAM_SIZE);
+        function_local_probe(m,"audio",audio,audio_size);
+    }
+#define GCN_LOCAL_HASH(value) hash=XXH3_64bits_withSeed(&(value),sizeof(value),hash)
+    GCN_LOCAL_HASH(m->function_cpu.gpr);GCN_LOCAL_HASH(m->function_cpu.fpr);
+    GCN_LOCAL_HASH(m->function_cpu.cr);GCN_LOCAL_HASH(m->function_cpu.lr);
+    GCN_LOCAL_HASH(m->function_cpu.ctr);GCN_LOCAL_HASH(m->function_cpu.xer);
+    GCN_LOCAL_HASH(m->function_cpu.fpscr);GCN_LOCAL_HASH(m->function_work);
+    GcnNativePeripheralsState peripherals;
+    gcn_native_peripherals_capture(&m->peripherals,&peripherals);GCN_LOCAL_HASH(peripherals);
+    GCN_LOCAL_HASH(m->clock_registers);GCN_LOCAL_HASH(m->interrupts);
+    GCN_LOCAL_HASH(m->graphics.cp.reg);GCN_LOCAL_HASH(m->graphics.pe.reg);
+#undef GCN_LOCAL_HASH
+    hash=XXH3_64bits_withSeed(audio,audio_size,hash);free(audio);
+    hash=XXH3_64bits_withSeed(m->cpu->ram,m->cpu->ram_size,hash);
+    hash=XXH3_64bits_withSeed(aram_buffer(),ARAM_SIZE,hash);
+    const u64 cost=function_local_now(m)-start;
+    ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
+    return (u32)hash^(u32)(hash>>32);
+}
+static bool function_local_open(GcnNativeMachine* m) {
+    if(!function_machine_checkpoint_boundary(m))return false;
+    GcnFunctionLocal* local=calloc(1,sizeof(*local));
+    if(!local)return false;
+    m->function_local=local;
+    const RNetLocalConfig config={.session=m->netplay.session,.seats=m->netplay.count,
+        .local_seat=m->netplay.local_slot,.row_size=GCN_NETPLAY_ROW_BYTES,
+        .delay=(u32)rnet_session_committed_delay(m->netplay.session),
+        .rollback_depth=GCN_LOCAL_DEPTH,.tick_us=16683};
+    const RNetLocalHost host={.ctx=m,.save=function_local_save,.load=function_local_load,
+        .drop_after=function_local_drop,.publish=function_local_publish,
+        .resim_begin=function_local_resim_begin,.resim_end=function_local_resim_end,
+        .digest=function_local_digest,.now_us=function_local_now,
+        .predict=function_local_predict,.neutral=function_local_neutral};
+    local->driver=rnet_local_create(&config,&host);
+    // The initial candidate measures actual costs. Qualification must supply a
+    // measured startup control profile; do not invent zero-cost timing seeds.
+    if(!local->driver) {function_local_close(m);return false;}
+    fprintf(stderr,"[netplay-local] input=32-byte-v1 boundary=%08X tick-us=%u history=%u\n",
+        dr_native_dol_observed_entry,config.tick_us,GCN_LOCAL_SNAPSHOTS);
+    return true;
+}
+static void function_local_flush(GcnNativeMachine* m) {
+    GcnFunctionLocal* local=m->function_local;
+    const u32 confirmed=rnet_local_confirmed(local->driver);
+    while(local->recorded<confirmed) {
+        const GcnFunctionLocalRows* saved=&local->rows[local->recorded%RNET_LOCAL_HISTORY];
+        if(!saved->valid || saved->tick!=local->recorded) {m->failed=true;return;}
+        gcn_netplay_record_rows(&m->netplay,saved->rows,m->netplay.count);++local->recorded;
+    }
+}
+static bool function_local_admit(GcnNativeMachine* m) {
+    if(!m->function_local && !function_local_open(m))return false;
+    GcnFunctionLocal* local=m->function_local;
+    if(local->running && !rnet_local_finish(local->driver))return false;
+    local->running=false;
+    if(local->hold_pending) {
+        if(!rnet_local_set_hold(local->driver,local->hold_at))return false;
+        local->hold_pending=false;
+    }
+    while(!m->failed && !m->quit) {
+        if(!gcn_netplay_pump(&m->netplay))return false;
+        const int admission=rnet_local_poll(local->driver);
+        function_local_flush(m);
+        const char* refusal=rnet_local_refusal(local->driver);
+        if(refusal) {fprintf(stderr,"[netplay-local] refused: %s\n",refusal);return false;}
+        if(m->failed)return false;
+        if(admission) {local->running=true;return true;}
+        netplay_pump_host(m);gcn_netplay_wait(&m->netplay);
+    }
+    return m->quit && !m->failed;
+}
+static void function_local_debug(GcnNativeMachine* m,GcnNativeDebugState* state) {
+    if(!m->function_local || !m->function_local->driver)return;
+    const RNetLocalDriver* driver=m->function_local->driver;
+    state->rollback_active=true;state->rollback_tick=rnet_local_tick(driver);
+    state->rollback_confirmed=rnet_local_confirmed(driver);
+    state->rollback_desyncs=rnet_local_refusal(driver) ? 1u:0u;
+    state->rollback_held=m->function_local->hold &&
+        state->rollback_tick>=m->function_local->hold_at &&
+        rnet_local_verified(driver)>=m->function_local->hold_at;
+}
+static bool function_local_hold(void* user,u32 tick) {
+    GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    if(!local || !local->driver)return false;
+    if(!tick) {rnet_local_clear_hold(local->driver);local->hold=local->hold_pending=false;return true;}
+    if(tick<rnet_local_tick(local->driver)+(local->running ? 1u:0u))return false;
+    // Debug requests can arrive inside an admitted guest tick. Apply the
+    // driver's root-only request after that tick finishes, before next poll.
+    local->hold=local->hold_pending=true;local->hold_at=tick;return true;
+}
+static void function_local_close(GcnNativeMachine* m) {
+    GcnFunctionLocal* local=m->function_local;
+    if(!local)return;
+    if(local->driver) {
+        function_local_flush(m);
+        char* report=malloc(65536);
+        if(report && rnet_local_report(local->driver,report,65536)) {
+            fprintf(stderr,"[netplay-local-report] %s\n",report);
+            if(m->netplay.recording_path) {
+                const size_t size=strlen(m->netplay.recording_path)+32;
+                char* path=malloc(size);
+                if(path) {
+                    snprintf(path,size,"%s.match.json",m->netplay.recording_path);
+                    FILE* file=fopen(path,"wbx");
+                    if(file) {
+                        fprintf(file,"{\"driver\":%s,\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
+                            "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu}}\n",
+                            report,(unsigned long long)local->saves,(unsigned long long)local->save_us,
+                            (unsigned long long)local->max_save_us,(unsigned long long)local->loads,
+                            (unsigned long long)local->load_us,(unsigned long long)local->max_load_us,
+                            (unsigned long long)local->digests,(unsigned long long)local->digest_us,
+                            (unsigned long long)local->max_digest_us);
+                        fclose(file);
+                    }
+                    free(path);
+                }
+            }
+        }
+        free(report);
+        rnet_local_destroy(local->driver);
+    }
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i)function_machine_checkpoint_close(local->slots[i].state);
+    free(local);m->function_local=NULL;
+}

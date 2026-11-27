@@ -4,8 +4,9 @@ This is an experimental implementation for the shared
 [recomp-net experiment](https://github.com/RetroPortingToolKit/recomp-net/pull/56).
 The client candidate is `5ec347a1061bf0890a212ba36a7ced27234ba5f1`
 (wire 4, module ABI 1.4). The function-native snapshot mechanism has a bounded
-real-game replay proof. The local-driver binding and online game qualification
-remain incomplete; the existing delay path remains the comparison route.
+real-game replay proof. The experimental local-driver binding has a finite LAN
+prefix check; impaired-packet replay and online game qualification remain
+incomplete. The existing delay path remains the comparison route.
 
 ## Native continuation component
 
@@ -51,6 +52,29 @@ Single TCP-observed save/restore costs were 88.6/18.6 ms, including command and
 quiescence overhead. Repeated in-runtime costs and replay headroom must select
 the history/delay budget before online use. Native saves stay separate from
 these disposable execution snapshots.
+
+## Local input adapter
+
+`--netplay-mode local` selects the shared incremental correction driver before
+startup; `delay` selects the comparison path. Both use the same versioned,
+explicit 32-byte row: connection state, buttons, both sticks, independent
+triggers and mouse/keyboard controls. Reserved bytes are zero. Prediction holds
+ordinary controls and clears relative aim and visor events. All occupied seats
+are conservatively treated as consumed. Only confirmed corrected rows enter
+the diagnostic input recording.
+
+The initial adapter retains ten snapshots for an eight-tick history, preserves
+guest GPU/DSP progress while suppressing repeated host presentation/speaker
+output, and records capture/load/digest costs. A Windows HLE LAN check settled
+both peers at 258 confirmed and verified ticks, including independent pad
+inputs, with no reported fork. The HLE serializer needed a shared-provider fix
+for uninitialized structure padding; the state hash was not filtered.
+
+This is not a completed online rollback product. A real 180 ms packet-delay
+run reached a misprediction but found that recapture rejected pending restored
+fibers before replay. That continuation case, measured startup budgets, full
+launcher ICE handoff and complete match qualification remain open. This finite
+prefix check is not gameplay or audio acceptance.
 
 ## Shared contract
 

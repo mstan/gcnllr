@@ -34,6 +34,14 @@ target_compile_definitions(gcnllr_resident_memory PRIVATE GCNLLR_RESIDENT_SLICES
 target_include_directories(gcnllr_resident_memory PUBLIC "${_floor}/include" "${GCNLLR_ROOT}/include")
 target_compile_features(gcnllr_resident_memory PUBLIC c_std_11)
 if(BUILD_TESTING)
+  add_executable(test_netplay_input "${GCNLLR_ROOT}/tests/test_netplay_input.c"
+    "${CMAKE_CURRENT_LIST_DIR}/netplay_input.c")
+  target_include_directories(test_netplay_input PRIVATE "${GCNLLR_ROOT}/include" "${_floor}/include")
+  target_compile_features(test_netplay_input PRIVATE c_std_11)
+  if(NOT WIN32)
+    target_link_libraries(test_netplay_input PRIVATE m)
+  endif()
+  add_test(NAME gamecube_netplay_input_contract COMMAND test_netplay_input)
   add_executable(test_native_sdk_math "${GCNLLR_ROOT}/tests/test_native_sdk_math.c")
   target_include_directories(test_native_sdk_math PRIVATE "${GCNLLR_ROOT}/include")
   target_compile_features(test_native_sdk_math PRIVATE c_std_11)
@@ -295,7 +303,8 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
     endif()
     include("${GCNLLR_ROOT}/cmake/RecompNet.cmake")
     gcnllr_add_recomp_net()
-    target_sources(gcnllr-native-reset PRIVATE "${CMAKE_CURRENT_LIST_DIR}/netplay.c")
+    target_sources(gcnllr-native-reset PRIVATE "${CMAKE_CURRENT_LIST_DIR}/netplay.c"
+      "${CMAKE_CURRENT_LIST_DIR}/netplay_input.c")
     target_link_libraries(gcnllr-native-reset PRIVATE
       "$<LINK_ONLY:recomp_net::recomp_net>" "$<LINK_ONLY:SDL3::SDL3>")
     set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/netplay.c" APPEND PROPERTY INCLUDE_DIRECTORIES
@@ -305,6 +314,13 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
         APPEND PROPERTY INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:recomp_net,INTERFACE_INCLUDE_DIRECTORIES>")
       target_compile_definitions(gcnllr-native-reset PRIVATE GCNLLR_RECOMP_NETPLAY=1 GCNLLR_RECOMP_ROLLBACK=1)
       target_link_libraries(gcnllr-native-reset PRIVATE xxHash::xxhash)
+    endif()
+    if(GCNLLR_GAME_STATE AND GCNLLR_FUNCTION_NATIVE_SOURCES)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" "${CMAKE_CURRENT_LIST_DIR}/netplay.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_RECOMP_LOCAL=1)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY INCLUDE_DIRECTORIES
+        "$<TARGET_PROPERTY:xxHash::xxhash,INTERFACE_INCLUDE_DIRECTORIES>")
+      target_link_libraries(gcnllr-native-reset PRIVATE "$<LINK_ONLY:xxHash::xxhash>")
     endif()
   endif()
   if(GCNLLR_FUNCTION_NATIVE_SOURCES)

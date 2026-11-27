@@ -47,8 +47,13 @@ extern const GcnllrNativeGxCheckpointApi* gcnllr_native_gx_get_checkpoint_api(u3
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
 #include "recomp_net/rb_driver.h"
-#include <xxhash.h>
 typedef struct GcnRollback GcnRollback;
+#endif
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+#include <xxhash.h>
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+typedef struct GcnFunctionLocal GcnFunctionLocal;
 #endif
 #ifndef GCNLLR_PROTECTED_XFB_MEMORY
 #define GCNLLR_PROTECTED_XFB_MEMORY 0
@@ -105,6 +110,9 @@ typedef struct GcnNativeMachine {
 #ifdef GCNLLR_GAME_STATE
     GcnFunctionMachineCheckpoint* function_snapshots[4];
 #endif
+#ifdef GCNLLR_RECOMP_LOCAL
+    GcnFunctionLocal* function_local;
+#endif
     u64 function_switches;
     u64 function_sdk_calls[5];
     u64 function_resume_events[GCN_RESUME_EVENT_COUNT];
@@ -134,6 +142,8 @@ typedef struct GcnNativeMachine {
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
     GcnRollback* rollback;
+#endif
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
     bool replaying;
 #endif
     GcnNativeAudio* native_audio;
@@ -174,6 +184,11 @@ static GcnNativeMachine machine;
 static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine*);
 static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheckpoint*);
 static void function_checkpoint_close(GcnFunctionCheckpoint*);
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+static bool function_local_admit(GcnNativeMachine*);
+static void function_local_close(GcnNativeMachine*);
+static void function_local_debug(GcnNativeMachine*,GcnNativeDebugState*);
 #endif
 static bool services_observe(GcnNativeMachine*,u32);
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
@@ -515,14 +530,16 @@ static bool netplay_wait_for_start(GcnNativeMachine* m) {
 }
 
 static void netplay_sample_host(GcnNetplay* net) {
-    net->local_mouse_enabled=false;
+    if(!net->local_mouse_override)net->local_mouse_enabled=false;
     if(!net->local_override) {
         GcnllrGameCubeInput input;
+        net->local_connected=false;
         net->local_pad=gcn_netplay_neutral_pad();
         if(gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&input) &&
            (input.connected&1u)) {
+            net->local_connected=true;
             net->local_pad=input.ports[0];
-            net->local_mouse_enabled=gcnllr_native_gx_keyboard_mouse(0,
+            if(!net->local_mouse_override)net->local_mouse_enabled=gcnllr_native_gx_keyboard_mouse(0,
                 GCNLLR_MOUSE_TAKE_AIM|GCNLLR_MOUSE_TAKE_VISOR|GCNLLR_MOUSE_NO_ACTIVATE,
                 &net->local_mouse)!=0;
         }
@@ -532,7 +549,6 @@ static void netplay_sample_host(GcnNetplay* net) {
 #ifndef GCNLLR_RECOMP_ROLLBACK
 static void netplay_pads(GcnNativeMachine* m) {
     GcnNetplay* net=&m->netplay;
-    if(!net->input_playback)netplay_sample_host(net);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_NETPLAY);
     int admission=gcn_netplay_admit(net);
     while(admission==0 && !m->failed && !m->quit) {
@@ -545,7 +561,7 @@ static void netplay_pads(GcnNativeMachine* m) {
     if(admission==2)m->quit=true;
     if(admission!=1)return;
     for(u32 slot=0;slot<net->count;slot++)
-        apply_pad(m,net->ports[slot],&net->pads[slot],false);
+        apply_pad(m,net->ports[slot],(net->connected_slots&(1u<<slot)) ? &net->pads[slot]:NULL,false);
     gcn_netplay_advance(net);
 }
 #endif
@@ -561,7 +577,7 @@ static void si_poll(void* user, u32 halfline, int field) {
 }
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
 static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanout_height) {
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay))return true;
 #endif
     if(!m->pixel_aspect_address || !m->title_entered || !scanout_width || !scanout_height)return true;
@@ -633,7 +649,7 @@ static void begin_title_presentation(GcnNativeMachine* m) {
 
 static void field_present(void* user,double seconds) {
     GcnNativeMachine* m=user;
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
     if(m->replaying)return;
 #endif
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
@@ -694,6 +710,9 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
     rollback_debug(m,s);
 #endif
+#ifdef GCNLLR_RECOMP_LOCAL
+    function_local_debug(m,s);
+#endif
     s->disc_reads=m->peripherals.disc_reads;
     s->last_disc_offset=m->peripherals.last_disc_offset;s->last_disc_size=m->peripherals.last_disc_size;
     for (u32 port=0;port<GCN_SI_CHANNELS;port++)
@@ -736,6 +755,7 @@ static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay)) {
         m->netplay.local_override=enabled;
+        m->netplay.local_connected=enabled;
         m->netplay.local_pad=enabled ? *pad:gcn_netplay_neutral_pad();
         return;
     }
@@ -753,7 +773,13 @@ static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
 static bool debug_keyboard_mouse(void* user,u32 port,const GcnllrKeyboardMouseInput* input) {
     GcnNativeMachine* m=user;
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&m->netplay))return false;
+    if(gcn_netplay_active(&m->netplay)) {
+        if(port!=m->netplay.ports[m->netplay.local_slot])return false;
+        m->netplay.local_mouse_override=input!=NULL;
+        m->netplay.local_mouse_enabled=input!=NULL;
+        m->netplay.local_mouse=input ? *input:(GcnllrKeyboardMouseInput){0};
+        return true;
+    }
 #endif
     if(port >= 4)return false;
     const u32 bit=1u<<port;
@@ -773,6 +799,7 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     if(gcn_netplay_active(&m->netplay)) {
         if(port!=m->netplay.ports[m->netplay.local_slot])return false;
         m->netplay.local_override=pad!=NULL;
+        m->netplay.local_connected=connected && pad;
         m->netplay.local_pad=pad && connected ? *pad:gcn_netplay_neutral_pad();
         return true;
     }
@@ -791,6 +818,9 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
 #include "machine_state.inc"
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
 #include "function_machine_state.inc"
+#ifdef GCNLLR_RECOMP_LOCAL
+#include "function_local_rollback.inc"
+#endif
 #else
 #ifdef GCNLLR_RECOMP_ROLLBACK
 #include "machine_rollback.inc"
@@ -1308,6 +1338,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     const char* netplay_args[7]={0};
+    RNetSyncMode netplay_mode=RNET_SYNC_EPISODE_V3;
     const char* netplay_record=NULL;
     const char* netplay_playback=NULL;
     bool netplay_blank_card=false;
@@ -1351,6 +1382,12 @@ int main(int argc, char** argv) {
         }
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
+        else if (!strcmp(argv[i],"--netplay-mode") && i+1<argc) {
+            const char* mode=argv[++i];
+            if(!strcmp(mode,"local"))netplay_mode=RNET_SYNC_LOCAL_V4;
+            else if(!strcmp(mode,"delay"))netplay_mode=RNET_SYNC_EPISODE_V3;
+            else return 2;
+        }
         else if (!strcmp(argv[i],"--netplay-blank-card-a")) netplay_blank_card=true;
         else if (!strcmp(argv[i],"--netplay-record-input") && i+1<argc && !netplay_record)
             netplay_record=argv[++i];
@@ -1405,6 +1442,10 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     if((netplay_blank_card || netplay_record || netplay_playback) && !netplay_args[0])return 2;
+    if(netplay_mode==RNET_SYNC_LOCAL_V4 && !netplay_args[0])return 2;
+#ifndef GCNLLR_RECOMP_LOCAL
+    if(netplay_mode==RNET_SYNC_LOCAL_V4)return 2;
+#endif
     if(netplay_playback && replay_pad_read)return 2;
     if(netplay_args[0] && (!play || sram_path || card_paths[0] || card_paths[1])) {
         fprintf(stderr,"[netplay] a network match requires its own volatile console settings\n");
@@ -1678,6 +1719,9 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
         dc.rollback_hold=rollback_hold;
 #endif
+#ifdef GCNLLR_RECOMP_LOCAL
+        dc.rollback_hold=function_local_hold;
+#endif
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
         dc.request_present=debug_request_present;dc.take_present=debug_take_present;dc.fullscreen=debug_fullscreen;
 #endif
@@ -1702,11 +1746,12 @@ int main(int argc, char** argv) {
     }
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0] && !machine.failed) {
-        if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_blank_card,
+        if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_mode,netplay_blank_card,
                             netplay_record,netplay_playback)) {
             fprintf(stderr,"[netplay] could not open the match input provider\n");
             machine.failed=true;
         } else {
+            machine.netplay.sample_host=netplay_sample_host;
             machine.netplay_view=(GcnNetplayView){0,0,1,1,0};
 #if !defined(GCNLLR_FUNCTION_NATIVE_CPU) || defined(GCNLLR_RECOMP_ROLLBACK)
             netplay_wait_for_start(&machine);

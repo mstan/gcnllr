@@ -18,6 +18,8 @@ struct GcnFunctionMachineCheckpoint {
     GcnllrKeyboardMouseInput mouse[4];
     GcnNetplayView view;
     u64 view_field;
+    u8 connected_slots,mouse_slots;
+    bool overlay;
 #endif
 };
 static bool function_machine_checkpoint_boundary(GcnNativeMachine* m) {
@@ -63,6 +65,8 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
     memcpy(saved->pads,m->netplay.pads,sizeof(saved->pads));
     memcpy(saved->mouse,m->netplay.mouse,sizeof(saved->mouse));
     saved->view=m->netplay_view;saved->view_field=m->netplay_view_field;
+    saved->connected_slots=m->netplay.connected_slots;saved->mouse_slots=m->netplay.mouse_slots;
+    saved->overlay=m->netplay_overlay;
 #endif
     return saved;
 }
@@ -103,6 +107,8 @@ static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunct
     memcpy(m->netplay.pads,saved->pads,sizeof(saved->pads));
     memcpy(m->netplay.mouse,saved->mouse,sizeof(saved->mouse));
     m->netplay_view=saved->view;m->netplay_view_field=saved->view_field;
+    m->netplay.connected_slots=saved->connected_slots;m->netplay.mouse_slots=saved->mouse_slots;
+    m->netplay_overlay=saved->overlay;
 #endif
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))return false;

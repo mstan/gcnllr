@@ -17,81 +17,44 @@ static bool parse_u32(const char* text, int base, rnet_u32* out) {
     return true;
 }
 
-enum { PadBytes = 8, MouseBytes = 22, InputRowSeatBytes = 1 + MouseBytes };
-_Static_assert(MouseBytes <= RNET_INPUT_MAX, "Mouse input must fit in one Recomp Net sample");
-
-static void put_float(rnet_u8* bytes, float value) {
-    rnet_u32 bits;
-    memcpy(&bits, &value, sizeof(bits));
-    bytes[0] = (rnet_u8)(bits >> 24);
-    bytes[1] = (rnet_u8)(bits >> 16);
-    bytes[2] = (rnet_u8)(bits >> 8);
-    bytes[3] = (rnet_u8)bits;
-}
-
-static float get_float(const rnet_u8* bytes) {
-    const rnet_u32 bits = (rnet_u32)bytes[0] << 24 | (rnet_u32)bytes[1] << 16 |
-        (rnet_u32)bytes[2] << 8 | bytes[3];
-    float value;
-    memcpy(&value, &bits, sizeof(value));
-    return isfinite(value) ? value : 0.f;
-}
+enum { InputRowSeatBytes = 1 + GCN_NETPLAY_ROW_BYTES };
+_Static_assert(GCN_NETPLAY_ROW_BYTES <= RNET_INPUT_MAX, "Full input must fit in one sample");
 
 static void sample_local(rnet_u32 tick,RNetInputSample* sample,void* context) {
-    const GcnNetplay* net=context;
-    const GcnllrPad* pad=&net->local_pad;
+    GcnNetplay* net=context;
+    if(net->sample_host)net->sample_host(net);
+    memset(sample,0,sizeof(*sample));
     sample->tick=tick;
     sample->valid=1;
-    sample->size=PadBytes;
-    sample->bytes[0]=(rnet_u8)(pad->buttons>>8);
-    sample->bytes[1]=(rnet_u8)pad->buttons;
-    sample->bytes[2]=(rnet_u8)pad->stick_x;
-    sample->bytes[3]=(rnet_u8)pad->stick_y;
-    sample->bytes[4]=(rnet_u8)pad->substick_x;
-    sample->bytes[5]=(rnet_u8)pad->substick_y;
-    sample->bytes[6]=pad->trigger_l;
-    sample->bytes[7]=pad->trigger_r;
-    if(net->local_mouse_enabled) {
-        sample->size=MouseBytes;
-        put_float(sample->bytes+8, net->local_mouse.yaw);
-        put_float(sample->bytes+12, net->local_mouse.pitch);
-        put_float(sample->bytes+16, net->local_mouse.strafe);
-        sample->bytes[20]=(rnet_u8)(net->local_mouse.visor_step+1);
-        sample->bytes[21]=(rnet_u8)(net->local_mouse.lock_on!=0);
-    }
+    sample->size=GCN_NETPLAY_ROW_BYTES;
+    if(!gcn_netplay_row_pack(sample->bytes,&net->local_pad,net->local_connected,
+                           &net->local_mouse,net->local_mouse_enabled))net->input_failed=true;
 }
 
-static void apply_inputs(GcnNetplay* net,const RNetInputSample* slots,int count) {
-    net->mouse_slots=0;
+static bool apply_inputs(GcnNetplay* net,const RNetInputSample* slots,int count) {
+    net->mouse_slots=net->connected_slots=0;
     for(int i=0;i<count;i++) {
         const RNetInputSample* input=&slots[i];
         GcnllrPad* pad=&net->pads[i];
         *pad=gcn_netplay_neutral_pad();
-        if(input->size!=PadBytes && input->size!=MouseBytes)continue;
-        const rnet_u8* bytes=input->bytes;
-        pad->buttons=(rnet_u32)bytes[0]<<8 | bytes[1];
-        pad->stick_x=(int8_t)bytes[2];pad->stick_y=(int8_t)bytes[3];
-        pad->substick_x=(int8_t)bytes[4];pad->substick_y=(int8_t)bytes[5];
-        pad->trigger_l=bytes[6];pad->trigger_r=bytes[7];
-        if(input->size==MouseBytes) {
-            net->mouse[i]=(GcnllrKeyboardMouseInput){
-                .yaw=get_float(bytes+8), .pitch=get_float(bytes+12),
-                .strafe=fmaxf(-1.f,fminf(1.f,get_float(bytes+16))),
-                .visor_step=bytes[20]<=2 ? (int)bytes[20]-1 : 0, .lock_on=bytes[21]!=0};
-            net->mouse_slots|=(unsigned char)(1u<<i);
-        }
+        net->mouse[i]=(GcnllrKeyboardMouseInput){0};
+        // Protocol-neutral priming represents a connected neutral occupied seat.
+        bool connected=true,mouse=false;
+        if(input->size && (input->size!=GCN_NETPLAY_ROW_BYTES ||
+           !gcn_netplay_row_unpack(input->bytes,pad,&connected,&net->mouse[i],&mouse)))return false;
+        if(connected)net->connected_slots|=(unsigned char)(1u<<i);
+        if(mouse)net->mouse_slots|=(unsigned char)(1u<<i);
     }
+    return true;
 }
 
-static void publish(rnet_u32 tick,const RNetInputSample* slots,int count,void* context) {
-    (void)tick;
-    GcnNetplay* net=context;
+void gcn_netplay_record_rows(GcnNetplay* net,const RNetInputSample* slots,int count) {
     if(net->input_recording) {
         rnet_u8 row[4 * InputRowSeatBytes]={0};
         for(int seat=0;seat<count;seat++) {
             const RNetInputSample* sample=&slots[seat];
             rnet_u8* output=&row[seat * InputRowSeatBytes];
-            if(sample->size==PadBytes || sample->size==MouseBytes) {
+            if(sample->size==0 || sample->size==GCN_NETPLAY_ROW_BYTES) {
                 output[0]=sample->size;
                 memcpy(output+1,sample->bytes,sample->size);
             }
@@ -102,7 +65,15 @@ static void publish(rnet_u32 tick,const RNetInputSample* slots,int count,void* c
             net->input_recording=NULL;
         }
     }
-    apply_inputs(net,slots,count);
+}
+bool gcn_netplay_publish(GcnNetplay* net,rnet_u32 tick,const RNetInputSample* slots,int count,bool replay) {
+    (void)tick;
+    if(count<0 || count>4 || !apply_inputs(net,slots,count)) {net->input_failed=true;return false;}
+    if(!replay && net->mode!=RNET_SYNC_LOCAL_V4)gcn_netplay_record_rows(net,slots,count);
+    return true;
+}
+static void publish(rnet_u32 tick,const RNetInputSample* slots,int count,void* context) {
+    (void)gcn_netplay_publish(context,tick,slots,count,false);
 }
 
 static int playback_admit(GcnNetplay* net) {
@@ -121,15 +92,14 @@ static int playback_admit(GcnNetplay* net) {
     for(unsigned seat=0;seat<net->count;seat++) {
         const rnet_u8* input=&row[seat * InputRowSeatBytes];
         const unsigned bytes=input[0];
-        if(bytes!=0 && bytes!=PadBytes && bytes!=MouseBytes) {
+        if(bytes!=0 && bytes!=GCN_NETPLAY_ROW_BYTES) {
             fprintf(stderr,"[netplay] input playback has an invalid seat sample\n");
             return -1;
         }
         samples[seat].size=(rnet_u8)bytes;
         memcpy(samples[seat].bytes,input+1,bytes);
     }
-    apply_inputs(net,samples,net->count);
-    return 1;
+    return apply_inputs(net,samples,net->count) ? 1:-1;
 }
 
 static RNetProfileCaps execution_capabilities(void) {
@@ -149,7 +119,7 @@ static RNetProfileCaps execution_capabilities(void) {
     return caps;
 }
 
-bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
+bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],RNetSyncMode mode,bool blank_card,
                       const char* record_path,const char* playback_path) {
     const size_t count=strlen(args[3]);
     const size_t identity_length=strlen(args[6]);
@@ -160,7 +130,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     rnet_u32 id,slot,delay,identity;
     if(count<2 || count>4 || !parse_u32(args[0],10,&id) || !id ||
        !parse_u32(args[1],10,&slot) || slot>=count ||
-       !parse_u32(args[2],10,&delay) || delay<2 || delay>20 ||
+       !parse_u32(args[2],10,&delay) || delay<(mode==RNET_SYNC_LOCAL_V4 ? 0u:2u) || delay>20 ||
        !parse_u32(wire_identity,16,&identity) || !identity ||
        (!playback_path && !args[4][0]) || (record_path && playback_path) ||
        ((record_path || playback_path) && identity_length!=64))
@@ -190,15 +160,18 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     }
     /* Version the fixed initial bytes independently of the user's build ID. */
     if(blank_card)identity=(identity^0x43415231u)*16777619u;
+    net->mode=mode;
+    net->recording_path=record_path;
     net->count=(unsigned char)count;
     net->local_slot=(unsigned char)slot;
     // Each row stores the resolved seat samples at one game input boundary.
     // Local perspective and transport addresses are independent of the input stream.
-    unsigned char header[80]="GCNRPL01";
+    unsigned char header[80]="GCNRPL02";
     memcpy(header+8,args[6],identity_length);
     header[72]=net->count;
     header[73]=blank_card;
     memcpy(header+74,net->ports,count);
+    header[78]=GCN_NETPLAY_ROW_VERSION;header[79]=(unsigned char)mode;
     if(playback_path) {
         unsigned char actual[sizeof(header)];
         net->input_playback=fopen(playback_path,"rb");
@@ -220,7 +193,8 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     const RNetProfileCaps caps=execution_capabilities();
     net->session=rnet_session_create(&config,&host);
     if(!net->session)return false;
-    if(rnet_session_profiles_begin(net->session,identity ? identity : 1,&caps)) {
+    identity=(identity^GCN_NETPLAY_ROW_VERSION)*16777619u;
+    if(rnet_experiment_profiles_begin(net->session,identity ? identity : 1,&caps,mode)) {
         fprintf(stderr,"[netplay] simulation profile registration failed\n");
         goto failed;
     }
@@ -266,6 +240,10 @@ void gcn_netplay_close(GcnNetplay* net) {
 
 static bool failed(GcnNetplay* net) {
     RNetSession* session=net->session;
+    if(net->input_failed || rnet_session_transport_failed(session)) {
+        fprintf(stderr,"[netplay] invalid canonical input or packet transport failure\n");
+        return true;
+    }
     rnet_u32 tick,local,remote;
     if(rnet_session_input_desync(session,&tick,&local,&remote)) {
         fprintf(stderr,"[netplay] input disagreement tick=%u local=%08x remote=%08x\n",tick,local,remote);
@@ -309,9 +287,7 @@ void gcn_netplay_wait(GcnNetplay* net) {
     rnet_session_wait_recv(net->session,2);
 }
 
-#ifdef GCNLLR_RECOMP_ROLLBACK
 bool gcn_netplay_pump(GcnNetplay* net) {
     rnet_session_pump(net->session);
     return !failed(net) && rnet_session_is_running(net->session);
 }
-#endif

@@ -4,6 +4,8 @@
 
 #include "gcnllr/native_gx.h"
 #include "recomp_net/session.h"
+#include "recomp_net/local_rollback.h"
+#include "gcnllr/netplay_input.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -19,8 +21,15 @@ typedef struct GcnNetplay {
     unsigned char aspect_width, aspect_height;
     bool local_override;
     bool local_mouse_enabled;
+    bool local_mouse_override;
+    bool local_connected;
+    bool input_failed;
+    unsigned char connected_slots;
+    RNetSyncMode mode;
+    void (*sample_host)(struct GcnNetplay*);
     FILE* input_recording;
     FILE* input_playback;
+    const char* recording_path;
 } GcnNetplay;
 
 static inline bool gcn_netplay_active(const GcnNetplay* net) {
@@ -41,7 +50,7 @@ typedef uint32_t (*GcnNetplayReadWord)(void* context, uint32_t address);
 GcnNetplayView gcn_netplay_title_view(const GcnNetplay*, GcnNetplayReadWord,
                                      void* context, uint32_t self, uint32_t flags);
 
-bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],bool blank_card,
+bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],RNetSyncMode,bool blank_card,
                       const char* record_path,const char* playback_path);
 void gcn_netplay_close(GcnNetplay*);
 /* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
@@ -50,8 +59,8 @@ int gcn_netplay_ready(GcnNetplay*);
 int gcn_netplay_admit(GcnNetplay*);
 void gcn_netplay_advance(GcnNetplay*);
 void gcn_netplay_wait(GcnNetplay*);
-#ifdef GCNLLR_RECOMP_ROLLBACK
 bool gcn_netplay_pump(GcnNetplay*);
-#endif
+bool gcn_netplay_publish(GcnNetplay*,rnet_u32,const RNetInputSample*,int,bool replay);
+void gcn_netplay_record_rows(GcnNetplay*,const RNetInputSample*,int);
 
 #endif

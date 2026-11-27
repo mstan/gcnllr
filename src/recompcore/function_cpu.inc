@@ -28,7 +28,11 @@ bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
     if(gcn_netplay_active(net)) {
         // Arm the selected local device from gameplay, then consume only the
         // input published for this simulation tick, including for the owner.
-        if(!net->input_playback && port==net->ports[net->local_slot] && !net->local_override) {
+        if(!net->input_playback && port==net->ports[net->local_slot] && !net->local_override
+#ifdef GCNLLR_RECOMP_LOCAL
+           && !m->replaying
+#endif
+           ) {
             GcnllrKeyboardMouseInput local;
             gcnllr_native_gx_keyboard_mouse(0,consume & (GCNLLR_MOUSE_NO_ACTIVATE |
                                            GCNLLR_MOUSE_COMBAT | GCNLLR_MOUSE_MORPH_BALL),&local);
@@ -454,7 +458,14 @@ static void function_input_admit(GcnNativeMachine* m) {
         function_debug_pump(&m->function_cpu);
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&m->netplay))netplay_pads(m);
+    if(gcn_netplay_active(&m->netplay)) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(m->netplay.mode==RNET_SYNC_LOCAL_V4 && m->netplay.session) {
+            if(!function_local_admit(m))m->failed=true;
+        } else
+#endif
+        netplay_pads(m);
+    }
 #endif
 }
 
@@ -870,6 +881,9 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     }
     gcn_frame_phase(&m->frame_cost,previous);
     m->function_running=false;
+#ifdef GCNLLR_RECOMP_LOCAL
+    function_local_close(m);
+#endif
 #ifdef GCNLLR_GAME_STATE
     for(unsigned i=0;i<4;++i) {
         function_machine_checkpoint_close(m->function_snapshots[i]);m->function_snapshots[i]=NULL;

@@ -87,7 +87,8 @@ def machine_sources() -> dict:
     files += [ROOT/'tools/bios_module_build.py']
     files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp',
               ROOT/'src/cpu/native_fiber_checkpoint.inc']
-    files += [ROOT/'include/gcnllr/native_function_sdk.h',ROOT/'include/gcnllr/native_sdk_math.h',
+    files += [ROOT/'include/gcnllr/netplay_input.h',
+              ROOT/'include/gcnllr/native_function_sdk.h',ROOT/'include/gcnllr/native_sdk_math.h',
               ROOT/'tools/function_sdk.py']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
