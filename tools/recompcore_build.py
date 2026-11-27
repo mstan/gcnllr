@@ -85,7 +85,8 @@ def machine_sources() -> dict:
     files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
     files += [ROOT/'tools/firmware_module_build.py']
     files += [ROOT/'tools/bios_module_build.py']
-    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp']
+    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp',
+              ROOT/'src/cpu/native_fiber_checkpoint.inc']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
     files += [ROOT/f'src/cpu/{name}.c' for name in ('ipl_math','ipl_gx','ipl_font')]

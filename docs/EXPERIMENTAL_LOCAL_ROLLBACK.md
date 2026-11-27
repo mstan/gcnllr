@@ -6,6 +6,22 @@ The candidate is `fd72202fdf0582acd2f27bcfbe49b0f7adf49407` (wire 4, module ABI 
 does not enable or qualify a local-rollback game. The existing episode/delay
 path remains the comparison route until the host adapter is ready.
 
+## Native continuation component
+
+`native_fiber.h` now exposes a same-process checkpoint owner for parked native
+fiber stacks and their resumable contexts. Snapshots retain their stack
+allocations and reject a different owner; caller-owned simulation/heap state
+remains the engine's responsibility. The Windows x64 provider refuses an
+unqualified CET shadow-stack profile rather than changing process protection.
+The ordinary portable fiber path remains available. This is not a portable
+execution-state file format.
+
+The finite continuation contract passes Windows GCC and production clang-cl,
+including stack/FP locals, reactivation after completion, branching history,
+retained/discarded fibers and closing a source snapshot before resumption.
+The actual function-native game controller, complete GPU/audio checkpoint and
+local driver binding remain to be integrated and qualified on Echoes.
+
 ## Host boundary
 
 The current checkpoint contract in `src/recompcore/CMakeLists.txt` excludes the fast function-native retail-renderer configuration. A working local mode needs a rewind boundary for native continuations, HLE DSP/audio and GPU-owned memory; removing the configuration guard alone is incorrect. Keep the accepted HLE path and native saves. Snapshot/replay cost and complete pad/mouse transport must be measured on the real title.
