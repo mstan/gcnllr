@@ -735,7 +735,8 @@ static void debug_replay_tick(void* user) {
 
 static void debug_state(void* user,GcnNativeDebugState* s) {
     GcnNativeMachine* m=user;
-    (void)services_observe(m,GCN_DOMAIN_ALL);
+    // Report committed state. A diagnostic query must not advance device
+    // cursors/deadlines or change when a later guest interrupt is delivered.
     s->dispatches=m->dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
     s->misses=m->native_misses;s->unsupported_instructions=m->unsupported_instructions;s->unsupported_io=m->unsupported_io;
     s->xfb_generation=m->graphics.xfb_generation;s->presents=m->host_graphics.presents;

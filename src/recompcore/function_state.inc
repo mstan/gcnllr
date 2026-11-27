@@ -22,7 +22,7 @@ struct GcnFunctionCheckpoint {
     GcnNativeThread* list;
     GcnNativeThread* retired;
     GcnNativeInterruptFrame* interrupt;
-    u64 work;
+    u64 work,debug_field;
     u8 vectors;
     bool scoreboard;
 };
@@ -70,6 +70,7 @@ static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine* m) {
         ++t->checkpoint_refs;
     }
     saved->native=m->function_cpu;saved->work=m->function_work;
+    saved->debug_field=m->function_debug_field;
     saved->active=m->function_thread;saved->list=m->function_threads;
     saved->retired=m->function_retired;saved->interrupt=m->function_interrupt;
     saved->vectors=m->function_vectors;saved->scoreboard=m->function_scoreboard_draw;
@@ -109,6 +110,9 @@ static bool function_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionChe
             m->function_entries[(code->entries[j].address+image->bias-0x80000000u)/4u]=code->entries[j].run;
     }
     m->function_cpu=saved->native;m->function_work=saved->work;
+    // The guest-field observation marker follows restored execution. The
+    // physical input queue and its sampling clock remain host-owned.
+    m->function_debug_field=saved->debug_field;
     m->function_thread=saved->active;m->function_threads=saved->list;m->function_retired=saved->retired;
     m->function_interrupt=saved->interrupt;m->function_vectors=saved->vectors;
     m->function_scoreboard_draw=saved->scoreboard;m->function_done=false;
