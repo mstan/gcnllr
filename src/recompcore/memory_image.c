@@ -6,11 +6,14 @@
 enum { IMAGE_PAGE_BYTES=4096 };
 typedef struct {
     uint32_t references;
+    uint64_t fingerprint;
     unsigned char bytes[IMAGE_PAGE_BYTES];
 } GcnMemoryImagePage;
 struct GcnMemoryImage {
     size_t size,count,copied;
     uint32_t references;
+    GcnMemoryPageHash hash_page;
+    uint64_t fingerprint;
     GcnMemoryImagePage* pages[];
 };
 void gcn_memory_image_release(GcnMemoryImage* image) {
@@ -26,13 +29,18 @@ bool gcn_memory_image_retain(GcnMemoryImage* image) {
     ++image->references;return true;
 }
 GcnMemoryImage* gcn_memory_image_capture(const void* source,size_t size,const GcnMemoryImage* previous) {
+    return gcn_memory_image_capture_hashed(source,size,previous,NULL);
+}
+GcnMemoryImage* gcn_memory_image_capture_hashed(const void* source,size_t size,
+    const GcnMemoryImage* previous,GcnMemoryPageHash hash_page) {
     if(!source || !size || size>SIZE_MAX-(IMAGE_PAGE_BYTES-1) ||
-       (previous && previous->size!=size))return NULL;
+       (previous && (previous->size!=size || previous->hash_page!=hash_page)))return NULL;
     const size_t count=(size+IMAGE_PAGE_BYTES-1)/IMAGE_PAGE_BYTES;
     if(count>(SIZE_MAX-sizeof(GcnMemoryImage))/sizeof(GcnMemoryImagePage*))return NULL;
     GcnMemoryImage* image=calloc(1,sizeof(*image)+count*sizeof(*image->pages));
     if(!image)return NULL;
     image->size=size;image->count=count;image->references=1;
+    image->hash_page=hash_page;image->fingerprint=UINT64_C(0x9e3779b97f4a7c15)^(uint64_t)size;
     const unsigned char* bytes=source;
     for(size_t i=0;i<count;++i) {
         const size_t offset=i*IMAGE_PAGE_BYTES;
@@ -45,10 +53,18 @@ GcnMemoryImage* gcn_memory_image_capture(const void* source,size_t size,const Gc
             GcnMemoryImagePage* page=malloc(sizeof(*page));
             if(!page) {gcn_memory_image_release(image);return NULL;}
             page->references=1;memcpy(page->bytes,bytes+offset,length);
+            page->fingerprint=hash_page ? hash_page(page->bytes,length):0;
             image->pages[i]=page;image->copied+=length;
         }
+        // Ordered numeric mixing has no host padding or byte-order dependency.
+        image->fingerprint^=image->pages[i]->fingerprint+UINT64_C(0x9e3779b97f4a7c15)+
+            (image->fingerprint<<6)+(image->fingerprint>>2);
     }
     return image;
+}
+bool gcn_memory_image_fingerprint(const GcnMemoryImage* image,uint64_t* out) {
+    if(!image || !out || !image->hash_page)return false;
+    *out=image->fingerprint;return true;
 }
 bool gcn_memory_image_restore(const GcnMemoryImage* image,void* destination,size_t size) {
     if(!image || !destination || size!=image->size)return false;

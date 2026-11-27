@@ -44,6 +44,9 @@ static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
     free(state);
 }
 
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static u64 gcn_core_page_hash(const void* bytes,size_t size) {return XXH3_64bits(bytes,size);}
+#endif
 static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!m->title_entered || m->failed || m->quit || !m->cpu ||
        !m->aram_live || !aram_buffer() || !m->native_audio ||
@@ -75,8 +78,8 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
-    state->mem1_image=gcn_memory_image_capture(m->cpu->ram,state->mem1_size,m->last_mem1_image);
-    state->aram_image=gcn_memory_image_capture(aram_buffer(),ARAM_SIZE,m->last_aram_image);
+    state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
+    state->aram_image=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
     if(!state->mem1_image || !state->aram_image) {gcn_core_checkpoint_close(state);return NULL;}
     // Fresh images each have one reference. Keep a comparison ancestor even
     // after its containing history slot is evicted or a branch is truncated.

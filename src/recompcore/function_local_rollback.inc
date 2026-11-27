@@ -24,13 +24,19 @@ struct GcnFunctionLocal {
     u32 hold_at;
     u64 saves,loads,digests,save_us,load_us,digest_us;
     u64 max_save_us,max_load_us,max_digest_us;
-    u64 capture_us,retire_us,memory_scanned,memory_copied;
+    u64 capture_us,retire_us,memory_scanned,memory_copied,memory_hashed;
     u32 active_tick,probe_first,probe_last;
     bool active_replay,probe;
 };
 static u64 function_local_now(void* user) {
     const GcnNativeMachine* m=user;
     const u64 now=gcn_frame_now(),frequency=m->frame_cost.ticks_per_second;
+    return now/frequency*1000000ull+(now%frequency)*1000000ull/frequency;
+}
+static u64 function_local_work_now(void* user) {
+    const GcnNativeMachine* m=user;
+    const u64 now=gcn_frame_now()-m->presentation_wait_ticks;
+    const u64 frequency=m->frame_cost.ticks_per_second;
     return now/frequency*1000000ull+(now%frequency)*1000000ull/frequency;
 }
 static int function_local_save(void* user,u32 tick) {
@@ -41,8 +47,9 @@ static int function_local_save(void* user,u32 tick) {
     ++local->saves;local->capture_us+=captured-start;
     if(!state) {local->save_us+=captured-start;return 0;}
     local->memory_scanned+=state->core->mem1_size+ARAM_SIZE;
-    local->memory_copied+=gcn_memory_image_copied_bytes(state->core->mem1_image)+
+    const u64 copied=gcn_memory_image_copied_bytes(state->core->mem1_image)+
         gcn_memory_image_copied_bytes(state->core->aram_image);
+    local->memory_copied+=copied;local->memory_hashed+=copied;
     GcnFunctionLocalSlot* slot=&local->slots[0];
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         GcnFunctionLocalSlot* candidate=&local->slots[i];
@@ -173,8 +180,22 @@ static u32 function_local_digest(void* user) {
     GCN_LOCAL_HASH(m->graphics.cp.reg);GCN_LOCAL_HASH(m->graphics.pe.reg);
 #undef GCN_LOCAL_HASH
     hash=XXH3_64bits_withSeed(audio,audio_size,hash);free(audio);
-    hash=XXH3_64bits_withSeed(m->cpu->ram,m->cpu->ram_size,hash);
-    hash=XXH3_64bits_withSeed(aram_buffer(),ARAM_SIZE,hash);
+    GcnMemoryImage* mem1=gcn_memory_image_capture_hashed(m->cpu->ram,m->cpu->ram_size,m->last_mem1_image,gcn_core_page_hash);
+    GcnMemoryImage* aram=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
+    u64 mem1_hash,aram_hash;
+    if(!mem1 || !aram || !gcn_memory_image_fingerprint(mem1,&mem1_hash) ||
+       !gcn_memory_image_fingerprint(aram,&aram_hash)) {
+        gcn_memory_image_release(mem1);gcn_memory_image_release(aram);m->failed=true;return 0;
+    }
+    local->memory_scanned+=m->cpu->ram_size+ARAM_SIZE;
+    const u64 copied=gcn_memory_image_copied_bytes(mem1)+gcn_memory_image_copied_bytes(aram);
+    local->memory_copied+=copied;local->memory_hashed+=copied;
+    // These complete byte observations become the next comparison ancestors.
+    // No dirty-write instrumentation, page filtering or unchecked RAM reuse.
+    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=mem1;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=aram;
+    hash=XXH3_64bits_withSeed(&mem1_hash,sizeof(mem1_hash),hash);
+    hash=XXH3_64bits_withSeed(&aram_hash,sizeof(aram_hash),hash);
     const u64 cost=function_local_now(m)-start;
     ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
     return (u32)hash^(u32)(hash>>32);
@@ -200,7 +221,7 @@ static bool function_local_open(GcnNativeMachine* m) {
     const RNetLocalHost host={.ctx=m,.save=function_local_save,.load=function_local_load,
         .drop_after=function_local_drop,.publish=function_local_publish,
         .resim_begin=function_local_resim_begin,.resim_end=function_local_resim_end,
-        .digest=function_local_digest,.now_us=function_local_now,
+        .digest=function_local_digest,.now_us=function_local_now,.work_us=function_local_work_now,
         .predict=function_local_predict,.neutral=function_local_neutral};
     local->driver=rnet_local_create(&config,&host);
     // The initial candidate measures actual costs. Qualification must supply a
@@ -277,14 +298,14 @@ static void function_local_close(GcnNativeMachine* m) {
                     if(file) {
                         fprintf(file,"{\"driver\":%s,\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
                             "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu,"
-                            "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu}}\n",
+                            "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu,\"page_hashed_bytes\":%llu}}\n",
                             report,(unsigned long long)local->saves,(unsigned long long)local->save_us,
                             (unsigned long long)local->max_save_us,(unsigned long long)local->loads,
                             (unsigned long long)local->load_us,(unsigned long long)local->max_load_us,
                             (unsigned long long)local->digests,(unsigned long long)local->digest_us,
                             (unsigned long long)local->max_digest_us,(unsigned long long)local->capture_us,
                             (unsigned long long)local->retire_us,(unsigned long long)local->memory_scanned,
-                            (unsigned long long)local->memory_copied);
+                            (unsigned long long)local->memory_copied,(unsigned long long)local->memory_hashed);
                         fclose(file);
                     }
                     free(path);

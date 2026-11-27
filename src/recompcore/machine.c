@@ -92,6 +92,8 @@ typedef struct GcnNativeMachine {
 #endif
     GcnllrNativeGxStatus host_graphics;
     GcnFrameCostRing frame_cost;
+    // Host work-clock offset. Never part of a rewindable machine checkpoint.
+    u64 presentation_wait_ticks;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     DrNativeCpu function_cpu;
     GcnNativeAddressSpace function_memory;
@@ -672,7 +674,13 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_PACING);
+#ifdef GCNLLR_RECOMP_LOCAL
+        const u64 wait_begin=gcn_frame_now();
+#endif
         gcn_native_wait_presentation(seconds);
+#ifdef GCNLLR_RECOMP_LOCAL
+        m->presentation_wait_ticks+=gcn_frame_now()-wait_begin;
+#endif
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
     }
 #endif

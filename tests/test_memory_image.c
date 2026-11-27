@@ -5,6 +5,12 @@
 #include "gcnllr/memory_image.h"
 #include <assert.h>
 #include <string.h>
+static unsigned hash_calls;
+static uint64_t page_hash(const void* source,size_t size) {
+    const unsigned char* bytes=source;uint64_t hash=UINT64_C(14695981039346656037);++hash_calls;
+    for(size_t i=0;i<size;++i)hash=(hash^bytes[i])*UINT64_C(1099511628211);
+    return hash;
+}
 int main(void) {
     enum { SIZE=4*4096+13 };
     unsigned char memory[SIZE],expected[SIZE],restored[SIZE];
@@ -38,5 +44,24 @@ int main(void) {
     gcn_memory_image_release(c);gcn_memory_image_release(d);
     assert(!gcn_memory_image_capture(NULL,SIZE,NULL));
     assert(!gcn_memory_image_capture(memory,0,NULL));
+    uint64_t baseline,current,independent;
+    GcnMemoryImage* first=gcn_memory_image_capture_hashed(memory,SIZE,NULL,page_hash);assert(first);
+    assert(hash_calls==5 && gcn_memory_image_fingerprint(first,&baseline));
+    GcnMemoryImage* same=gcn_memory_image_capture_hashed(memory,SIZE,first,page_hash);assert(same);
+    assert(hash_calls==5 && !gcn_memory_image_copied_bytes(same));
+    assert(gcn_memory_image_fingerprint(same,&current) && current==baseline);
+    assert(!gcn_memory_image_capture(memory,SIZE,first));
+    gcn_memory_image_release(same);
+    // Exercise every byte, including full-page boundaries and the short tail.
+    for(unsigned i=0;i<SIZE;++i) {
+        unsigned before=hash_calls;memory[i]^=1;
+        GcnMemoryImage* changed=gcn_memory_image_capture_hashed(memory,SIZE,first,page_hash);assert(changed);
+        assert(hash_calls==before+1);
+        assert(gcn_memory_image_fingerprint(changed,&current) && current!=baseline);
+        GcnMemoryImage* fresh=gcn_memory_image_capture_hashed(memory,SIZE,NULL,page_hash);assert(fresh);
+        assert(gcn_memory_image_fingerprint(fresh,&independent) && independent==current);
+        gcn_memory_image_release(changed);gcn_memory_image_release(fresh);memory[i]^=1;
+    }
+    gcn_memory_image_release(first);
     return 0;
 }
