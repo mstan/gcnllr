@@ -25,7 +25,8 @@ struct GcnFunctionLocal {
     u64 saves,loads,digests,save_us,load_us,digest_us;
     u64 max_save_us,max_load_us,max_digest_us;
     u64 capture_us,retire_us,memory_scanned,memory_copied,memory_hashed;
-    u32 active_tick,probe_first,probe_last;
+    u32 active_tick,probe_first,probe_last,probe_capture;
+    GcnMemoryImage* probe_images[2];
     bool active_replay,probe;
     bool sealed;
     u32 sealed_tick;
@@ -147,6 +148,14 @@ static void function_local_probe(GcnNativeMachine* m,u32 tick,const char* name,c
     FILE* file=fopen(path,"wb");
     if(file) {fwrite(bytes,1,size,file);fclose(file);}
 }
+static void function_local_probe_memory(GcnNativeMachine* m,const char* name,GcnMemoryImage* image) {
+    const size_t size=gcn_memory_image_size(image);
+    u8* bytes=size?malloc(size):NULL;
+    if(bytes && gcn_memory_image_restore(image,bytes,size))
+        function_local_probe(m,m->function_local->probe_capture,name,bytes,size);
+    else if(image)fprintf(stderr,"[netplay-digest-probe] deferred %s export failed\n",name);
+    free(bytes);gcn_memory_image_release(image);
+}
 static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved) {
     GcnFunctionLocal* local=m->function_local;
     const u64 start=function_local_now(m);
@@ -171,11 +180,18 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
             (unsigned long long)XXH3_64bits(&m->clock_registers,sizeof(m->clock_registers)),
             (unsigned long long)XXH3_64bits(m->graphics.cp.reg,sizeof(m->graphics.cp.reg)),
             (unsigned long long)XXH3_64bits(m->graphics.pe.reg,sizeof(m->graphics.pe.reg)));
-        if(local->active_tick==local->probe_first) {
+        if(local->active_tick==local->probe_capture) {
+            // Keep the bytes already hashed. Bulk disk I/O here changes packet
+            // arrival/replay timing and can hide the defect being inspected.
+            if(!gcn_memory_image_retain(core->mem1_image)) {m->failed=true;return 0;}
+            if(!gcn_memory_image_retain(core->aram_image)) {
+                gcn_memory_image_release(core->mem1_image);m->failed=true;return 0;
+            }
+            gcn_memory_image_release(local->probe_images[0]);
+            gcn_memory_image_release(local->probe_images[1]);
+            local->probe_images[0]=core->mem1_image;local->probe_images[1]=core->aram_image;
             function_local_probe(m,local->active_tick,"cpu",m->cpu,offsetof(CPUState,external_read));
             function_local_probe(m,local->active_tick,"native",&m->function_cpu,offsetof(DrNativeCpu,gqr));
-            function_local_probe(m,local->active_tick,"ram",m->cpu->ram,m->cpu->ram_size);
-            function_local_probe(m,local->active_tick,"aram",aram_buffer(),ARAM_SIZE);
             function_local_probe(m,local->active_tick,"audio",audio,audio_size);
             function_local_probe(m,local->active_tick,"peripherals",&peripherals,sizeof(peripherals));
             function_local_probe(m,local->active_tick,"clock",&m->clock_registers,sizeof(m->clock_registers));
@@ -235,9 +251,11 @@ static bool function_local_open(GcnNativeMachine* m) {
     const char* range=getenv("GCNLLR_LOCAL_STATE_PROBE_TICKS");
     if(probe && !strcmp(probe,"1"))local->probe=true;
     if(range) {
-        unsigned first,last;char trailing;
-        if(sscanf(range,"%u:%u%c",&first,&last,&trailing)==2 && first<=last) {
-            local->probe=true;local->probe_first=first;local->probe_last=last;
+        unsigned first,last,capture;char trailing;
+        if(sscanf(range,"%u:%u:%u%c",&first,&last,&capture,&trailing)==3 && first<=capture && capture<=last) {
+            local->probe=true;local->probe_first=first;local->probe_last=last;local->probe_capture=capture;
+        } else if(sscanf(range,"%u:%u%c",&first,&last,&trailing)==2 && first<=last) {
+            local->probe=true;local->probe_first=first;local->probe_last=last;local->probe_capture=first;
         }
     }
     const RNetLocalConfig config={.session=m->netplay.session,.seats=m->netplay.count,
@@ -347,6 +365,8 @@ static void function_local_close(GcnNativeMachine* m) {
         free(report);
         rnet_local_destroy(local->driver);
     }
+    function_local_probe_memory(m,"ram",local->probe_images[0]);
+    function_local_probe_memory(m,"aram",local->probe_images[1]);
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i)function_machine_checkpoint_close(local->slots[i].state);
     free(local);m->function_local=NULL;
 }
