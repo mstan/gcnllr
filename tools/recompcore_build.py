@@ -374,15 +374,13 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     app_before=firmware_identity(apploader,'apploader-native.json') if apploader else None
     own_sources = machine_sources()
     donor = ROOT / 'third_party/bluewake'
-    pins = json.loads((donor / 'config/dependencies.lock.json').read_text(encoding='utf-8'))
-    dependency = work / 'dependencies/recompcore'
+    from workflow_support import prepare_dependency
+    dependency = prepare_dependency(ROOT, work, 'recompcore')
     audio=audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)
     scheduler_before=scheduler_inputs(dependency,scheduler,service_stack)
     memory=prepare_memory_ownership(dependency/'GXRuntime/include/core/cpu.h',
         donor/'cmake/composite',work/'recompcore-system/memory-ownership')
-    expected = next(d['sha'] for d in pins['dependencies'] if d['id'] == 'recompcore')
     head = subprocess.check_output(['git','-C',dependency,'rev-parse','HEAD'],text=True).strip()
-    if head != expected: raise ValueError('RecompCore differs from its donor lock')
     outer_lock = json.loads((ROOT / 'donors.lock.json').read_text(encoding='utf-8'))
     bluewake = subprocess.check_output(['git','-C',donor,'rev-parse','HEAD'],text=True).strip()
     if bluewake != outer_lock['bluewake']['commit']: raise ValueError('BlueWake differs from its pin')

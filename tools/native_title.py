@@ -23,7 +23,7 @@ import time
 TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_rels.py',
          'native_module_system.py', 'native_system.py', 'native_memory_ownership.py',
          'reference_build.py', 'prepare_vectors.py', 'recompcore_firmware.py',
-         'recompcore_apploader.py', 'recompcore_build.py', 'common.py',
+         'recompcore_apploader.py', 'recompcore_build.py', 'common.py', 'workflow_support.py', 'debug_transport.py',
          'firmware_module.py','firmware_module_build.py','firmware_blocks.py','firmware_services.py','firmware_native_gx.py')
 
 
@@ -79,42 +79,7 @@ def checked_checkout(path, expected):
     return actual
 
 
-def verified_binary(receipt, key):
-    path = Path(receipt[key]).resolve()
-    if sha(path) != receipt['sha256']:
-        raise ValueError('Built binary differs from receipt: ' + str(path))
-    return path
-
-
-def closure(host_path, module_path, bios, disc):
-    host = read(host_path)
-    exe = verified_binary(host, 'executable')
-    configuration = host.get('configuration', {})
-    if module_path is None:
-        if configuration.get('title_cpu') != 'function-native':
-            raise ValueError('The selected native host requires its title module')
-        if configuration.get('firmware_cpu') == 'module':
-            raise ValueError('The selected native host requires its BIOS module')
-    module = read(module_path) if module_path is not None else None
-    dll = verified_binary(module, 'module') if module_path is not None else None
-    libraries = {}
-    for name, expected in host['runtime_libraries'].items():
-        if Path(name).name != name or '/' in name or '\\' in name:
-            raise ValueError('Invalid runtime library name')
-        actual = sha(exe.parent / name)
-        if actual != expected:
-            raise ValueError('Runtime library changed: ' + name)
-        libraries[name] = actual
-    files = {name: identity(bios / name) for name in ('ipl.bin', 'dsp_rom.bin', 'dsp_coef.bin')}
-    if files['ipl.bin']['sha256'] != host['firmware']['identity']['ipl']:
-        raise ValueError('IPL differs from native host')
-    result = {'host_receipt': identity(host_path),
-              'executable': {'path': str(exe), 'sha256': host['sha256']},
-              'runtime_libraries': libraries, 'bios': files, 'disc': identity(disc)}
-    if dll is not None:
-        result.update(module_receipt=identity(module_path),
-                      module={'path': str(dll), 'sha256': module['sha256']})
-    return result
+from workflow_support import verified_binary, runtime_closure as closure
 
 
 def inspect_log(text, code):
@@ -261,10 +226,9 @@ class Boundary:
         failure = None
         try:
             with (folder / 'host.log').open('xb') as stream:
-                # A finite outer deadline also handles an unresponsive native
-                # provider. subprocess.run kills and reaps this direct child.
+                # Guest workload limits bound discovery; elapsed host time is not a kill policy.
                 completed = subprocess.run(cmd, cwd=Path(cmd[0]).parent, env=env,
-                    stdout=stream, stderr=subprocess.STDOUT, timeout=timeout,
+                    stdout=stream, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if closure(host_path, module_path, bios, disc) != before:
                 raise ValueError('Probe inputs changed during execution')
@@ -504,7 +468,7 @@ def build(a, boundary_type=Boundary):
         raise ValueError('Current bluewake-windwaker producer supports GZLE01 revision 0 only')
     if sha(a.disc) != profile['disc_sha256']:
         raise ValueError('Disc differs from exact title profile')
-    if a.jobs < 1 or not 1 <= a.max_regions <= 6 or a.probe_seconds < 1 or a.probe_timeout < 1:
+    if a.jobs < 1 or not 1 <= a.max_regions <= 6 or a.probe_seconds < 1:
         raise ValueError('Positive jobs/probe bounds and one to six extra regions required')
     if a.dsp not in ('hle', 'aot') or (a.dsp == 'aot') != bool(a.dsp_aot_dir):
         raise ValueError('Candidate requires HLE or AOT with its explicit prepared catalog')
@@ -650,7 +614,7 @@ def main():
     p.add_argument('--dsp-aot-dir', type=Path)
     p.add_argument('--max-regions', type=int, default=6)
     p.add_argument('--probe-seconds', type=int, default=60)
-    p.add_argument('--probe-timeout', type=int, default=600)
+    p.add_argument('--probe-timeout', type=int, default=600, help=argparse.SUPPRESS)
     p.add_argument('--resume-built-from', type=Path,
                    help='Original profile snapshot for an unprobed, metadata-only failed built checkpoint')
     a = p.parse_args()

@@ -11,6 +11,7 @@ import sys
 from common import ROOT, digest, environment, work_root, write_json
 from native_dol import inventory,tree_digest,producer_identity
 import native_dol
+from workflow_support import prepare_dependency
 
 
 def identity(path:Path)->dict:
@@ -192,6 +193,7 @@ def main(argv=None) -> None:
     actual = subprocess.check_output(["git", "-C", str(donor), "rev-parse", "HEAD"], text=True).strip()
     if actual != expected:
         raise RuntimeError(f"BlueWake pin mismatch: expected {expected}, got {actual}")
+    prepare_dependency(ROOT, work, 'recompcore')
     # No donor-source monkeypatches: subclass its builder at its existing boundary.
     spec = importlib.util.spec_from_file_location("gcnllr_bluewake_builder", donor / "scripts/windows/build.py")
     module = importlib.util.module_from_spec(spec)
