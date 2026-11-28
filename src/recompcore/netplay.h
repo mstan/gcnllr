@@ -26,6 +26,7 @@ typedef struct GcnNetplay {
     bool local_mouse_override;
     bool local_connected;
     bool input_failed;
+    char compatibility_sha256[65];
     unsigned char connected_slots;
     RNetSyncMode mode;
     void (*sample_host)(struct GcnNetplay*);
@@ -59,6 +60,8 @@ typedef struct GcnNetplayPipeConfig {
 bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],RNetSyncMode,bool blank_card,
                       const char* record_path,const char* playback_path,const GcnNetplayPipeConfig*);
 void gcn_netplay_close(GcnNetplay*);
+/* Writes the common session member and trailing comma inside a report object. */
+void gcn_netplay_report_metadata(const GcnNetplay*,FILE*);
 /* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
 int gcn_netplay_ready(GcnNetplay*);
 /* Admission also returns 2 at the end of a local recording. */

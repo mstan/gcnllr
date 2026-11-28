@@ -345,6 +345,11 @@ static void function_debug_pump(DrNativeCpu* native) {
         function_leave(m);
     }
     while(gcn_native_debug_paused(m->debug) && !gcn_native_debug_quit(m->debug)) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+        // A paused simulation still owns a live connection. Do not sample or
+        // admit guest inputs here; only service the existing packet session.
+        if(m->netplay.session)rnet_session_pump(m->netplay.session);
+#endif
         gcn_native_debug_idle();
         gcn_native_debug_pump(m->debug);
     }

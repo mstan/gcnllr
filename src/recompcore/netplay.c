@@ -170,6 +170,8 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],RNetSyncMode mod
     if(blank_card)identity=(identity^0x43415231u)*16777619u;
     net->mode=mode;
     net->recording_path=record_path;
+    memcpy(net->compatibility_sha256,args[6],64);
+    net->compatibility_sha256[64]=0;
     net->count=(unsigned char)count;
     net->local_slot=(unsigned char)slot;
     // Each row stores the resolved seat samples at one game input boundary.
@@ -239,7 +241,57 @@ failed:
     return false;
 }
 
+void gcn_netplay_report_metadata(const GcnNetplay* net,FILE* file) {
+    RNetSessionStats stats={0};
+    rnet_session_get_stats(net->session,&stats);
+    rnet_u32 profile=0,transcript=0;
+    const int agreed=rnet_session_profiles_status(net->session,&profile,&transcript);
+    // Path labels originate in the transport, but keep JSON independent of
+    // arbitrary strings and never include peer addresses or credentials.
+    const char* path="unknown";
+    const char* const paths[]={"host","srflx","prflx","relay","direct","hub","lan","pending","failed","unknown"};
+    for(size_t i=0;i<sizeof(paths)/sizeof(*paths);++i)
+        if(!strcmp(stats.ice_path,paths[i])) {path=paths[i];break;}
+    fprintf(file,"\"session\":{\"mode\":\"%s\",\"compatibility_sha256\":\"%s\","
+        "\"row_version\":%u,\"row_bytes\":%u,\"profile_agreed\":%s,\"profile\":%u,"
+        "\"profile_transcript\":%u,\"seats\":%u,\"local_seat\":%u,\"path\":\"%s\","
+        "\"sim_tick\":%u,\"delay_ticks\":%u,\"input_desync\":%s,\"peer_gone\":%s,"
+        "\"transport_failed\":%s,\"stall_streaks\":%u,\"max_admit_wait_ms\":%u,"
+        "\"packets_rx\":%u,\"input_bundle_sends\":%u,\"peers\":[",
+        net->mode==RNET_SYNC_LOCAL_V4?"local":"delay",net->compatibility_sha256,
+        GCN_NETPLAY_ROW_VERSION,GCN_NETPLAY_ROW_BYTES,agreed>0?"true":"false",profile,
+        transcript,net->count,net->local_slot,path,stats.sim_tick,stats.delay,
+        stats.input_desync?"true":"false",stats.peer_gone?"true":"false",
+        rnet_session_transport_failed(net->session)?"true":"false",stats.stall_streaks,
+        stats.max_admit_wait_ms,stats.packets_rx,stats.input_bundle_sends);
+    for(unsigned seat=0;seat<net->count;++seat) {
+        RNetPeerTelemetry peer={0};
+        const int valid=rnet_session_get_peer_telemetry(net->session,(int)seat,&peer);
+        fprintf(file,"%s{\"seat\":%u,\"network_valid\":%s,\"path\":%u,\"rtt_us\":%u,"
+            "\"jitter_us\":%u,\"sent\":%u,\"received\":%u,\"lost\":%u}",seat?",":"",seat,
+            valid?"true":"false",peer.path,peer.rtt_us,peer.jitter_us,peer.sent,peer.received,peer.lost);
+    }
+    fputs("]},",file);
+}
+
+static void report_without_local_driver(const GcnNetplay* net) {
+    if(!net->session || !net->recording_path)return;
+    const size_t size=strlen(net->recording_path)+32;
+    char* path=malloc(size);
+    if(!path)return;
+    snprintf(path,size,"%s.match.json",net->recording_path);
+    // A Local driver writes its fuller report first. Never replace it.
+    FILE* file=fopen(path,"wbx");
+    free(path);
+    if(!file)return;
+    fputc('{',file);
+    gcn_netplay_report_metadata(net,file);
+    fputs("\"driver\":null,\"confirmed_state_validation\":false,\"measured_input_latency_us\":null}\n",file);
+    if(fclose(file))fprintf(stderr,"[netplay] match report flush failed\n");
+}
+
 void gcn_netplay_close(GcnNetplay* net) {
+    report_without_local_driver(net);
     if(net->input_recording) {
         if(fclose(net->input_recording))fprintf(stderr,"[netplay] input recording flush failed\n");
         net->input_recording=NULL;

@@ -455,7 +455,9 @@ static void function_local_close(GcnNativeMachine* m) {
                     snprintf(path,size,"%s.match.json",m->netplay.recording_path);
                     FILE* file=fopen(path,"wbx");
                     if(file) {
-                        fprintf(file,"{\"driver\":%s,\"budget\":{\"enabled\":%s,\"frame_budget_us\":%u,"
+                        fputc('{',file);
+                        gcn_netplay_report_metadata(&m->netplay,file);
+                        fprintf(file,"\"driver\":%s,\"budget\":{\"enabled\":%s,\"frame_budget_us\":%u,"
                             "\"seed_live_us\":%u,\"seed_replay_us\":%u,\"seed_setup_us\":%u,"
                             "\"live_us\":%u,\"replay_us\":%u,\"setup_us\":%u,\"delay\":%u,\"target_delay\":%u,"
                             "\"affordable_depth\":%u,\"network_valid\":%u,\"one_way_estimate_us\":%u,\"jitter_us\":%u},"
