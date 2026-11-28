@@ -97,6 +97,11 @@ int main(void) {
     gcn_memory_image_release(tracked);
     memory[4095]^=3;memory[4096]^=6;memory[SIZE-1]^=9;
     assert(!gcn_memory_image_matches(first,memory,SIZE));
+    assert(gcn_memory_image_matches_range(first,memory,SIZE,8192,4096));
+    assert(!gcn_memory_image_matches_range(first,memory,SIZE,4095,2));
+    assert(!gcn_memory_image_matches_range(first,memory,SIZE,SIZE-1,1));
+    assert(!gcn_memory_image_matches_range(first,memory,SIZE,SIZE,1));
+    assert(gcn_memory_image_matches_range(first,memory,SIZE,SIZE,0));
     dirty[0]=dirty[1]=dirty[4]=1;
     tracked=gcn_memory_image_capture_dirty(memory,SIZE,first,page_hash,dirty,5);assert(tracked);
     GcnMemoryImage* oracle=gcn_memory_image_capture_hashed(memory,SIZE,NULL,page_hash);assert(oracle);

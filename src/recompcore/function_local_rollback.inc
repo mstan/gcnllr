@@ -61,9 +61,9 @@ static GcnFunctionMachineCheckpoint* function_local_current(GcnNativeMachine* m)
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         GcnFunctionLocalSlot* slot=&local->slots[i];
         if(!slot->state || slot->tick!=local->sealed_tick)continue;
-        if(!m->snapshot_watch &&
-           (!gcn_memory_image_matches(slot->state->core->mem1_image,m->cpu->ram,m->cpu->ram_size) ||
-            !gcn_memory_image_matches(slot->state->core->aram_image,aram_buffer(),ARAM_SIZE))) {
+        if((!m->snapshot_watch &&
+            !gcn_memory_image_matches(slot->state->core->mem1_image,m->cpu->ram,m->cpu->ram_size)) ||
+           !gcn_core_aram_current(m,slot->state->core->aram_image)) {
             local->sealed=false;return NULL;
         }
         return slot->state;

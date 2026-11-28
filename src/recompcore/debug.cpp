@@ -221,6 +221,7 @@ struct GcnNativeDebug {
             result["cycle_deadline_budget"]=picojson::value(double(cpu->cycle_deadline_budget));
             picojson::array regs;for(u32 v:cpu->gpr)regs.push_back(number(v));result["gpr"]=Value(regs);
         } else if(*cmd=="execution_state") {
+            result["input_tick"]=number(s.rollback_active ? s.rollback_tick:replay_tick);
             result["native_dispatches"]=number(s.dispatches);result["cycles"]=number(s.cycles);
             result["cpu_interpreter_instructions"]=number(0);result["native_misses"]=number(s.misses);
             result["unsupported_instructions"]=number(s.unsupported_instructions);result["unsupported_io"]=number(s.unsupported_io);
@@ -263,6 +264,9 @@ struct GcnNativeDebug {
             result["connected"]=number(s.connected_controllers);
             result["overridden"]=number(s.overridden_controllers);
         } else if(*cmd=="audio_state") {
+            result["fields"]=number(s.fields);
+            result["input_tick"]=number(s.rollback_active ? s.rollback_tick:replay_tick);
+            result["sample_time_ns"]=number(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
             result["dsp_provider"]=Value(std::string(s.dsp_provider==1 ? "native-hle" : s.dsp_provider==2 ? "native-aot" : s.dsp_provider==3 ? "interpreter-development" : "absent"));
             result["dsp_provider_id"]=number(s.dsp_provider);
             result["control"]=number(s.dsp_control);result["pc"]=number(s.dsp_pc);

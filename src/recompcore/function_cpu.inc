@@ -456,11 +456,14 @@ void dr_native_netplay_scoreboard_split(DrNativeCpu* native,float split,float sh
 /* Run input admission on the host controller. Every native guest continuation,
  * including the SDK's initial/root thread, is parked on an owned fiber here. */
 static void function_input_admit(GcnNativeMachine* m) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(gcn_netplay_active(&m->netplay)) {
 #ifdef GCNLLR_RECOMP_LOCAL
-    if(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4) {
         // Finish measured simulation before a deliberate host/debug pause.
         // Service controls at every owned boundary, including unstalled play.
-        if(!function_local_complete(m)) {m->failed=true;return;}
+        if(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4 &&
+           !function_local_complete(m)) {m->failed=true;return;}
+#endif
         netplay_pump_host(m);
     }
 #endif

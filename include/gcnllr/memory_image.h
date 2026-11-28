@@ -34,6 +34,7 @@ bool gcn_memory_image_restore_from(const GcnMemoryImage*,const GcnMemoryImage* c
     void*,size_t,GcnMemoryImagePrepare,void*,size_t* copied);
 /* Independent full-byte observation for qualification/debugging. */
 bool gcn_memory_image_matches(const GcnMemoryImage*,const void*,size_t);
+bool gcn_memory_image_matches_range(const GcnMemoryImage*,const void*,size_t,size_t offset,size_t length);
 bool gcn_memory_image_retain(GcnMemoryImage*);
 void gcn_memory_image_release(GcnMemoryImage*);
 size_t gcn_memory_image_size(const GcnMemoryImage*);

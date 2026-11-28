@@ -115,6 +115,9 @@ typedef struct GcnNativeMachine {
     GcnMemoryImage* last_mem1_image;
     GcnMemoryImage* last_aram_image;
     bool snapshot_watch_decided,snapshot_watch;
+    GcnMemoryWatch* aram_watch;
+    u32 aram_watch_prefix;
+    u8 aram_snapshot_dirty[ARAM_SIZE/4096];
     u8 snapshot_dirty[GCN_NATIVE_MEMORY_PAGE_COUNT];
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
@@ -465,6 +468,12 @@ static void machine_cpu_free(GcnNativeMachine* m) {
         cpu_free(m->cpu);
     }
     m->cpu=NULL;
+#if defined(GCNLLR_FUNCTION_NATIVE_CPU) && defined(GCNLLR_GAME_STATE)
+    if(!gcn_memory_watch_close(m->aram_watch)) {
+        fprintf(stderr,"[system-snapshot-memory] ARAM protection restoration failed\n");m->failed=true;return;
+    }
+    m->aram_watch=NULL;
+#endif
     if(m->aram_live) {aram_free();m->aram_live=false;}
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     gcn_native_audio_host_stop();

@@ -107,15 +107,21 @@ bool gcn_memory_image_restore_from(const GcnMemoryImage* image,const GcnMemoryIm
 bool gcn_memory_image_restore(const GcnMemoryImage* image,void* destination,size_t size) {
     return gcn_memory_image_restore_from(image,NULL,destination,size,NULL,NULL,NULL);
 }
-bool gcn_memory_image_matches(const GcnMemoryImage* image,const void* source,size_t size) {
-    if(!image || !source || size!=image->size)return false;
+bool gcn_memory_image_matches_range(const GcnMemoryImage* image,const void* source,size_t size,
+                                    size_t offset,size_t length) {
+    if(!image || !source || size!=image->size || offset>size || length>size-offset)return false;
     const unsigned char* bytes=source;
-    for(size_t i=0;i<image->count;++i) {
-        const size_t offset=i*IMAGE_PAGE_BYTES;
-        const size_t length=size-offset<IMAGE_PAGE_BYTES ? size-offset:IMAGE_PAGE_BYTES;
-        if(!image->pages[i] || memcmp(image->pages[i]->bytes,bytes+offset,length))return false;
+    const size_t end=offset+length;
+    while(offset<end) {
+        const size_t i=offset/IMAGE_PAGE_BYTES,within=offset%IMAGE_PAGE_BYTES;
+        const size_t part=end-offset<IMAGE_PAGE_BYTES-within ? end-offset:IMAGE_PAGE_BYTES-within;
+        if(!image->pages[i] || memcmp(image->pages[i]->bytes+within,bytes+offset,part))return false;
+        offset+=part;
     }
     return true;
+}
+bool gcn_memory_image_matches(const GcnMemoryImage* image,const void* source,size_t size) {
+    return gcn_memory_image_matches_range(image,source,size,0,size);
 }
 size_t gcn_memory_image_size(const GcnMemoryImage* image) {return image ? image->size:0;}
 size_t gcn_memory_image_copied_bytes(const GcnMemoryImage* image) {return image ? image->copied:0;}

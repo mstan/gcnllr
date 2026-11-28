@@ -24,15 +24,29 @@ struct GcnMemoryWatch {
     void* handler;
     Page pages[];
 };
-static GcnMemoryWatch* volatile active;
+enum { WATCH_REGIONS=2 };
+static GcnMemoryWatch* volatile active[WATCH_REGIONS];
+static GcnMemoryWatch* region(unsigned index) {
+    return InterlockedCompareExchangePointer((void* volatile*)&active[index],NULL,NULL);
+}
+static bool any_region(void) {
+    for(unsigned i=0;i<WATCH_REGIONS;++i)if(region(i))return true;
+    return false;
+}
 static LONG CALLBACK write_fault(EXCEPTION_POINTERS* exception) {
-    GcnMemoryWatch* w=InterlockedCompareExchangePointer((void* volatile*)&active,NULL,NULL);
     const EXCEPTION_RECORD* record=exception->ExceptionRecord;
-    if(!w || record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
+    if(record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION ||
        record->NumberParameters<2 || record->ExceptionInformation[0]!=1)
         return EXCEPTION_CONTINUE_SEARCH;
-    const uintptr_t address=(uintptr_t)record->ExceptionInformation[1],base=(uintptr_t)w->memory;
-    if(address<base || address-base>=w->size)return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t address=(uintptr_t)record->ExceptionInformation[1];
+    GcnMemoryWatch* w=NULL;
+    for(unsigned i=0;i<WATCH_REGIONS;++i) {
+        GcnMemoryWatch* candidate=region(i);
+        if(candidate && address>=(uintptr_t)candidate->memory &&
+           address-(uintptr_t)candidate->memory<candidate->size) {w=candidate;break;}
+    }
+    if(!w)return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t base=(uintptr_t)w->memory;
     const uint32_t index=(uint32_t)(address-base)/w->page_size;
     Page* page=w->pages+index;
     if(!page->watched)return EXCEPTION_CONTINUE_SEARCH;
@@ -65,7 +79,15 @@ GcnMemoryWatch* gcn_memory_watch_open(void* memory,uint32_t size) {
     SYSTEM_INFO system;GetSystemInfo(&system);
     const uint32_t page=system.dwPageSize;
     if(!memory || !size || size>0x02000000u || !page ||
-       (uintptr_t)memory%page || size%page || active)return NULL;
+       (uintptr_t)memory%page || size%page || (uintptr_t)memory>UINTPTR_MAX-size)return NULL;
+    unsigned slot=WATCH_REGIONS;
+    for(unsigned i=0;i<WATCH_REGIONS;++i) {
+        GcnMemoryWatch* existing=region(i);
+        if(!existing) {if(slot==WATCH_REGIONS)slot=i;continue;}
+        if((uintptr_t)memory<(uintptr_t)existing->memory+existing->size &&
+           (uintptr_t)existing->memory<(uintptr_t)memory+size)return NULL;
+    }
+    if(slot==WATCH_REGIONS)return NULL;
     const uint32_t count=size/page;
     GcnMemoryWatch* w=calloc(1,sizeof(*w)+(size_t)count*sizeof(Page));
     if(!w)return NULL;
@@ -82,7 +104,7 @@ GcnMemoryWatch* gcn_memory_watch_open(void* memory,uint32_t size) {
     }
     w->handler=AddVectoredExceptionHandler(1,write_fault);
     if(!w->handler){free(w);return NULL;}
-    if(InterlockedCompareExchangePointer((void* volatile*)&active,w,NULL)!=NULL) {
+    if(InterlockedCompareExchangePointer((void* volatile*)&active[slot],w,NULL)!=NULL) {
         RemoveVectoredExceptionHandler(w->handler);free(w);return NULL;
     }
     return w;
@@ -171,11 +193,24 @@ GcnMemoryWatchStats gcn_memory_watch_stats(const GcnMemoryWatch* w) {
     if(!w)return (GcnMemoryWatchStats){0};
     return (GcnMemoryWatchStats){w->queries,(uint64_t)w->faults,w->rearms,w->watched_pages,w->disabled!=0};
 }
+bool gcn_memory_watch_snapshot_dirty_range(GcnMemoryWatch* w,uint32_t prefix,uint32_t size,
+                                          uint8_t* pages,uint32_t count) {
+    if(!w || w->disabled || w->page_size!=4096 || !pages || prefix>=4096 ||
+       !size || size%4096 || count!=size/4096 || prefix>size || w->size>size-prefix ||
+       size-prefix-w->size>=4096)return false;
+    for(uint32_t i=0;i<count;++i) {
+        const uint32_t begin=i*4096,end=begin+4096;
+        if(begin<prefix || end>prefix+w->size) {pages[i]=1;continue;}
+        pages[i]=(w->pages[(begin-prefix)/4096].dirty || w->pages[(end-1-prefix)/4096].dirty) ? 1:0;
+    }
+    return true;
+}
 bool gcn_memory_watch_close(GcnMemoryWatch* w) {
     if(!w)return true;
     w->disabled=1;
     if(!restore(w))return false;
-    InterlockedCompareExchangePointer((void* volatile*)&active,NULL,w);
+    for(unsigned i=0;i<WATCH_REGIONS;++i)
+        InterlockedCompareExchangePointer((void* volatile*)&active[i],NULL,w);
     RemoveVectoredExceptionHandler(w->handler);free(w);return true;
 }
 #else
@@ -184,6 +219,9 @@ bool gcn_memory_watch_available(void) {return false;}
 bool gcn_memory_watch_clock(GcnMemoryWatch* w,GcnMemoryWatchClock* out)
     {(void)w;if(out)*out=(GcnMemoryWatchClock){0};return false;}
 GcnMemoryWatch* gcn_memory_watch_open(void* memory,uint32_t size) {(void)memory;(void)size;return 0;}
+bool gcn_memory_watch_snapshot_dirty_range(GcnMemoryWatch* w,uint32_t prefix,uint32_t size,uint8_t* pages,uint32_t count) {
+    (void)w;(void)prefix;(void)size;(void)pages;(void)count;return false;
+}
 bool gcn_memory_watch_epoch(GcnMemoryWatch* w,uint32_t o,uint32_t n,uint64_t* e) {(void)w;(void)o;(void)n;(void)e;return false;}
 bool gcn_memory_watch_prepare_write(GcnMemoryWatch* w,uint32_t o,uint32_t n) {(void)w;(void)o;(void)n;return true;}
 bool gcn_memory_watch_snapshot_dirty(GcnMemoryWatch* w,uint8_t* p,uint32_t n) {(void)w;(void)p;(void)n;return false;}
@@ -262,7 +300,7 @@ GcnMemoryGuards* gcn_memory_guards_open(uint8_t* const* views,uint32_t count,uin
                                       const uint8_t* pending,GcnGuardResolve resolve,void* user) {
     SYSTEM_INFO info;GetSystemInfo(&info);
     if(!views || !count || !size || size%GUARD_PAGE_SIZE || info.dwPageSize!=GUARD_PAGE_SIZE ||
-       !pending || !resolve || active_guards || active)return NULL;
+       !pending || !resolve || active_guards || any_region())return NULL;
     GcnMemoryGuards* g=calloc(1,sizeof(*g)+(size_t)count*sizeof(GuardView));
     if(!g)return NULL;
     g->pending=pending;g->resolve=resolve;g->user=user;g->size=size;

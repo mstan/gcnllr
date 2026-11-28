@@ -47,6 +47,20 @@ static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
 static u64 gcn_core_page_hash(const void* bytes,size_t size) {return XXH3_64bits(bytes,size);}
 #endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static bool gcn_core_aram_current(GcnNativeMachine* m,const GcnMemoryImage* image) {
+    if(!m->aram_watch)return gcn_memory_image_matches(image,aram_buffer(),ARAM_SIZE);
+    if(!gcn_memory_watch_snapshot_dirty_range(m->aram_watch,m->aram_watch_prefix,ARAM_SIZE,
+            m->aram_snapshot_dirty,ARAM_SIZE/4096u))return false;
+    for(u32 i=0;i<ARAM_SIZE/4096u;++i)if(m->aram_snapshot_dirty[i]) {
+        // Protecting unaligned allocation edges would touch allocator-owned
+        // bytes. Compare their actual contents instead of skipping them.
+        if(i && i+1<ARAM_SIZE/4096u)return false;
+        if(!gcn_memory_image_matches_range(image,aram_buffer(),ARAM_SIZE,i*4096u,4096u))return false;
+    }
+    return true;
+}
+#endif
 static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!m->title_entered || m->failed || m->quit || !m->cpu ||
        !m->aram_live || !aram_buffer() || !m->native_audio ||
@@ -83,8 +97,19 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
             if(!m->memory_watch)m->memory_watch=gcn_memory_watch_open(m->cpu->ram,state->mem1_size);
             m->snapshot_watch=m->memory_watch!=NULL;
         }
-        fprintf(stderr,"[system-snapshot-memory] MEM1=%s ARAM=complete-scan\n",
-            m->snapshot_watch ? "tracked-pages":"complete-scan");
+        if(!m->graphics.memory_guards && gcn_memory_watch_available()) {
+            const uintptr_t base=(uintptr_t)aram_buffer();
+            const uintptr_t begin=(base+4095u)&~(uintptr_t)4095u;
+            const uintptr_t end=(base+ARAM_SIZE)&~(uintptr_t)4095u;
+            m->aram_watch_prefix=(u32)(begin-base);
+            m->aram_watch=gcn_memory_watch_open((void*)begin,(u32)(end-begin));
+            if(!m->aram_watch) {
+                m->snapshot_watch_decided=false;gcn_core_checkpoint_close(state);return NULL;
+            }
+        }
+        fprintf(stderr,"[system-snapshot-memory] MEM1=%s ARAM=%s\n",
+            m->snapshot_watch ? "tracked-pages":"complete-scan",
+            m->aram_watch ? "tracked-pages+edge-bytes":"complete-scan");
     }
     if(m->snapshot_watch) {
         if(!gcn_memory_watch_snapshot_dirty(m->memory_watch,m->snapshot_dirty,state->mem1_size/4096u)) {
@@ -93,8 +118,18 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
         state->mem1_image=gcn_memory_image_capture_dirty(m->cpu->ram,state->mem1_size,
             m->last_mem1_image,gcn_core_page_hash,m->snapshot_dirty,state->mem1_size/4096u);
     } else state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
-    state->aram_image=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
+    if(m->aram_watch) {
+        if(!gcn_memory_watch_snapshot_dirty_range(m->aram_watch,m->aram_watch_prefix,ARAM_SIZE,
+                m->aram_snapshot_dirty,ARAM_SIZE/4096u)) {
+            gcn_core_checkpoint_close(state);return NULL;
+        }
+        state->aram_image=gcn_memory_image_capture_dirty(aram_buffer(),ARAM_SIZE,m->last_aram_image,
+            gcn_core_page_hash,m->aram_snapshot_dirty,ARAM_SIZE/4096u);
+    } else state->aram_image=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
     if(!state->mem1_image || !state->aram_image) {gcn_core_checkpoint_close(state);return NULL;}
+    if(m->aram_watch && !gcn_memory_watch_snapshot_commit(m->aram_watch)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
     if(m->snapshot_watch && !gcn_memory_watch_snapshot_commit(m->memory_watch)) {
         gcn_core_checkpoint_close(state);return NULL;
     }
@@ -171,6 +206,11 @@ static bool gcn_core_checkpoint_restore_from(GcnNativeMachine* m,const GcnCoreCh
     if(!gcn_core_checkpoint_prepare(m,0,size))return false;
     memcpy(m->cpu->ram,state->mem1,size);
     memcpy(aram_buffer(),state->aram,ARAM_SIZE);
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(m->aram_watch && !gcn_memory_watch_snapshot_commit(m->aram_watch))return false;
+    if(!gcn_memory_image_retain(state->aram_image))return false;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=state->aram_image;
 #endif
     memcpy(m->cpu,state->cpu_registers,sizeof(state->cpu_registers));
     memcpy(m->locked_cache,state->locked_cache,sizeof(state->locked_cache));
