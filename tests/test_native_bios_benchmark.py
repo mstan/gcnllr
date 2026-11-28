@@ -27,18 +27,22 @@ class FakeHost:
         return self
 
     def poll(self):return self.returncode
-    def wait(self,timeout):self.returncode=0;return 0
+    def wait(self,timeout=None):
+        if timeout is not None:raise AssertionError('Host-time kill cutoff is forbidden')
+        self.returncode=0;return 0
     def terminate(self):self.returncode=-1
     def __enter__(self):return self
     def __exit__(self,*args):pass
     def makefile(self,*args):return self
     def settimeout(self,*args):pass
     def flush(self):pass
+    def close(self):pass
+    def sendall(self,raw):self.write(raw)
 
     def write(self,raw):
         self.request=json.loads(raw);self.queries.append(self.request)
 
-    def readline(self):
+    def readline(self,limit=None):
         r=self.request;reply={'id':r['id'],'ok':True}
         if r['cmd']=='checkpoint_field':self.field=r['field']
         if r['cmd']=='execution_state':

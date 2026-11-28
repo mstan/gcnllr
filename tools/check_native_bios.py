@@ -15,6 +15,7 @@ import subprocess
 import time
 from common import digest, environment, write_json
 from bios_benchmark import fixed_work
+from workflow_support import DebugClient, artifact_closure, prepare_session
 
 
 class RuntimeLoadDeferred(Exception):
@@ -26,19 +27,10 @@ def run(a):
     exe = Path(host['executable']).resolve()
     if digest(exe) != host['sha256'] or digest(a.ipl) != host['firmware']['identity']['ipl']:
         raise ValueError('Executable/firmware differs from built identity')
-    for name, sha in host['runtime_libraries'].items():
-        if Path(name).name != name or digest(exe.parent / name) != sha:
-            raise ValueError('Runtime closure changed: ' + name)
-    session = a.work_root.resolve() / 'sessions' / a.session
-    session.mkdir(parents=True, exist_ok=False)
-    for name in ('data', 'cache'):
-        (session / name).mkdir()
+    artifact_closure(a.host_receipt, getattr(a, 'module_receipt', None))
+    session = prepare_session(a.work_root, a.session, card_fixture=a.card_fixture, fresh=True)['session']
     shutil.copyfile(Path(__file__), session / 'check_native_bios.py')
     original = digest(a.card_fixture) if a.card_fixture else None
-    if original:
-        shutil.copyfile(a.card_fixture, session / 'MemoryCardA.raw')
-        if digest(session / 'MemoryCardA.raw') != original:
-            raise ValueError('Card copy changed')
     with socket.socket() as reserved:
         reserved.bind(('127.0.0.1', 0))
         port = reserved.getsockname()[1]
@@ -77,37 +69,24 @@ def run(a):
         with (session / 'host.log').open('xb') as log:
             child = subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=log,
                 stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            conn = None
-            while time.monotonic() - started < 30 and child.poll() is None:
+            client = None
+            while child.poll() is None:
                 try:
-                    conn = socket.create_connection(('127.0.0.1', port), timeout=.2)
+                    client = DebugClient(port, connect_timeout=.2, read_timeout=20)
                     break
                 except OSError:
                     time.sleep(.05)
-            if conn is None:
-                raise RuntimeError('No native debug listener')
-            with conn, conn.makefile('rwb') as stream:
-                conn.settimeout(20)
-                serial = 0
-                def call(command, **fields):
-                    nonlocal serial
-                    serial += 1
-                    stream.write((json.dumps(dict(id=serial, cmd=command, **fields)) + '\n').encode())
-                    stream.flush()
-                    raw = stream.readline()
-                    if not raw:
-                        raise EOFError('Native host closed debug transport')
-                    reply = json.loads(raw)
-                    if reply.get('id') != serial or not reply.get('ok'):
-                        raise RuntimeError(reply)
-                    return reply
+            if client is None:
+                raise RuntimeError('Native host exited before its debug listener started')
+            with client:
+                call = client.command
                 # Left selects a BIOS cube face; A enters the selected menu.
                 direction={'stick_y':28} if a.menu=='memory-card' else {'stick_x':28}
                 for field, pad in ((600, direction), (612, {}),
                                    (900, {'buttons': 0x100}), (910, {}), (1100, None)):
                     call('checkpoint_field', field=field)
                     while not call('execution_state')['paused']:
-                        if child.poll() is not None or time.monotonic() - started > a.timeout:
+                        if child.poll() is not None:
                             raise TimeoutError('BIOS checkpoint route')
                         time.sleep(.1)
                     execution, audio = call('execution_state'), call('audio_state')
@@ -149,7 +128,7 @@ def run(a):
                     call('checkpoint_field',field=1100+a.benchmark_fields)
                     sampled=time.monotonic()
                     while not call('execution_state')['paused']:
-                        if child.poll() is not None or time.monotonic()-started>a.timeout:
+                        if child.poll() is not None:
                             raise TimeoutError('Fixed guest-field BIOS benchmark')
                         if time.monotonic()-sampled>=1:
                             value=psutil.cpu_percent(None)
@@ -170,7 +149,7 @@ def run(a):
                     def guard_load(value,where):
                         if limit is None or value<=limit:return
                         result['load_deferred']={'busy_percent':value,'limit':limit,'where':where}
-                        call('pause');call('quit');child.wait(timeout=20)
+                        call('pause');call('quit');child.wait()
                         raise RuntimeLoadDeferred('Runtime measurement deferred: competing machine load')
                     if limit is not None:guard_load(psutil.cpu_percent(interval=1),'before timed interval')
                     else:psutil.cpu_percent(None)
@@ -213,7 +192,7 @@ def run(a):
                     call('screenshot',path=str(session/'live-end.ppm'))
                     print(json.dumps(metrics),flush=True)
                 call('quit')
-            child.wait(timeout=20)
+            child.wait()
             if child.returncode:
                 raise RuntimeError(f'Native host exit {child.returncode}')
             result['dsp_code_images']={p.name:digest(p) for p in sorted((session/'dsp-code').glob('*.bin'))}
@@ -230,8 +209,8 @@ def run(a):
         failure = repr(error)
     finally:
         if child and child.poll() is None:
-            child.terminate()
-            child.wait(timeout=15)
+            # A transport error must not terminate an otherwise healthy runtime.
+            child.wait()
         result.update(failure=failure, elapsed_seconds=time.monotonic() - started,
                       exit_code=child.returncode if child else None,
                       card_source_unchanged=not original or digest(a.card_fixture) == original)
@@ -259,8 +238,8 @@ def main():
     p.add_argument('--max-system-busy',type=float,help='Defer, without classifying performance, if competing CPU load exceeds this percent')
     p.add_argument('--benchmark-fields',type=int,default=0,help='Optional 1..1800 rendered unpaced guest fields after field1100; separate from paced audio testing')
     a = p.parse_args()
-    if Path(a.session).name != a.session or a.session in ('.', '..') or a.timeout < 1:
-        p.error('Use a simple new session name and positive timeout')
+    if Path(a.session).name != a.session or a.session in ('.', '..'):
+        p.error('Use a simple new session name')
     if not 0<=a.live_seconds<=30:
         p.error('Use 0..30 live seconds')
     if not 0<=a.live_warmup_seconds<=5 or (a.live_warmup_seconds and not a.live_seconds):

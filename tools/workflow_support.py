@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 from debug_transport import JsonLineClient
 import struct
 import subprocess
+from uuid import uuid4
 
 
 def stream_digest(source):
@@ -133,13 +135,28 @@ def prepare_session(work, name, *, card_fixture=None, fresh=False):
     if card_fixture is not None and not card.exists():
         card_fixture = Path(card_fixture)
         expected = digest(card_fixture)
+        pending = root / ('MemoryCardA.raw.pending-' + uuid4().hex)
+        owned = None
         try:
-            with card_fixture.open('rb') as source, card.open('xb') as target:
+            with card_fixture.open('rb') as source, pending.open('xb') as target:
+                created = os.fstat(target.fileno())
+                owned = (created.st_dev, created.st_ino)
                 shutil.copyfileobj(source, target)
+            if digest(pending) != expected or digest(card_fixture) != expected:
+                raise ValueError('Memory-card fixture changed while copying')
+            # Windows rename refuses an existing destination. POSIX rename
+            # replaces one, so publish there with an exclusive hard link.
+            if os.name == 'nt':
+                pending.rename(card)
+            else:
+                os.link(pending, card)
         except FileExistsError:
             raise ValueError('Another launcher created this session card') from None
-        if digest(card) != expected or digest(card_fixture) != expected:
-            raise ValueError('Memory-card fixture changed while copying')
+        finally:
+            if owned is not None and pending.exists():
+                current = pending.stat(follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == owned:
+                    pending.unlink()
     return {'session': root, 'data': data, 'cache': cache, 'card': card}
 
 

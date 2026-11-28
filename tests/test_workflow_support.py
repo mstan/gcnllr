@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import workflow_support as tool
@@ -120,6 +121,37 @@ class WorkflowTests(unittest.TestCase):
                 tool.prepare_session(self.root, name)
         with self.assertRaises(FileExistsError):
             tool.prepare_session(self.root/'work', 'owner', fresh=True)
+
+    def test_failed_card_seed_never_publishes_partial_progress(self):
+        source = put(self.root/'fixture.raw', b'original-card')
+        work = self.root/'work'
+        def partial_copy(input_file, output):
+            output.write(b'partial')
+            raise OSError('injected failed copy')
+        with patch.object(tool.shutil, 'copyfileobj', side_effect=partial_copy), self.assertRaises(OSError):
+            tool.prepare_session(work, 'test', card_fixture=source)
+        session = work/'sessions/test'
+        self.assertEqual(list(session.glob('MemoryCardA.raw*')), [])
+        result = tool.prepare_session(work, 'test', card_fixture=source)
+        self.assertEqual(result['card'].read_bytes(), b'original-card')
+
+    def test_source_change_or_concurrent_card_never_replaces_progress(self):
+        source = put(self.root/'fixture.raw', b'original-card')
+        work = self.root/'work'
+        copy = tool.shutil.copyfileobj
+        def changed_source(input_file, output):
+            copy(input_file, output)
+            source.write_bytes(b'changed-source')
+        with patch.object(tool.shutil, 'copyfileobj', side_effect=changed_source), self.assertRaises(ValueError):
+            tool.prepare_session(work, 'changed', card_fixture=source)
+        self.assertEqual(list((work/'sessions/changed').glob('MemoryCardA.raw*')), [])
+        def concurrent_card(input_file, output):
+            copy(input_file, output)
+            put(work/'sessions/concurrent/MemoryCardA.raw', b'other-progress')
+        with patch.object(tool.shutil, 'copyfileobj', side_effect=concurrent_card), self.assertRaises(ValueError):
+            tool.prepare_session(work, 'concurrent', card_fixture=source)
+        self.assertEqual((work/'sessions/concurrent/MemoryCardA.raw').read_bytes(), b'other-progress')
+        self.assertEqual(list((work/'sessions/concurrent').glob('*.pending-*')), [])
 
     def disc(self):
         data = bytearray(0x5000)

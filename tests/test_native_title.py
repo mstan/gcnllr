@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import patch
 
 STAGE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(STAGE / 'tools'))
 SPEC = importlib.util.spec_from_file_location('staged_native_title', STAGE / 'tools/native_title.py')
 tool = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(tool)
@@ -173,6 +175,8 @@ class FlowBoundary:
         boundary.work, boundary.env = self.work, {}
         pc = self.scenario[number]
         def process(argv, **kwargs):
+            if 'timeout' in kwargs:
+                raise AssertionError('Probe must use finite guest work without a host-time kill cutoff')
             text = log_text(pc)
             if self.tamper == 'library-during-run':
                 put(Path(argv[0]).parent / 'SDL3.dll', b'changed during native process')
@@ -521,19 +525,19 @@ class Fixture(unittest.TestCase):
             tool.add_region(regions, dict(start=0x100000, size=4096), 4)
         self.assertEqual(len(regions), 6)
 
-    def test_failed_outer_timeout_retains_no_success_summary(self):
+    def test_failed_native_process_retains_no_success_summary(self):
         self.flow()
         b = FlowBoundary.instances[0]
         native = tool.Boundary.__new__(tool.Boundary)
         native.work, native.env = self.work, {}
-        with patch.object(tool.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['native.exe'], 1)):
-            with self.assertRaises(subprocess.TimeoutExpired):
+        with patch.object(tool.subprocess, 'run', side_effect=OSError('Native process launch failed')):
+            with self.assertRaises(OSError):
                 native.probe(self.work / 'recompcore-system/native-build.json', self.work / 'recompcore-system/rels/built.json',
                              self.bios, self.disc, 99, 60, 1)
         failure = tool.read(self.work / 'integrated-title/probes/099/result.json')
         self.assertIsNone(failure['summary'])
         self.assertIsNone(failure['exit_code'])
-        self.assertIn('TimeoutExpired', failure['failure'])
+        self.assertIn('Native process launch failed', failure['failure'])
 
 
     def test_rel_provider_reaches_each_actual_host_request_and_receipt(self):
