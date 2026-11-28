@@ -74,8 +74,12 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
 #endif
     return saved;
 }
-static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool preserve_audio) {
+static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,
+                                               const GcnFunctionMachineCheckpoint* current,bool preserve_audio) {
     if(!saved || saved->owner!=m || !function_machine_checkpoint_boundary(m))return false;
+#ifdef GCNLLR_RECOMP_LOCAL
+    function_local_dirty(m);
+#endif
     GcnNativeGraphics* g=&m->graphics;
     const GcnNativeGraphics* from=&saved->graphics;
     GcnGxFifoOwner fifo={0};
@@ -84,7 +88,7 @@ static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunct
     // RAM. Quiescence/drain precedes the whole transaction.
     gcn_gx_fifo_owner_close(&g->direct_fifo,m->cpu->ram,g->resident_pages);
     g->direct_gather=false;
-    if(!gcn_core_checkpoint_restore(m,saved->core) ||
+    if(!gcn_core_checkpoint_restore_from(m,saved->core,current ? current->core:NULL) ||
        (g->resident && !gcn_resident_memory_restore(g->resident,saved->resident)) ||
        !saved->renderer->restore(saved->gpu)) {
         gcn_gx_fifo_owner_release(&fifo);return false;
@@ -119,13 +123,20 @@ static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunct
 #endif
     return true;
 }
-static bool function_machine_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool preserve_audio) {
-    if(!saved || saved->owner!=m)return false;
-    GcnFunctionMachineCheckpoint* backup=function_machine_checkpoint_capture(m);
+/* A borrowed backup must be the complete, still-current sealed boundary.
+ * Failure always restores it in full: a rejected apply has unknown effects. */
+static bool function_machine_checkpoint_restore_from(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,
+                                                       const GcnFunctionMachineCheckpoint* current,bool preserve_audio) {
+    if(!saved || saved->owner!=m || (current && current->owner!=m))return false;
+    GcnFunctionMachineCheckpoint* owned=current ? NULL:function_machine_checkpoint_capture(m);
+    const GcnFunctionMachineCheckpoint* backup=current ? current:owned;
     if(!backup)return false;
-    bool ok=function_machine_checkpoint_apply(m,saved,preserve_audio);
-    if(!ok && !function_machine_checkpoint_apply(m,backup,preserve_audio))m->failed=true;
-    function_machine_checkpoint_close(backup);return ok;
+    bool ok=function_machine_checkpoint_apply(m,saved,backup,preserve_audio);
+    if(!ok && !function_machine_checkpoint_apply(m,backup,NULL,preserve_audio))m->failed=true;
+    function_machine_checkpoint_close(owned);return ok;
+}
+static bool function_machine_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool preserve_audio) {
+    return function_machine_checkpoint_restore_from(m,saved,NULL,preserve_audio);
 }
 static bool debug_function_snapshot(void* user,u32 slot,bool load,bool release) {
     GcnNativeMachine* m=user;

@@ -26,6 +26,12 @@ GcnMemoryImage* gcn_memory_image_capture_dirty(const void*,size_t,
     const GcnMemoryImage* previous,GcnMemoryPageHash,const uint8_t*,size_t count);
 bool gcn_memory_image_fingerprint(const GcnMemoryImage*,uint64_t*);
 bool gcn_memory_image_restore(const GcnMemoryImage*,void*,size_t);
+/* current describes the parked destination exactly. Only pages with a
+ * different immutable owner are copied. All ranges are prepared before any
+ * bytes are committed; NULL current requests a complete restore. */
+typedef bool (*GcnMemoryImagePrepare)(void*,size_t offset,size_t size);
+bool gcn_memory_image_restore_from(const GcnMemoryImage*,const GcnMemoryImage* current,
+    void*,size_t,GcnMemoryImagePrepare,void*,size_t* copied);
 /* Independent full-byte observation for qualification/debugging. */
 bool gcn_memory_image_matches(const GcnMemoryImage*,const void*,size_t);
 bool gcn_memory_image_retain(GcnMemoryImage*);

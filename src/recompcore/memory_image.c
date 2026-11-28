@@ -78,17 +78,34 @@ bool gcn_memory_image_fingerprint(const GcnMemoryImage* image,uint64_t* out) {
     if(!image || !out || !image->hash_page)return false;
     *out=image->fingerprint;return true;
 }
-bool gcn_memory_image_restore(const GcnMemoryImage* image,void* destination,size_t size) {
-    if(!image || !destination || size!=image->size)return false;
+bool gcn_memory_image_restore_from(const GcnMemoryImage* image,const GcnMemoryImage* current,
+    void* destination,size_t size,GcnMemoryImagePrepare prepare,void* user,size_t* copied) {
+    if(copied)*copied=0;
+    if(!image || !destination || size!=image->size ||
+       (current && (current->size!=size || current->count!=image->count)))return false;
     // Validate the complete image before committing any destination bytes.
-    for(size_t i=0;i<image->count;++i)if(!image->pages[i])return false;
+    for(size_t i=0;i<image->count;++i)
+        if(!image->pages[i] || (current && !current->pages[i]))return false;
+    if(prepare)for(size_t i=0;i<image->count;) {
+        if(current && image->pages[i]==current->pages[i]) {++i;continue;}
+        const size_t first=i++;
+        while(i<image->count && (!current || image->pages[i]!=current->pages[i]))++i;
+        const size_t offset=first*IMAGE_PAGE_BYTES;
+        const size_t end=i==image->count ? size:i*IMAGE_PAGE_BYTES;
+        if(!prepare(user,offset,end-offset))return false;
+    }
     unsigned char* bytes=destination;
     for(size_t i=0;i<image->count;++i) {
+        if(current && image->pages[i]==current->pages[i])continue;
         const size_t offset=i*IMAGE_PAGE_BYTES;
         const size_t length=size-offset<IMAGE_PAGE_BYTES ? size-offset:IMAGE_PAGE_BYTES;
         memcpy(bytes+offset,image->pages[i]->bytes,length);
+        if(copied)*copied+=length;
     }
     return true;
+}
+bool gcn_memory_image_restore(const GcnMemoryImage* image,void* destination,size_t size) {
+    return gcn_memory_image_restore_from(image,NULL,destination,size,NULL,NULL,NULL);
 }
 bool gcn_memory_image_matches(const GcnMemoryImage* image,const void* source,size_t size) {
     if(!image || !source || size!=image->size)return false;

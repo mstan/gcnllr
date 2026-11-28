@@ -137,7 +137,11 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 
 /* Called with both the current checkpoint and target validated and resident
  * GX copies drained. The outer owner restores its backup on rejection. */
-static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpoint* state) {
+static bool gcn_core_checkpoint_prepare(void* user,size_t offset,size_t size) {
+    return image_writing(user,(u32)offset,(u32)size) && dma_memory_written(user,(u32)offset,(u32)size);
+}
+static bool gcn_core_checkpoint_restore_from(GcnNativeMachine* m,const GcnCoreCheckpoint* state,
+                                            const GcnCoreCheckpoint* current) {
     if(!state || !m->cpu || m->cpu->ram_size!=state->mem1_size || !m->aram_live ||
        !gcn_recompcore_firmware_restore(m->firmware,&state->firmware) ||
        !gcn_vi_restore(&m->video,&state->vi) ||
@@ -148,11 +152,11 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
        )
         return false;
     const u32 size=state->mem1_size;
-    if(!image_writing(m,0,size) || !dma_memory_written(m,0,size))return false;
-
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
-    if(!gcn_memory_image_restore(state->mem1_image,m->cpu->ram,size) ||
-       !gcn_memory_image_restore(state->aram_image,aram_buffer(),ARAM_SIZE))return false;
+    if(!gcn_memory_image_restore_from(state->mem1_image,current ? current->mem1_image:NULL,
+           m->cpu->ram,size,gcn_core_checkpoint_prepare,m,NULL) ||
+       !gcn_memory_image_restore_from(state->aram_image,current ? current->aram_image:NULL,
+           aram_buffer(),ARAM_SIZE,NULL,NULL,NULL))return false;
     if(m->snapshot_watch) {
         if(!gcn_memory_image_retain(state->mem1_image))return false;
         if(!gcn_memory_watch_snapshot_commit(m->memory_watch)) {
@@ -163,6 +167,8 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
         gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=state->mem1_image;
     }
 #else
+    (void)current;
+    if(!gcn_core_checkpoint_prepare(m,0,size))return false;
     memcpy(m->cpu->ram,state->mem1,size);
     memcpy(aram_buffer(),state->aram,ARAM_SIZE);
 #endif
@@ -196,6 +202,9 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
 }
 
 #ifndef GCNLLR_FUNCTION_NATIVE_CPU
+static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpoint* state) {
+    return gcn_core_checkpoint_restore_from(m,state,NULL);
+}
 typedef struct GcnGraphicsCheckpoint {
     u8 cp[offsetof(GcnCp,irq)],pe[offsetof(GcnPe,irq)];
     u8 gather[sizeof(((GcnNativeGraphics*)0)->gather)];

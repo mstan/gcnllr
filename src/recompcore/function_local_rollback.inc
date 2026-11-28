@@ -44,13 +44,35 @@ static u64 function_local_work_now(void* user) {
     const u64 frequency=m->frame_cost.ticks_per_second;
     return now/frequency*1000000ull+(now%frequency)*1000000ull/frequency;
 }
+static void function_local_dirty(GcnNativeMachine* m) {
+    if(m->function_local)m->function_local->sealed=false;
+}
+static GcnFunctionMachineCheckpoint* function_local_current(GcnNativeMachine* m) {
+    GcnFunctionLocal* local=m->function_local;
+    if(!local || !local->sealed)return NULL;
+    // Raw CPU stores also invalidate a seal, even without a host write hook.
+    if(m->snapshot_watch) {
+        const u32 count=m->cpu->ram_size/4096u;
+        if(!gcn_memory_watch_snapshot_dirty(m->memory_watch,m->snapshot_dirty,count)) {
+            local->sealed=false;return NULL;
+        }
+        for(u32 i=0;i<count;++i)if(m->snapshot_dirty[i]) {local->sealed=false;return NULL;}
+    }
+    for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
+        GcnFunctionLocalSlot* slot=&local->slots[i];
+        if(!slot->state || slot->tick!=local->sealed_tick)continue;
+        if(!m->snapshot_watch &&
+           (!gcn_memory_image_matches(slot->state->core->mem1_image,m->cpu->ram,m->cpu->ram_size) ||
+            !gcn_memory_image_matches(slot->state->core->aram_image,aram_buffer(),ARAM_SIZE))) {
+            local->sealed=false;return NULL;
+        }
+        return slot->state;
+    }
+    return NULL;
+}
 static int function_local_save(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
-    if(local->sealed && local->sealed_tick==tick) {
-        local->sealed=false;
-        for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i)
-            if(local->slots[i].state && local->slots[i].tick==tick) {++local->sealed_reuses;return 1;}
-    }
+    if(local->sealed_tick==tick && function_local_current(m)) {++local->sealed_reuses;return 1;}
     const u64 start=function_local_now(m);
     GcnFunctionMachineCheckpoint* state=function_machine_checkpoint_capture(m);
     const u64 captured=function_local_now(m);
@@ -76,6 +98,7 @@ static int function_local_save(void* user,u32 tick) {
 }
 static int function_local_load(void* user,u32 tick) {
     GcnNativeMachine* m=user;GcnFunctionLocal* local=m->function_local;
+    const GcnFunctionMachineCheckpoint* current=function_local_current(m);
     local->sealed=false;
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         const GcnFunctionLocalSlot* slot=&local->slots[i];
@@ -86,7 +109,7 @@ static int function_local_load(void* user,u32 tick) {
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
         gcn_native_audio_host_replay(true,0);
 #endif
-        const bool ok=function_machine_checkpoint_restore(m,slot->state,true);
+        const bool ok=function_machine_checkpoint_restore_from(m,slot->state,current,true);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
         if(!ok)gcn_native_audio_host_replay(false,gcn_native_audio_output_rate(m->native_audio));
 #endif
@@ -276,7 +299,7 @@ static bool function_local_calibrate(GcnNativeMachine* m,RNetLocalControlConfig*
     if(m->failed)goto done;
     start=function_local_work_now(m);
     function_local_resim_begin(m);
-    if(!function_machine_checkpoint_restore(m,initial,true))goto done;
+    if(!function_machine_checkpoint_restore_from(m,initial,live,true))goto done;
     setup_us=function_local_work_now(m)-start;
     start=function_local_work_now(m);
     if(!function_step_boundary(m) || !services_observe(m,GCN_DOMAIN_ALL) ||
@@ -294,7 +317,7 @@ done:
     function_machine_checkpoint_close(live);
     setup_us+=function_local_work_now(m)-start;
     // The calibration's future branch must never become the first match tick.
-    const bool restored=function_machine_checkpoint_restore(m,initial,true) &&
+    const bool restored=function_machine_checkpoint_restore_from(m,initial,valid ? replay:NULL,true) &&
         gcn_memory_image_matches(initial->core->mem1_image,m->cpu->ram,m->cpu->ram_size) &&
         gcn_memory_image_matches(initial->core->aram_image,aram_buffer(),ARAM_SIZE);
     function_machine_checkpoint_close(replay);
@@ -358,11 +381,17 @@ static void function_local_flush(GcnNativeMachine* m) {
         gcn_netplay_record_rows(&m->netplay,saved->rows,m->netplay.count);++local->recorded;
     }
 }
+static bool function_local_complete(GcnNativeMachine* m) {
+    GcnFunctionLocal* local=m->function_local;
+    if(!local)return true;
+    if(local->running && !rnet_local_finish(local->driver))return false;
+    local->running=false;
+    return true;
+}
 static bool function_local_admit(GcnNativeMachine* m) {
     if(!m->function_local && !function_local_open(m))return false;
     GcnFunctionLocal* local=m->function_local;
-    if(local->running && !rnet_local_finish(local->driver))return false;
-    local->running=false;
+    if(!function_local_complete(m))return false;
     if(local->hold_pending) {
         if(!rnet_local_set_hold(local->driver,local->hold_at))return false;
         local->hold_pending=false;
@@ -375,10 +404,15 @@ static bool function_local_admit(GcnNativeMachine* m) {
         if(refusal) {fprintf(stderr,"[netplay-local] refused: %s\n",refusal);return false;}
         if(m->failed)return false;
         if(admission) {local->running=true;return true;}
-        // Host/debug/mod handling can mutate RAM or device state while stalled.
-        // The next save then recaptures every byte, rather than reusing a seal.
-        local->sealed=false;
-        netplay_pump_host(m);gcn_netplay_wait(&m->netplay);
+        // Read-only waits leave the completed checkpoint current. Sized host
+        // writes and restore invalidate it; raw CPU writes have a dirty oracle.
+        netplay_pump_host(m);
+#ifdef GCNLLR_NATIVE_DEBUG
+        if(m->debug && (gcn_native_debug_paused(m->debug) || gcn_native_debug_quit(m->debug))) {
+            function_local_dirty(m);function_debug_pump(&m->function_cpu);
+        }
+#endif
+        gcn_netplay_wait(&m->netplay);
     }
     return m->quit && !m->failed;
 }

@@ -198,12 +198,17 @@ static void function_checkpoint_close(GcnFunctionCheckpoint*);
 #ifdef GCNLLR_RECOMP_LOCAL
 static bool function_step_boundary(GcnNativeMachine*);
 static bool function_local_admit(GcnNativeMachine*);
+static bool function_local_complete(GcnNativeMachine*);
+static void function_local_dirty(GcnNativeMachine*);
 static void function_local_close(GcnNativeMachine*);
 static void function_local_debug(GcnNativeMachine*,GcnNativeDebugState*);
 #endif
 static bool services_observe(GcnNativeMachine*,u32);
 #ifdef GCNLLR_NATIVE_DEBUG
 static void debug_replay_tick(void* user);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static void function_debug_pump(DrNativeCpu*);
+#endif
 #endif
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
@@ -236,6 +241,9 @@ static bool image_writing(void* user,u32 address,u32 size) {
 }
 static bool dma_memory_written(void* user,u32 offset,u32 size) {
     GcnNativeMachine* m=user;CPUState* cpu=m->cpu;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(size)function_local_dirty(m);
+#endif
     if(!cpu || offset>cpu->ram_size || size>cpu->ram_size-offset ||
        !gcn_memory_watch_prepare_write(m->memory_watch,offset,size)) {
         m->failed=true;if(cpu)cpu->exception|=PPC_EXC_PROGRAM;return false;
@@ -891,9 +899,6 @@ static bool debug_state_file(void* user,const char* path,bool load) {
 #endif
 #endif
 static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
-#ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&((GcnNativeMachine*)user)->netplay))return false;
-#endif
     return host_write_ram(user,offset,data,size);
 }
 static bool debug_resize_window(void* user,u32 width,u32 height) {

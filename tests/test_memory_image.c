@@ -6,6 +6,16 @@
 #include <assert.h>
 #include <string.h>
 static unsigned hash_calls;
+typedef struct {
+    size_t offsets[5],sizes[5],count,reject;
+} Prepared;
+static bool prepare_range(void* user,size_t offset,size_t size) {
+    Prepared* prepared=user;
+    assert(prepared->count<5);
+    prepared->offsets[prepared->count]=offset;prepared->sizes[prepared->count]=size;
+    ++prepared->count;
+    return !prepared->reject || prepared->count!=prepared->reject;
+}
 static uint64_t page_hash(const void* source,size_t size) {
     const unsigned char* bytes=source;uint64_t hash=UINT64_C(14695981039346656037);++hash_calls;
     for(size_t i=0;i<size;++i)hash=(hash^bytes[i])*UINT64_C(1099511628211);
@@ -23,6 +33,34 @@ int main(void) {
     memory[0]^=1;memory[4099]^=2;memory[SIZE-1]^=3;
     GcnMemoryImage* c=gcn_memory_image_capture(memory,SIZE,b);assert(c);
     assert(gcn_memory_image_copied_bytes(c)==2*4096+13);
+    // Restore a branched image without copying its unchanged shared pages.
+    size_t copied=99;Prepared prepared={0};
+    memcpy(restored,expected,SIZE);
+    assert(gcn_memory_image_restore_from(c,b,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(!memcmp(restored,memory,SIZE) && copied==2*4096+13);
+    assert(prepared.count==2 && prepared.offsets[0]==0 && prepared.sizes[0]==2*4096 &&
+           prepared.offsets[1]==4*4096 && prepared.sizes[1]==13);
+    prepared=(Prepared){0};copied=99;
+    assert(gcn_memory_image_restore_from(c,c,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(!prepared.count && !copied && !memcmp(restored,memory,SIZE));
+    prepared=(Prepared){.reject=2};copied=99;
+    assert(!gcn_memory_image_restore_from(b,c,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(prepared.count==2 && !copied && !memcmp(restored,memory,SIZE));
+    prepared=(Prepared){0};
+    assert(!gcn_memory_image_restore_from(b,c,restored,SIZE-1,prepare_range,&prepared,&copied));
+    assert(!prepared.count && !copied && !memcmp(restored,memory,SIZE));
+    assert(gcn_memory_image_restore_from(b,c,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(copied==2*4096+13 && !memcmp(restored,expected,SIZE));
+    // Rejecting a later prepare range commits no bytes from an earlier one.
+    memcpy(restored,expected,SIZE);prepared=(Prepared){.reject=2};copied=99;
+    assert(!gcn_memory_image_restore_from(c,b,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(prepared.count==2 && !copied && !memcmp(restored,expected,SIZE));
+    prepared=(Prepared){0};copied=99;
+    assert(!gcn_memory_image_restore_from(c,b,restored,SIZE-1,prepare_range,&prepared,&copied));
+    assert(!prepared.count && !copied && !memcmp(restored,expected,SIZE));
+    assert(gcn_memory_image_restore_from(c,NULL,restored,SIZE,prepare_range,&prepared,&copied));
+    assert(copied==SIZE && prepared.count==1 && prepared.offsets[0]==0 && prepared.sizes[0]==SIZE);
+    assert(!memcmp(restored,memory,SIZE));
     assert(gcn_memory_image_restore(c,restored,SIZE) && !memcmp(memory,restored,SIZE));
     assert(gcn_memory_image_restore(a,restored,SIZE) && !memcmp(expected,restored,SIZE));
     GcnMemoryImage* d=gcn_memory_image_capture(restored,SIZE,c);assert(d);
