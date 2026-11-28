@@ -3,7 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/adapt_audio.cmake")
 add_library(gcnllr_native_audio_host STATIC
   "${CMAKE_CURRENT_LIST_DIR}/audio_host.cpp")
 target_compile_features(gcnllr_native_audio_host PRIVATE cxx_std_20)
-if(GCNLLR_GAME_STATE AND GCNLLR_RECOMP_NETPLAY)
+if(GCNLLR_GAME_STATE AND GCNLLR_RECOMP_NETPLAY AND NOT GCNLLR_FUNCTION_NATIVE_SOURCES)
   target_compile_definitions(gcnllr_native_audio_host PUBLIC GCNLLR_RECOMP_ROLLBACK=1)
 endif()
 target_include_directories(gcnllr_native_audio_host PUBLIC "${GCNLLR_ROOT}/include"

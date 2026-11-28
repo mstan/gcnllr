@@ -17,7 +17,7 @@ def work_root(value: str | Path) -> Path:
     return path
 
 
-def environment(work: Path, *, playback: bool = False) -> dict[str, str]:
+def environment(work: Path, *, playback: bool = False, tools: bool = True) -> dict[str, str]:
     env = dict(os.environ)
     for name, leaf in {"TEMP": "temp", "TMP": "temp", "TMPDIR": "temp",
                        "CCACHE_DIR": "cache/ccache", "SCCACHE_DIR": "cache/sccache",
@@ -35,7 +35,7 @@ def environment(work: Path, *, playback: bool = False) -> dict[str, str]:
         env.pop("SDL_AUDIODRIVER", None)
     else:
         env["SDL_AUDIODRIVER"] = "dummy"
-    if os.name == "nt":
+    if os.name == "nt" and tools:
         # Avoid MSYS path-rewriting shims when invoking native tools.
         env["PATH"] = r"C:\msys64\mingw64\bin" + os.pathsep + env.get("PATH", "")
     return env

@@ -37,15 +37,20 @@ static int controls() {
     dol_platform_audio_push(pcm,64);
     assert(gcn_native_audio_host_stats().pushes==2);
     gcn_native_audio_host_suppress(false);
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#ifdef RECOMP_AUDIO_AURORA_ROLLBACK
     dol_platform_audio_push(pcm,8);
     gcn_native_audio_host_replay(true,32000); // Flush before suppressing replay PCM.
     const auto before=gcn_native_audio_host_stats();
+    assert(before.queued_bytes);
+    gcn_native_audio_host_replay(true,32000); // A repeated begin keeps the queue.
     dol_platform_audio_push(pcm,64);
     dol_platform_audio_set_sample_rate(48000);
     state=gcn_native_audio_host_stats();
     assert(state.producer_frames==before.producer_frames && state.pushes==before.pushes);
+    assert(state.queued_bytes==before.queued_bytes);
     assert(state.sample_rate==32000);
+    gcn_native_audio_host_replay(false,32000);
+    assert(gcn_native_audio_host_stats().queued_bytes==before.queued_bytes);
     gcn_native_audio_host_replay(false,48000);
     assert(gcn_native_audio_host_stats().sample_rate==48000);
 #endif

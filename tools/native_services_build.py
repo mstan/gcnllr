@@ -23,7 +23,17 @@ def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -
         service = directory / 'gcnllr-services'
         sources = [service / name for name in
             ('gcnllr-native-gx.dll','SDL3.dll','webgpu_dawn.dll','libpng16.dll','zlib1.dll')]
-        sources += [directory / '_deps/dawn_prebuilt-src/bin' / name
+        dawn = directory / '_deps/dawn_prebuilt-src'
+        cache = directory / 'CMakeCache.txt'
+        if cache.is_file():
+            for line in cache.read_text(encoding='utf-8').splitlines():
+                key, separator, value = line.partition('=')
+                if separator and key.split(':', 1)[0] == 'FETCHCONTENT_SOURCE_DIR_DAWN_PREBUILT' and value:
+                    dawn = Path(value)
+                    if not dawn.is_absolute():
+                        dawn = directory / dawn
+                    break
+        sources += [dawn / 'bin' / name
                     for name in ('dxil.dll','dxcompiler.dll')]
     else:
         raise ValueError('Unknown graphics provider: '+graphics)

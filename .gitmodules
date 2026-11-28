@@ -16,6 +16,10 @@
 [submodule "external/shared-cores/recomp-diagnostics-core"]
 	path = external/shared-cores/recomp-diagnostics-core
 	url = https://github.com/mstan/recomp-diagnostics-core-candidate-20261124.git
+[submodule "third_party/recomp-net"]
+	path = third_party/recomp-net
+	url = https://github.com/RetroPortingToolKit/recomp-net.git
+	branch = experimental/local-rollback
 [submodule "external/shared-cores/recomp-audio-core"]
 	path = external/shared-cores/recomp-audio-core
 	url = https://github.com/mstan/recomp-audio-core.git

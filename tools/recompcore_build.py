@@ -85,7 +85,11 @@ def machine_sources() -> dict:
     files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
     files += [ROOT/'tools/firmware_module_build.py']
     files += [ROOT/'tools/bios_module_build.py']
-    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp']
+    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp',
+              ROOT/'src/cpu/native_fiber_checkpoint.inc']
+    files += [ROOT/'include/gcnllr/netplay_input.h',ROOT/'include/gcnllr/memory_image.h',
+              ROOT/'include/gcnllr/native_function_sdk.h',ROOT/'include/gcnllr/native_sdk_math.h',
+              ROOT/'tools/function_sdk.py']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
     files += [ROOT/f'src/cpu/{name}.c' for name in ('ipl_math','ipl_gx','ipl_font')]
@@ -277,14 +281,16 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
-    net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
+    net_root = (recomp_net_root or ROOT/'third_party/recomp-net').resolve(strict=True) if netplay else None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
     if firmware_sampler not in ('reference','native'):raise ValueError('Unknown firmware sampler')
     if firmware_sampler=='native' and firmware_services not in ('native-gx','native-gx-inline'):
         raise ValueError('Native sampler requires the verified native GX caller provider')
     if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
-    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and not game_state else 'packet'
+    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and (function_manifest or not game_state) else 'packet'
+    if game_state and function_manifest and (not sdk_hle or dsp!='hle' or protected_xfb_memory or streamed_copies):
+        raise ValueError('Function checkpoints require full HLE and owner-thread memory barriers')
     if gx_one_copy and (not gpu_frame_packets or protected_xfb_memory or render_pipeline!='retail'):
         raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
     if gpu_frame_packets and not gpu_owned_textures:
@@ -454,6 +460,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
     run(configure,env=env,log=logs/'configure-native-system.log')
     function_identity = function_source_identity(directory, function_manifest) if function_manifest else None
+    function_sdk_profile = (directory/'gcnllr-system/function-sdk-profile.txt').read_text().strip() if function_manifest else None
     derived=[directory/'gcnllr-system/dsp_input_identity.h']
     if dsp=='hle':derived.append(directory/'gcnllr-dsp/adapted/ROM.cpp')
     derived.extend(configured_tools(directory,env))
@@ -492,6 +499,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
+            'function_sdk_profile':function_sdk_profile,
             'function_stack_spans':function_stack_spans,
             'native_thp_video':native_thp_video,
             'game_state':game_state,
@@ -504,7 +512,10 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'keyboard_mouse':graphics=='aurora' and bool(function_manifest and
                 'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE ' in function_manifest.read_text(encoding='utf-8')),
             'netplay':netplay,
-            'netplay_input_replay':netplay and not game_state,
+            'netplay_input_replay':netplay and bool(function_manifest),
+            'local_rollback':netplay and game_state and bool(function_manifest),
+            'netplay_packet_pipe':netplay and os.name=='nt',
+            'netplay_full_identity':netplay,
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',
@@ -546,7 +557,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
                 'ordered in-packet GPU encoding with observation submission' if gx_submission=='batched' else 'segmented copy submission floor'),
             'texture_copy_memory':('immutable GPU tile rows; exact I4/I8/RGB565/RGBA8 and Z16-to-IA8 views before RAM observation'
                 if resident_xfb and not gpu_owned_display else 'eager MEM1 materialization'),
-            'sdk':'native matrix/vector/J3D' if sdk_hle else 'original native guest bodies',
+            'sdk':('shared function-native affine matrix HLE' if function_manifest else 'native module SDK providers') if sdk_hle else 'original native guest bodies',
             'title_math':'optional title-native geometry/math' if title_math else 'original native guest bodies',
             'memory_generations':'host write-watch with actual-content fallback' if memory_watch else 'actual-content hashing'},
         'gpu_texture_generations':('software reads current MEM1' if graphics=='software' else

@@ -123,6 +123,14 @@ struct GcnNativeDebug {
     }
     Object command(const Object& r) {
         const auto* cmd=string_field(r,"cmd");if(!cmd)return error("missing cmd");
+        if(*cmd=="snapshot_save" || *cmd=="snapshot_load" || *cmd=="snapshot_release") {
+            u32 slot=0;
+            if(!paused || !config.snapshot || !uint_field(r,"slot",3,slot))
+                return error("snapshot requires a paused input boundary and slot 0..3");
+            if(!config.snapshot(config.user,slot,*cmd=="snapshot_load",*cmd=="snapshot_release"))
+                return error("snapshot unavailable at this boundary or operation failed");
+            return {{"ok",Value(true)},{"same_process",Value(true)}};
+        }
         if (*cmd=="save_state" || *cmd=="load_state") {
             const auto* path=string_field(r,"path");
             if (!paused || !config.state_file || !path || path->empty() || path->find('\0')!=std::string::npos)
@@ -213,6 +221,7 @@ struct GcnNativeDebug {
             result["cycle_deadline_budget"]=picojson::value(double(cpu->cycle_deadline_budget));
             picojson::array regs;for(u32 v:cpu->gpr)regs.push_back(number(v));result["gpr"]=Value(regs);
         } else if(*cmd=="execution_state") {
+            result["input_tick"]=number(s.rollback_active ? s.rollback_tick:replay_tick);
             result["native_dispatches"]=number(s.dispatches);result["cycles"]=number(s.cycles);
             result["cpu_interpreter_instructions"]=number(0);result["native_misses"]=number(s.misses);
             result["unsupported_instructions"]=number(s.unsupported_instructions);result["unsupported_io"]=number(s.unsupported_io);
@@ -221,9 +230,12 @@ struct GcnNativeDebug {
             result["pi_cause"]=number(s.pi_cause);result["pi_mask"]=number(s.pi_mask);
             result["vi_interrupts"]=number(s.vi_interrupts);result["external_interrupts"]=number(s.external_interrupts);
             result["native_resume"]=native_resume_counts(s.native_resume);
+            picojson::array sdk_calls;for(u64 count:s.native_sdk_calls)sdk_calls.push_back(number(count));
+            result["native_sdk_calls"]=Value(sdk_calls);
             if(s.rollback_active) {
                 result["rollback"]=Value(Object{{"tick",number(s.rollback_tick)},
                     {"confirmed",number(s.rollback_confirmed)},{"desyncs",number(s.rollback_desyncs)},
+                    {"loads",number(s.rollback_loads)},{"replay_ticks",number(s.rollback_replay_ticks)},
                     {"held",Value(s.rollback_held)}});
             }
             result["last_interrupt"]=number(s.last_interrupt);
@@ -252,6 +264,9 @@ struct GcnNativeDebug {
             result["connected"]=number(s.connected_controllers);
             result["overridden"]=number(s.overridden_controllers);
         } else if(*cmd=="audio_state") {
+            result["fields"]=number(s.fields);
+            result["input_tick"]=number(s.rollback_active ? s.rollback_tick:replay_tick);
+            result["sample_time_ns"]=number(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
             result["dsp_provider"]=Value(std::string(s.dsp_provider==1 ? "native-hle" : s.dsp_provider==2 ? "native-aot" : s.dsp_provider==3 ? "interpreter-development" : "absent"));
             result["dsp_provider_id"]=number(s.dsp_provider);
             result["control"]=number(s.dsp_control);result["pc"]=number(s.dsp_pc);

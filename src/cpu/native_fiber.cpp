@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/native_fiber.h"
 #include <new>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <exception>
+#include <utility>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <malloc.h>
 #elif defined(__linux__)
 #include <cstdint>
 #include <sys/mman.h>
@@ -23,15 +29,22 @@ struct GcnNativeFiber {
     GcnNativeFiberEntry entry{};
     void* user{};
     bool finished{};
+    bool discarded{};
+    unsigned checkpoint_refs{};
 #if defined(_WIN32)
     void* handle{};
+#if defined(_M_X64) || defined(__x86_64__)
+    CONTEXT suspended{};
+    std::uintptr_t stack_low{}, stack_high{};
+    bool context_valid{}, restored{};
+    struct GcnFiberImage* pending{};
+#endif
 #elif defined(__linux__)
     ucontext_t handle{};
     void* stack{};
     std::size_t stack_bytes{};
 #else
     std::thread thread;
-    bool discarded{};
 #endif
 };
 
@@ -39,6 +52,7 @@ struct GcnNativeFibers {
     GcnNativeFiber root;
     GcnNativeFiber* current{&root};
     GcnNativeFiber* created{};
+    bool checkpointable{};
 #if defined(_WIN32)
     bool converted{};
 #elif !defined(__linux__)
@@ -48,6 +62,8 @@ struct GcnNativeFibers {
 #endif
 };
 
+#include "native_fiber_checkpoint.inc"
+
 #if defined(_WIN32)
 static void CALLBACK run_fiber(void* user) {
     auto* fiber = static_cast<GcnNativeFiber*>(user);
@@ -55,7 +71,8 @@ static void CALLBACK run_fiber(void* user) {
     fiber->entry(fiber->user);
     fiber->finished = true;
     set->current = &set->root;
-    SwitchToFiber(set->root.handle);
+    /* A later rollback can reactivate an entry that has since returned. */
+    for (;;) fiber_switch_windows(fiber, &set->root);
 }
 #elif defined(__linux__)
 static void run_fiber(std::uint32_t low, std::uint32_t high) {
@@ -127,7 +144,9 @@ GcnNativeFiber* gcn_native_fiber_create(GcnNativeFibers* set, GcnNativeFiberEntr
     fiber->entry = entry;
     fiber->user = user;
 #if defined(_WIN32)
-    fiber->handle = CreateFiberEx(0, 0, FIBER_FLAG_FLOAT_SWITCH, run_fiber, fiber);
+    fiber->handle = CreateFiberEx(set->checkpointable ? 2u*1024u*1024u : 0u,
+                                 set->checkpointable ? 4u*1024u*1024u : 0u,
+                                 FIBER_FLAG_FLOAT_SWITCH, run_fiber, fiber);
     if (!fiber->handle) {
         delete fiber;
         return nullptr;
@@ -181,14 +200,14 @@ bool gcn_native_fiber_switch_to(GcnNativeFibers* set, GcnNativeFiber* fiber) {
     if (set->closing)
         return false;
 #endif
-    if (fiber->finished)
+    if (fiber->finished || fiber->discarded)
         return false;
     auto* previous = set->current;
     if (previous == fiber)
         return true;
     set->current = fiber;
 #if defined(_WIN32)
-    SwitchToFiber(fiber->handle);
+    fiber_switch_windows(previous, fiber);
     return true;
 #elif defined(__linux__)
     if(swapcontext(&previous->handle,&fiber->handle)==0)return true;
@@ -208,11 +227,18 @@ bool gcn_native_fiber_discard(GcnNativeFibers* set, GcnNativeFiber* fiber) {
     std::unique_lock lock(set->mutex);
 #endif
     if(fiber==set->current)return false;
+    if (fiber->checkpoint_refs) {
+        fiber->discarded = true;
+        return true;
+    }
     GcnNativeFiber** entry=&set->created;
     while(*entry && *entry!=fiber)entry=&(*entry)->next;
     if(!*entry)return false;
     *entry=fiber->next;
 #if defined(_WIN32)
+    #if defined(_M_X64) || defined(__x86_64__)
+    delete fiber->pending;
+    #endif
     DeleteFiber(fiber->handle);
 #elif defined(__linux__)
     munmap(fiber->stack,fiber->stack_bytes);
@@ -240,6 +266,9 @@ void gcn_native_fibers_close(GcnNativeFibers* set) {
         auto* fiber = set->created;
         set->created = fiber->next;
 #if defined(_WIN32)
+        #if defined(_M_X64) || defined(__x86_64__)
+        delete fiber->pending;
+        #endif
         DeleteFiber(fiber->handle);
 #elif defined(__linux__)
         munmap(fiber->stack,fiber->stack_bytes);

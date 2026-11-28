@@ -1,36 +1,68 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 typedef struct GcnNativeThread {
     struct GcnNativeThread* next;
+    struct GcnNativeThread* allocation_next;
     GcnNativeMachine* machine;
     GcnNativeFiber* fiber;
     GcnNativeInterruptFrame* interrupt;
     uintptr_t saved_interrupt;
     u32 context, resume_pc;
     void* saved;
+    unsigned checkpoint_refs;
+    bool inactive;
     jmp_buf exit;
 } GcnNativeThread;
 
 static _Noreturn void function_leave(GcnNativeMachine* m) {
     GcnNativeThread* current=m->function_thread;
-    if(current && current!=m->function_root)longjmp(current->exit,1);
+    /* Never jump from a guest stack to the controller's stack. Besides the
+     * continuation, the OS fiber owns its stack bounds and exception state. */
+    if(current && m->function_fibers &&
+       gcn_native_fibers_current(m->function_fibers)!=gcn_native_fibers_root(m->function_fibers))
+        longjmp(current->exit,1);
     longjmp(m->function_exit,1);
 }
 
 static GcnNativeThread* function_root_thread(GcnNativeMachine* m,u32 context) {
-    if(m->function_root)return m->function_root;
-    GcnNativeThread* root=calloc(1,sizeof(*root));
-    if(!root)return NULL;
-    GcnNativeFibers* fibers=gcn_native_fibers_open();
-    if(!fibers) {
-        free(root);
-        return NULL;
+    GcnNativeThread* root=m->function_root;
+    if(!root) {
+        // Retain the original main-thread root on thread-baton platforms;
+        // moving SDL/graphics ownership to a new OS thread is not portable.
+        root=calloc(1,sizeof(*root));
+        if(!root)return NULL;
+        GcnNativeFibers* fibers=gcn_native_fibers_open();
+        if(!fibers){free(root);return NULL;}
+        root->machine=m;root->fiber=gcn_native_fibers_root(fibers);
+        m->function_fibers=fibers;
+        m->function_root=m->function_thread=m->function_threads=m->function_allocations=root;
     }
-    root->machine=m;
-    root->fiber=gcn_native_fibers_root(fibers);
-    root->context=context;
-    m->function_fibers=fibers;
-    m->function_root=m->function_thread=m->function_threads=root;
+    if(root && !root->context)root->context=context;
     return root;
+}
+
+static bool function_threads_open(GcnNativeMachine* m,GcnNativeFiberEntry entry) {
+    GcnNativeThread* root=calloc(1,sizeof(*root));
+    if(!root)return false;
+#ifdef GCNLLR_GAME_STATE
+    GcnNativeFibers* fibers=gcn_native_fibers_open_checkpointable();
+#else
+    GcnNativeFibers* fibers=gcn_native_fibers_open();
+#endif
+    if(!fibers) {free(root);return false;}
+    root->machine=m;
+    root->fiber=gcn_native_fiber_create(fibers,entry,root);
+    if(!root->fiber) {gcn_native_fibers_close(fibers);free(root);return false;}
+    m->function_fibers=fibers;
+    m->function_root=m->function_thread=m->function_threads=m->function_allocations=root;
+    m->function_done=m->function_input_boundary=false;
+    m->function_controlled=true;
+    return true;
+}
+
+static void function_thread_free(GcnNativeMachine* m,GcnNativeThread* thread) {
+    GcnNativeThread** at=&m->function_allocations;
+    while(*at && *at!=thread)at=&(*at)->allocation_next;
+    if(*at) {*at=thread->allocation_next;free(thread);}
 }
 
 /* Sample the original SDK save's caller and its parent. The generated ABI
@@ -62,6 +94,8 @@ static void function_sample_thread_save(GcnNativeMachine* m,u32 sp) {
 static void function_thread_save(DrNativeCpu* native,u32 context,u32 resume_pc,
                                  void* continuation,const u32* registers) {
     GcnNativeMachine* m=native->host;
+    if(m->function_thread==m->function_root)
+        (void)function_root_thread(m,context);
     if(!m->function_thread && !function_root_thread(m,context))
         function_unsupported(native,resume_pc,context);
     GcnNativeThread* thread=m->function_thread;
@@ -89,7 +123,8 @@ static void function_threads_reap(GcnNativeMachine* m) {
     GcnNativeThread** entry=&m->function_threads;
     while(*entry!=retired)entry=&(*entry)->next;
     *entry=retired->next;
-    free(retired);
+    retired->inactive=true;
+    if(!retired->checkpoint_refs)function_thread_free(m,retired);
     m->function_retired=NULL;
 }
 
@@ -97,7 +132,10 @@ static void function_thread_entry(void* user) {
     GcnNativeThread* thread=user;
     GcnNativeMachine* m=thread->machine;
     DrNativeCpu* native=&m->function_cpu;
-    if(setjmp(thread->exit)!=0)return;
+    if(setjmp(thread->exit)!=0) {
+        m->function_done=true;
+        return; /* The fiber returns directly to the controller. */
+    }
     function_threads_reap(m);
     const u32 start=m->cpu->pc;
     const u32 exit=native->lr;
@@ -135,6 +173,8 @@ static u32 function_context_address(GcnNativeMachine* m) {
 
 static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     GcnNativeMachine* m=native->host;
+    if(m->function_thread==m->function_root && m->function_interrupt)
+        (void)function_root_thread(m,m->function_interrupt->context);
     if(!m->function_thread && (!m->function_interrupt ||
        !function_root_thread(m,m->function_interrupt->context)))
         function_unsupported(native,observer,m->cpu->pc);
@@ -161,6 +201,8 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
         }
         target->next=m->function_threads;
         m->function_threads=target;
+        target->allocation_next=m->function_allocations;
+        m->function_allocations=target;
     }
     if(source==target) {
         function_thread_resume(target,false);
@@ -180,12 +222,12 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     if(!gcn_native_fiber_switch_to(m->function_fibers,target->fiber)) {
         /* The portable baton wakes suspended workers during root teardown.
          * Unwind this worker's own entry without touching the active owner. */
-        if(source!=m->function_root)longjmp(source->exit,1);
-        function_unsupported(native,observer,context);
+        if(!m->function_controlled && source==m->function_root)longjmp(m->function_exit,1);
+        longjmp(source->exit,1);
     }
     if(m->failed || m->quit) {
-        if(source!=m->function_root)longjmp(source->exit,1);
-        longjmp(m->function_exit,1);
+        if(!m->function_controlled && source==m->function_root)longjmp(m->function_exit,1);
+        longjmp(source->exit,1);
     }
     if(m->function_thread!=source)function_unsupported(native,observer,context);
     function_threads_reap(m);
@@ -194,12 +236,14 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
 
 static void function_threads_close(GcnNativeMachine* m) {
     gcn_native_fibers_close(m->function_fibers);
-    GcnNativeThread* thread=m->function_threads;
+    GcnNativeThread* thread=m->function_allocations;
     while(thread) {
-        GcnNativeThread* next=thread->next;
+        GcnNativeThread* next=thread->allocation_next;
         free(thread);
         thread=next;
     }
     m->function_fibers=NULL;
     m->function_root=m->function_thread=m->function_threads=m->function_retired=NULL;
+    m->function_allocations=NULL;
+    m->function_controlled=false;
 }
