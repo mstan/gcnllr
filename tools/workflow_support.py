@@ -16,9 +16,16 @@ import struct
 import subprocess
 
 
+def stream_digest(source):
+    checksum = hashlib.sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b''):
+        checksum.update(block)
+    return checksum.hexdigest()
+
+
 def digest(path):
     with Path(path).open('rb') as source:
-        return hashlib.file_digest(source, 'sha256').hexdigest()
+        return stream_digest(source)
 
 
 def identity(path):
@@ -192,7 +199,7 @@ def read_original_disc(disc, profile):
             if key in profile and hashlib.sha256(data).hexdigest() != profile[key]:
                 raise ValueError('Boot region differs from verified profile: ' + key)
         image.seek(0)
-        checksum = hashlib.file_digest(image, 'sha256').hexdigest()
+        checksum = stream_digest(image)
         if checksum != profile['disc_sha256']:
             raise ValueError('Disc differs from the verified original')
     return {'disc': {'path': str(disc.resolve()), 'sha256': checksum, 'size': total},
