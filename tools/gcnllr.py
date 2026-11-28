@@ -21,18 +21,7 @@ MACHINE_PROFILES = ("reference", "bios-aurora", "machine-native")
 PROFILES = (*MACHINE_PROFILES, "windwaker-comparison")
 
 
-def request(port: int, /, command: str, **params):
-    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
-        sock.settimeout(30)
-        sock.sendall((json.dumps({"id": 1, "cmd": command, **params}) + "\n").encode())
-        with sock.makefile("rb") as reader:
-            response = reader.readline(8 * 1024 * 1024)
-        if not response.endswith(b"\n"):
-            raise RuntimeError("Incomplete or oversized debug response")
-        decoded = json.loads(response)
-        if not decoded.get("ok"):
-            raise RuntimeError(decoded.get("error", "Debug command failed"))
-        return decoded
+from workflow_support import request
 
 
 def launch(args, work: Path, *, coordinate=None):

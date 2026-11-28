@@ -239,10 +239,12 @@ class NativeBuildFlow(unittest.TestCase):
 
     def test_wrapper_cli_selects_prepare_action_and_records_real_producer_identities(self):
         expected=json.loads((ROOT/'donors.lock.json').read_text())['bluewake']['commit']
-        with patch.object(native_build,'environment',return_value={}),\
+        with patch.object(native_build,'prepare_dependency') as dependency,\
+             patch.object(native_build,'environment',return_value={}),\
              patch.object(native_build.subprocess,'check_output',return_value=expected+'\n'),\
              patch.object(native_build,'run_donor') as run:
             native_build.main(['--disc',str(self.disc),'--out',str(self.out),'--work-root',str(self.work),'--prepare-only','--jobs','1'])
+        dependency.assert_called_once_with(ROOT, self.work, 'recompcore')
         module,args,work,out,receipt=run.call_args.args
         self.assertTrue(args.prepare_only);self.assertFalse(args.source_only)
         self.assertEqual(receipt['requested_action'],'prepare')
