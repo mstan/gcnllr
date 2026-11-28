@@ -201,7 +201,9 @@ bool gcn_memory_watch_snapshot_dirty_range(GcnMemoryWatch* w,uint32_t prefix,uin
     for(uint32_t i=0;i<count;++i) {
         const uint32_t begin=i*4096,end=begin+4096;
         if(begin<prefix || end>prefix+w->size) {pages[i]=1;continue;}
-        pages[i]=(w->pages[(begin-prefix)/4096].dirty || w->pages[(end-1-prefix)/4096].dirty) ? 1:0;
+        const Page* first=&w->pages[(begin-prefix)/4096];
+        const Page* last=&w->pages[(end-1-prefix)/4096];
+        pages[i]=(!first->watched || first->dirty || !last->watched || last->dirty) ? 1:0;
     }
     return true;
 }

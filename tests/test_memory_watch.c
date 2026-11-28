@@ -87,8 +87,10 @@ int main(void) {
     uint8_t* auxiliary=VirtualAlloc(NULL,page*5,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);assert(auxiliary);
     GcnMemoryWatch* other=gcn_memory_watch_open(auxiliary+page,page*3);assert(other);
     assert(!gcn_memory_watch_open(auxiliary,page)); // bounded owner slots
-    assert(gcn_memory_watch_snapshot_commit(other));
     uint8_t span[4];
+    assert(gcn_memory_watch_snapshot_dirty_range(other,page-16,page*4,span,4));
+    assert(span[0] && span[1] && span[2] && span[3]);
+    assert(gcn_memory_watch_snapshot_commit(other));
     assert(gcn_memory_watch_snapshot_dirty_range(other,page-16,page*4,span,4));
     assert(span[0] && !span[1] && !span[2] && span[3]);
     const uint32_t offsets[]={0,4095,4096,8191,8192,12287,12288,16383};
