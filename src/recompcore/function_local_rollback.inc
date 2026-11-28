@@ -2,7 +2,7 @@
  * Incremental local correction at the owned function-native input boundary.
  * Network/history/control state is host-owned and never rewound with a guest.
  */
-enum { GCN_LOCAL_DEPTH=8, GCN_LOCAL_SNAPSHOTS=GCN_LOCAL_DEPTH+2 };
+enum { GCN_LOCAL_DEPTH=8, GCN_LOCAL_SNAPSHOTS=GCN_LOCAL_DEPTH+2, GCN_LOCAL_TICK_US=16683 };
 extern const u32 dr_native_dol_observed_entry;
 typedef struct {
     u32 tick;
@@ -15,6 +15,7 @@ typedef struct {
 } GcnFunctionLocalRows;
 struct GcnFunctionLocal {
     RNetLocalDriver* driver;
+    RNetLocalControlConfig startup_budget;
     GcnFunctionLocalSlot slots[GCN_LOCAL_SNAPSHOTS];
     GcnFunctionLocalRows rows[RNET_LOCAL_HISTORY];
     u32 recorded;
@@ -162,7 +163,7 @@ static void function_local_probe_memory(GcnNativeMachine* m,const char* name,Gcn
     else if(image)fprintf(stderr,"[netplay-digest-probe] deferred %s export failed\n",name);
     free(bytes);gcn_memory_image_release(image);
 }
-static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved) {
+static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctionMachineCheckpoint* saved,bool record) {
     GcnFunctionLocal* local=m->function_local;
     const u64 start=function_local_now(m);
     const GcnCoreCheckpoint* core=saved->core;
@@ -173,7 +174,7 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     // Process-specific continuations/resource handles never enter the digest.
     u64 hash=XXH3_64bits_withSeed(core->cpu_registers,sizeof(core->cpu_registers),core->cycles);
     const GcnNativePeripheralsState peripherals=core->peripherals;
-    if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last) {
+    if(record && local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last) {
         if(!gcn_memory_image_matches(core->mem1_image,m->cpu->ram,m->cpu->ram_size) ||
            !gcn_memory_image_matches(core->aram_image,aram_buffer(),ARAM_SIZE)) {
             fprintf(stderr,"[netplay-digest-probe] retained image differs from actual memory at tick=%u\n",local->active_tick);
@@ -225,15 +226,17 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     }
     hash=XXH3_64bits_withSeed(&mem1_hash,sizeof(mem1_hash),hash);
     hash=XXH3_64bits_withSeed(&aram_hash,sizeof(aram_hash),hash);
-    if(local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last)
+    if(record && local->probe && local->active_tick>=local->probe_first && local->active_tick<=local->probe_last)
         fprintf(stderr,"[netplay-seal-probe] tick=%u replay=%u digest=%08x work=%llu cpu=%016llx native=%016llx mem1=%016llx aram=%016llx\n",
             local->active_tick,(u32)local->active_replay,(u32)hash^(u32)(hash>>32),(unsigned long long)work,
             (unsigned long long)XXH3_64bits(core->cpu_registers,sizeof(core->cpu_registers)),
             (unsigned long long)XXH3_64bits(native,offsetof(DrNativeCpu,gqr)),
             (unsigned long long)mem1_hash,(unsigned long long)aram_hash);
-    const u64 cost=function_local_now(m)-start;
-    ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
-    if(local->active_replay)++local->replay_ticks;
+    if(record) {
+        const u64 cost=function_local_now(m)-start;
+        ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
+        if(local->active_replay)++local->replay_ticks;
+    }
     return (u32)hash^(u32)(hash>>32);
 }
 static int function_local_finish_tick(void* user,u32 tick,u32* digest,u64* checkpoint_us) {
@@ -246,13 +249,64 @@ static int function_local_finish_tick(void* user,u32 tick,u32* digest,u64* check
     for(unsigned i=0;i<GCN_LOCAL_SNAPSHOTS;++i) {
         const GcnFunctionLocalSlot* slot=&local->slots[i];
         if(slot->state && slot->tick==tick+1) {
-            *digest=function_local_digest_checkpoint(m,slot->state);
+            *digest=function_local_digest_checkpoint(m,slot->state,true);
             if(m->failed)return 0;
             local->sealed=true;local->sealed_tick=tick+1;return 1;
         }
     }
     return 0;
 }
+static bool function_local_calibrate(GcnNativeMachine* m,RNetLocalControlConfig* budget) {
+    GcnFunctionMachineCheckpoint* initial=function_machine_checkpoint_capture(m);
+    GcnFunctionMachineCheckpoint* live=NULL;
+    GcnFunctionMachineCheckpoint* replay=NULL;
+    u64 live_us=0,replay_us=0,setup_us=0,start;
+    bool valid=false;
+    if(!initial)return false;
+#ifdef GCNLLR_NATIVE_AUDIO_HOST
+    // Qualification must not enqueue sound which will be executed again after
+    // restoring frame zero. The live pass still measures normal presentation.
+    gcn_native_audio_host_replay(true,0);
+#endif
+    start=function_local_work_now(m);
+    if(!function_step_boundary(m) || !services_observe(m,GCN_DOMAIN_ALL) ||
+       !(live=function_machine_checkpoint_capture(m)))goto done;
+    const u32 live_digest=function_local_digest_checkpoint(m,live,false);
+    live_us=function_local_work_now(m)-start;
+    if(m->failed)goto done;
+    start=function_local_work_now(m);
+    function_local_resim_begin(m);
+    if(!function_machine_checkpoint_restore(m,initial,true))goto done;
+    setup_us=function_local_work_now(m)-start;
+    start=function_local_work_now(m);
+    if(!function_step_boundary(m) || !services_observe(m,GCN_DOMAIN_ALL) ||
+       !(replay=function_machine_checkpoint_capture(m)))goto done;
+    const u32 replay_digest=function_local_digest_checkpoint(m,replay,false);
+    replay_us=function_local_work_now(m)-start;
+    // Check actual memory bytes as well as the ordinary complete-state digest.
+    // No sampling, input publication, history row or match counters were run.
+    valid=!m->failed && live_digest==replay_digest &&
+        gcn_memory_image_matches(live->core->mem1_image,m->cpu->ram,m->cpu->ram_size) &&
+        gcn_memory_image_matches(live->core->aram_image,aram_buffer(),ARAM_SIZE);
+done:
+    start=function_local_work_now(m);
+    function_local_resim_end(m);
+    function_machine_checkpoint_close(live);
+    setup_us+=function_local_work_now(m)-start;
+    // The calibration's future branch must never become the first match tick.
+    const bool restored=function_machine_checkpoint_restore(m,initial,true) &&
+        gcn_memory_image_matches(initial->core->mem1_image,m->cpu->ram,m->cpu->ram_size) &&
+        gcn_memory_image_matches(initial->core->aram_image,aram_buffer(),ARAM_SIZE);
+    function_machine_checkpoint_close(replay);
+    function_machine_checkpoint_close(initial);
+    if(!valid || !restored || !live_us || !replay_us || !setup_us ||
+       live_us>UINT32_MAX || replay_us>UINT32_MAX || setup_us>UINT32_MAX)return false;
+    *budget=(RNetLocalControlConfig){.frame_budget_us=GCN_LOCAL_TICK_US,
+        .live_tick_us=(u32)live_us,.replay_tick_us=(u32)replay_us,
+        .replay_setup_us=(u32)setup_us};
+    return true;
+}
+
 static bool function_local_open(GcnNativeMachine* m) {
     if(!function_machine_checkpoint_boundary(m))return false;
     GcnFunctionLocal* local=calloc(1,sizeof(*local));
@@ -272,16 +326,25 @@ static bool function_local_open(GcnNativeMachine* m) {
     const RNetLocalConfig config={.session=m->netplay.session,.seats=m->netplay.count,
         .local_seat=m->netplay.local_slot,.row_size=GCN_NETPLAY_ROW_BYTES,
         .delay=(u32)rnet_session_committed_delay(m->netplay.session),
-        .rollback_depth=GCN_LOCAL_DEPTH,.tick_us=16683};
+        .rollback_depth=GCN_LOCAL_DEPTH,.tick_us=GCN_LOCAL_TICK_US};
     const RNetLocalHost host={.ctx=m,.save=function_local_save,.load=function_local_load,
         .drop_after=function_local_drop,.publish=function_local_publish,
         .resim_begin=function_local_resim_begin,.resim_end=function_local_resim_end,
         .finish_tick=function_local_finish_tick,.now_us=function_local_now,.work_us=function_local_work_now,
         .predict=function_local_predict,.neutral=function_local_neutral};
+    if(!function_local_calibrate(m,&local->startup_budget)) {
+        fprintf(stderr,"[netplay-local] startup live/replay qualification failed\n");
+        function_local_close(m);return false;
+    }
     local->driver=rnet_local_create(&config,&host);
-    // The initial candidate measures actual costs. Qualification must supply a
-    // measured startup control profile; do not invent zero-cost timing seeds.
-    if(!local->driver) {function_local_close(m);return false;}
+    if(!local->driver || !rnet_local_control_begin(local->driver,&local->startup_budget)) {
+        function_local_close(m);return false;
+    }
+    RNetLocalControlState control;
+    if(!rnet_local_control_state(local->driver,&control)) {function_local_close(m);return false;}
+    fprintf(stderr,"[netplay-local-budget] budget=%u live=%u replay=%u setup=%u delay=%u depth=%u measured-before-frame0=1\n",
+        local->startup_budget.frame_budget_us,control.live_tick_us,control.replay_tick_us,
+        control.replay_setup_us,control.delay,control.rollback_depth);
     fprintf(stderr,"[netplay-local] input=32-byte-v1 boundary=%08X tick-us=%u history=%u\n",
         dr_native_dol_observed_entry,config.tick_us,GCN_LOCAL_SNAPSHOTS);
     return true;
@@ -346,6 +409,8 @@ static void function_local_close(GcnNativeMachine* m) {
     if(!local)return;
     if(local->driver) {
         function_local_flush(m);
+        RNetLocalControlState control={0};
+        const bool control_enabled=rnet_local_control_state(local->driver,&control)!=0;
         char* report=malloc(65536);
         if(report && rnet_local_report(local->driver,report,65536)) {
             fprintf(stderr,"[netplay-local-report] %s\n",report);
@@ -356,10 +421,19 @@ static void function_local_close(GcnNativeMachine* m) {
                     snprintf(path,size,"%s.match.json",m->netplay.recording_path);
                     FILE* file=fopen(path,"wbx");
                     if(file) {
-                        fprintf(file,"{\"driver\":%s,\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
+                        fprintf(file,"{\"driver\":%s,\"budget\":{\"enabled\":%s,\"frame_budget_us\":%u,"
+                            "\"seed_live_us\":%u,\"seed_replay_us\":%u,\"seed_setup_us\":%u,"
+                            "\"live_us\":%u,\"replay_us\":%u,\"setup_us\":%u,\"delay\":%u,\"target_delay\":%u,"
+                            "\"affordable_depth\":%u,\"network_valid\":%u,\"one_way_estimate_us\":%u,\"jitter_us\":%u},"
+                            "\"host_costs_us\":{\"saves\":%llu,\"save_total\":%llu,\"save_max\":%llu,"
                             "\"loads\":%llu,\"load_total\":%llu,\"load_max\":%llu,\"digests\":%llu,\"digest_total\":%llu,\"digest_max\":%llu,"
                             "\"save_capture_total\":%llu,\"save_retire_total\":%llu},\"memory_images\":{\"scanned_bytes\":%llu,\"copied_bytes\":%llu,\"page_hashed_bytes\":%llu,\"sealed_reuses\":%llu}}\n",
-                            report,(unsigned long long)local->saves,(unsigned long long)local->save_us,
+                            report,control_enabled?"true":"false",local->startup_budget.frame_budget_us,
+                            local->startup_budget.live_tick_us,local->startup_budget.replay_tick_us,
+                            local->startup_budget.replay_setup_us,control.live_tick_us,control.replay_tick_us,
+                            control.replay_setup_us,control.delay,control.target_delay,control.rollback_depth,
+                            control.network_valid,control.one_way_us,control.jitter_us,
+                            (unsigned long long)local->saves,(unsigned long long)local->save_us,
                             (unsigned long long)local->max_save_us,(unsigned long long)local->loads,
                             (unsigned long long)local->load_us,(unsigned long long)local->max_load_us,
                             (unsigned long long)local->digests,(unsigned long long)local->digest_us,

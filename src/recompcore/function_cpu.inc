@@ -799,6 +799,21 @@ static void function_main_entry(void* user) {
     m->function_done=true;
 }
 
+/* Resume exactly one owned continuation to the next input boundary. Input
+ * admission remains with the caller, including before-match qualification. */
+static bool function_step_boundary(GcnNativeMachine* m) {
+    if(!gcn_native_fiber_switch_to(m->function_fibers,m->function_thread->fiber)) {
+        m->failed=true;return false;
+    }
+    if(m->function_done)return false;
+    if(!m->function_input_boundary) {
+        fprintf(stderr,"[system-function-native] unexpected controller return\n");
+        m->failed=true;return false;
+    }
+    m->function_input_boundary=false;
+    return true;
+}
+
 static bool function_cpu_run(GcnNativeMachine* m) {
     if(!function_verify_code(m)) {
         fprintf(stderr,"[system-function-native] live DOL differs from the compiled title\n");
@@ -882,17 +897,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #if defined(_WIN32) || defined(__linux__)
         if(!function_threads_open(m,function_main_entry))m->failed=true;
         while(!m->failed && !m->quit && !m->function_done) {
-            if(!gcn_native_fiber_switch_to(m->function_fibers,m->function_thread->fiber)) {
-                m->failed=true;
-                break;
-            }
-            if(m->function_done)break;
-            if(!m->function_input_boundary) {
-                fprintf(stderr,"[system-function-native] unexpected controller return\n");
-                m->failed=true;
-                break;
-            }
-            m->function_input_boundary=false;
+            if(!function_step_boundary(m))break;
             function_input_admit(m);
         }
 #else

@@ -196,6 +196,7 @@ static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheck
 static void function_checkpoint_close(GcnFunctionCheckpoint*);
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
+static bool function_step_boundary(GcnNativeMachine*);
 static bool function_local_admit(GcnNativeMachine*);
 static void function_local_close(GcnNativeMachine*);
 static void function_local_debug(GcnNativeMachine*,GcnNativeDebugState*);
