@@ -117,8 +117,17 @@ def machine_sources() -> dict:
                  'include/exi/exi.h','include/exi/rtc.h','include/memcard/memcard.h',
                  'include/mi/mi.h','include/vi/vi.h','include/cp/cp.h','include/pe/pe.h','include/common/scalars.h'):
         files.append(ROOT/'third_party/lle/runtime'/name)
-    return {str(p.relative_to(ROOT)).replace('\\','/'): digest(p)
-            for p in sorted(files) if p.is_file()}
+    # Keep canonical receipt labels, but hash the actual selected provider.
+    canonical_core=ROOT/'third_party/lle/runtime'
+    actual_core=Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',canonical_core)).resolve()
+    result={}
+    for path in files:
+        actual=actual_core/path.relative_to(canonical_core) if path.is_relative_to(canonical_core) else path
+        if actual.is_file():result[path.relative_to(ROOT).as_posix()]=digest(actual)
+    # Include new source files supplied by a selected provider too.
+    for actual in (actual_core/'native/gx').glob('*'):
+        if actual.is_file():result['third_party/lle/runtime/'+actual.relative_to(actual_core).as_posix()]=digest(actual)
+    return result
 
 
 def configured_tools(directory: Path, env: dict,languages=('C','CXX')) -> list[Path]:
@@ -204,7 +213,7 @@ def dsp_catalog_identity(directory:Path,bios:Path,firmware:dict)->dict:
 def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,firmware:dict)->dict:
     if provider not in ('hle','aot','interpreter-development'):raise ValueError('Unknown DSP provider')
     if (provider=='aot')!=(catalog is not None):raise ValueError('AOT requires its prepared catalog; other engines cannot use one')
-    result={'provider':provider,'strict':provider=='aot','development_only':provider=='interpreter-development'}
+    result={'provider':provider,'strict':False,'development_only':provider=='interpreter-development'}
     if provider!='hle':
         if bios is None:raise ValueError('A floor DSP engine requires --bios with original ROM/coefficient inputs')
         bios=bios.resolve()
@@ -567,6 +576,8 @@ def main():
     parser.add_argument('--function-native-sources', type=Path,
                         help='Build the host-function DOL and REL manifest produced by the title')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--quality',choices=('quick','release'),default='quick')
+    parser.add_argument('--development',action='store_true')
     parser.add_argument('--cycle-cap',type=int,default=16384)
     parser.add_argument('--scheduler',choices=('immediate','lagged'),default='immediate',help='Build-time device scheduler; lagged is the unqualified HLE candidate')
     parser.add_argument('--xfb-memory',choices=('checked','protected'),default='checked',
@@ -615,6 +626,7 @@ def main():
     if args.jobs < 1: parser.error('jobs must be positive')
     print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
         direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
+        build_type='Release' if args.quality=='release' else 'Debug',development=args.development,
         function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,game_state=args.game_state))
 
 

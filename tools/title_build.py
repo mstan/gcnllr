@@ -43,7 +43,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     recipe=profile['build']['recipe']
     if recipe=='block-native':
         command=[sys.executable,str(ROOT/'tools/native_title.py'),'--framework',str(ROOT),'--profile',str(title),
-            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs)]
+            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality]
+        if development:command.append('--development')
         subprocess.run(command,check=True)
     elif recipe=='function-native':
         from recompcore_firmware import prepare as prepare_firmware

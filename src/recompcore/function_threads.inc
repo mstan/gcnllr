@@ -133,7 +133,9 @@ static void function_thread_resume(GcnNativeThread* thread,bool switched) {
         function_resume(m,continuation,switched ? GCN_RESUME_AFTER_FIBER_SWITCH : GCN_RESUME_SELF_SAVED);
         return;
     }
-    function_unsupported(&m->function_cpu,target,thread->context);
+    /* A valid guest context can name an interior PC with no suspended C
+     * continuation. Leave the native stack and let counted dispatch resume it. */
+    function_fallback(&m->function_cpu,target,target,DR_NATIVE_MISS_TARGET);
 }
 
 static u32 function_context_address(GcnNativeMachine* m) {

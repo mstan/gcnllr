@@ -198,6 +198,8 @@ def complete_native_build(a,b,providers,firmware,module_path,compiler,image,resu
     argv += ['--copy-owner',providers['copy_owner']]
     argv += ['--gx-submission',providers['gx_submission']]
     argv += ['--gx-completion',providers['gx_completion']]
+    argv+=['--quality',a.quality]
+    if a.development:argv+=['--development']
     if a.title_math:
         argv += ['--title-math']
     if a.dsp_aot_dir:
@@ -331,6 +333,8 @@ def main():
     p.add_argument('--disc', type=Path, required=True)
     p.add_argument('--bios', type=Path, required=True)
     p.add_argument('--jobs', type=int, default=1)
+    p.add_argument('--quality',choices=('quick','release'),default='quick')
+    p.add_argument('--development',action='store_true')
     p.add_argument('--graphics', choices=('aurora', 'software'), default='aurora')
     p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')
