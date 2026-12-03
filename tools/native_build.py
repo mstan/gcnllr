@@ -181,12 +181,9 @@ def main(argv=None) -> None:
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     os.environ.update(environment(work))
-    if os.name == "nt":
-        # MSVC ABI builds must not discover MinGW's CRT headers or zlib.
-        vs_tools = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake")
-        preferred = [Path(r"C:\Program Files\CMake\bin"), vs_tools / "Ninja"]
-        inherited = [p for p in os.environ["PATH"].split(os.pathsep) if "msys64" not in p.lower()]
-        os.environ["PATH"] = os.pathsep.join([str(p) for p in preferred if p.is_dir()] + inherited)
+    from native_toolchain import select
+    selected,_=select(os.environ)
+    os.environ.update(selected)
     donor = ROOT / "third_party/bluewake"
     lock = json.loads((ROOT / "donors.lock.json").read_text())
     expected = lock["bluewake"]["commit"]
@@ -200,7 +197,7 @@ def main(argv=None) -> None:
     spec.loader.exec_module(module)
     receipt={
         'schema':2,'requested_action':'prepare' if args.prepare_only else ('generate' if args.source_only else 'build'),
-        "profile": "windwaker-comparison", "bluewake": actual,
+        "profile": "block-native", "bluewake": actual,
         "disc_sha256": digest(args.disc), "interpolation": False,
         "gameplay_mods": False, "native_host_isa": "x86-64",
         "boot_route": "donor-direct-title", "qualification": "unverified",

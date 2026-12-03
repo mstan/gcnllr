@@ -12,6 +12,7 @@ extern "C" {
 typedef struct GcnNativeDebug GcnNativeDebug;
 typedef struct GcnNativeDebugState {
     u64 dispatches,cycles,fields,misses,unsupported_instructions,unsupported_io;
+    u64 cpu_interpreter_instructions;
     u64 xfb_generation,presents,draws,dsp_updates,pcm_frames;
     u64 resident_copies,resident_materializations,resident_scanouts;
     u64 resident_textures,resident_texture_hits,resident_texture_materializations,resident_texture_incompatible;

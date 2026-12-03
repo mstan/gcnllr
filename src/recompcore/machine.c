@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Real-reset bring-up on RecompCore's native CPU and cooperating services.
  * cycle_domain/interrupts/SI and common AI/ARAM/AID use cooperating services.
- * No title startup, guest-RAM snapshot or interpreter is installed here.
+ * Native dispatch with a counted interpreter fallback; no fabricated startup.
  */
 #include "gcnllr/native_firmware.h"
 #if GCNLLR_FIRMWARE_SERVICES
 #include "gcnllr/firmware_services.h"
 #endif
 #include "gcnllr/native_module.h"
+#include "gcnllr/recompcore_fallback.h"
 #include "gcnllr/native_image.h"
 #include "gcnllr/recompcore_peripherals.h"
 #include "gcnllr/recompcore_graphics.h"
@@ -106,6 +107,7 @@ typedef struct GcnNativeMachine {
     u64 function_waits;
     u64 function_clock_commits[NATIVE_TIME_COUNT];
     bool function_running;
+    bool function_code_dirty,function_fallback_requested,function_native_disabled;
     bool function_replay;
     bool function_scoreboard_draw;
     u8 function_vectors;
@@ -139,7 +141,9 @@ typedef struct GcnNativeMachine {
     u8 locked_cache[0x40000];
     GcnNativeClock clock_registers;
     u64 dispatches;
+    u64 native_dispatches;
     u64 native_misses;
+    GcnNativeFallback fallback;
     u64 unsupported_instructions;
     u64 unsupported_io;
     u64 vi_interrupts,external_interrupts,pe_finish_interrupts;
@@ -171,9 +175,15 @@ static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
 #ifdef GCNLLR_NATIVE_APPLOADER
 extern GcnNativeImage* gcn_native_apploader_images(u32* count);
 #endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static void function_code_written(GcnNativeMachine*,u32,u32);
+#endif
 static void image_written(void* user,u32 address,u32 size) {
     GcnNativeMachine* m=user;
     if(m)gcn_native_module_invalidate(m->module,address,size);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(m)function_code_written(m,address,size);
+#endif
 #ifdef GCNLLR_NATIVE_APPLOADER
     u32 count;GcnNativeImage* images=gcn_native_apploader_images(&count);
     for(u32 i=0;i<count;i++)gcn_native_image_invalidate(images+i,address,size);
@@ -672,8 +682,9 @@ static void debug_replay_tick(void* user) {
 static void debug_state(void* user,GcnNativeDebugState* s) {
     GcnNativeMachine* m=user;
     (void)services_observe(m,GCN_DOMAIN_ALL);
-    s->dispatches=m->dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
-    s->misses=m->native_misses;s->unsupported_instructions=m->unsupported_instructions;s->unsupported_io=m->unsupported_io;
+    s->dispatches=m->native_dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
+    s->misses=m->native_misses;s->cpu_interpreter_instructions=m->fallback.instructions;
+    s->unsupported_instructions=m->unsupported_instructions;s->unsupported_io=m->unsupported_io;
     s->xfb_generation=m->graphics.xfb_generation;s->presents=m->host_graphics.presents;
     s->draws=m->host_graphics.draws;s->failed=m->failed;
 #ifdef GCNLLR_RECOMP_ROLLBACK
@@ -1200,8 +1211,14 @@ static void unsupported_instruction(CPUState* cpu, u32 raw, u32 cia) {
     GcnNativeMachine* m = cpu->external_user_data;
     fprintf(stderr, "[system-native] unsupported-instruction pc=%08X raw=%08X\n", cia, raw);
     m->unsupported_instructions++;
-    m->failed = true;
-    cpu->exception |= PPC_EXC_PROGRAM;
+#if GCNLLR_QA_STOP_ON_MISS
+    m->failed=true;
+#else
+    const s64 downcount=cpu->downcount;
+    if(!gcn_native_fallback_instruction(cpu,&m->fallback,raw,cia))m->failed=true;
+    /* The generated instruction body owns its cycle charge. */
+    cpu->downcount=downcount;
+#endif
 }
 
 static void exi_irq(void* user, bool asserted) {
@@ -1747,13 +1764,17 @@ int main(int argc, char** argv) {
          * the vector would repeatedly abort otherwise valid guest handlers. */
         cpu->exception=0;cpu->program_exception=0;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
-        if(cpu->pc==dr_native_dol_entry) {
+        if(!machine.function_native_disabled && cpu->pc==dr_native_dol_entry) {
 #if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_RECOMP_ROLLBACK)
             /* Firmware does not drive the network input tick. Agree on the
              * profile here so a slow BIOS boot cannot idle out a live peer. */
             if(gcn_netplay_active(&machine.netplay) && !netplay_wait_for_start(&machine))break;
 #endif
             if(!function_cpu_run(&machine))machine.failed=true;
+            if(machine.function_fallback_requested && !machine.failed) {
+                machine.function_native_disabled=true;
+                continue;
+            }
             break;
         }
 #endif
@@ -1773,7 +1794,8 @@ int main(int argc, char** argv) {
         if(!dispatched)dispatched=bluewake_chassis_dispatch_loop(cpu,cpu->pc,boot_dispatch,boot_boundary,&machine)!=0;
         gcn_frame_phase(&machine.frame_cost,GCN_FRAME_HOST);
         if (!dispatched) {
-            fprintf(stderr, "[system-native] native-miss pc=%08X\n", cpu->pc);
+            if(machine.native_misses<32 || capture_misses)
+                fprintf(stderr, "[system-native] native-miss pc=%08X\n", cpu->pc);
             const u32 offset=cpu->pc&0x1FFFFFFFu;
             if(capture_misses && offset<cpu->ram_size && gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,
                     cpu->ram+(offset&~127u),cpu->ram_size-(offset&~127u)<128 ? cpu->ram_size-(offset&~127u):128,false)) {
@@ -1796,7 +1818,11 @@ int main(int argc, char** argv) {
                 }
             }
             machine.native_misses++;
+#if GCNLLR_QA_STOP_ON_MISS
             machine.failed = true;
+#else
+            if(!gcn_native_fallback_step(cpu,&machine.fallback))machine.failed=true;
+#endif
         }
 #if GCNLLR_FIRMWARE_SERVICES
 #if GCNLLR_LOCAL_FIRMWARE_SERVICES
@@ -1806,6 +1832,7 @@ int main(int argc, char** argv) {
 #endif
 #endif
         machine.dispatches++;
+        if(dispatched)machine.native_dispatches++;
         bluewake_cycle_domain_end_turn(&machine.clock, cpu);
 #if GCNLLR_INDEPENDENT_SERVICES
         /* end_turn has already credited every earned cycle and delivered due
@@ -1864,12 +1891,13 @@ int main(int argc, char** argv) {
     bool passed = !machine.failed && machine.bs1_transferred &&
                   (play ? machine.title_entered : !boot && cpu->pc == 0x81300000u);
     printf("{\"route\":\"%s\",\"passed\":%s,\"pc\":%u,"
-           "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":0,"
+           "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":%llu,"
            "\"native_misses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
            "\"exi_dma_bytes\":%llu,\"dma_matches_original\":%s,\"dma_crc32\":%u}\n",
            play ? "native-title-play" : boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
-           passed ? "true" : "false", cpu->pc, (unsigned long long)machine.dispatches,
-           (unsigned long long)machine.clock.absolute_cycles, (unsigned long long)machine.native_misses,
+           passed ? "true" : "false", cpu->pc, (unsigned long long)machine.native_dispatches,
+           (unsigned long long)machine.clock.absolute_cycles,(unsigned long long)machine.fallback.instructions,
+           (unsigned long long)machine.native_misses,
            (unsigned long long)machine.unsupported_instructions, (unsigned long long)machine.unsupported_io,
            (unsigned long long)stats.dma_bytes, machine.bs1_transferred ? "true" : "false", machine.bs1_crc);
     fflush(stdout);

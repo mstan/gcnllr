@@ -265,7 +265,7 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     sources = [Path(path) for path in index.read_text(encoding='utf-8').splitlines() if path]
     if not sources:
         raise ValueError('Configured function-native source list is empty')
-    backend = ROOT / 'third_party/lle/recompiler/src/backend'
+    backend = Path(os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',ROOT/'third_party/lle/recompiler'))/'src/backend'
     inputs = [manifest, index, backend / 'native_function_abi.h', backend / 'native_function_fp.h', *sources]
     hashes = hashlib.sha256()
     for path in inputs:
@@ -273,7 +273,8 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
+    if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
@@ -391,6 +392,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     configure = [cmake,'-S',donor/'windows','-B',directory,'-G','Ninja',
         '-DBLUEWAKE_RECOMPCORE='+str(dependency),
         '-DGCNLLR_RECOMPCORE='+str(dependency),
+        '-DGCNLLR_CORE_SOURCE_DIR='+os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime')),
+        '-DGCNLLR_POWERPC_SOURCE_DIR='+os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',str(ROOT/'third_party/lle/recompiler')),
         '-DGCNLLR_GRAPHICS_PROVIDER='+graphics,
         '-DGCNLLR_RENDER_PIPELINE='+render_pipeline,
         '-DGCNLLR_VERTEX_PREPARATION='+vertex_preparation,
@@ -440,16 +443,16 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
     configure.append('-DGCNLLR_NATIVE_THP_VIDEO='+('ON' if native_thp_video else 'OFF'))
     configure.append('-DGCNLLR_GAME_STATE='+('ON' if game_state else 'OFF'))
+    configure += ['-DCMAKE_BUILD_TYPE='+build_type,'-DGCNLLR_DEVELOPMENT='+('ON' if development else 'OFF')]
     configure.extend(('-DGCNLLR_RECOMP_NETPLAY='+('ON' if netplay else 'OFF'),
                       '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
     if function_manifest:
         configure.append('-DGCNLLR_FUNCTION_STACK_SPANS='+('ON' if function_stack_spans else 'OFF'))
     if not (directory/'CMakeCache.txt').is_file():
-        configure += ['-DCMAKE_C_COMPILER=clang','-DCMAKE_CXX_COMPILER=clang++',
-            '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_FLAGS=-march=x86-64',
+        configure += ['-DCMAKE_C_COMPILER='+env.get('CC','cc'),'-DCMAKE_CXX_COMPILER='+env.get('CXX','c++'),
+            '-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_CXX_FLAGS=-march=x86-64','-DBUILD_TESTING=OFF',
-            '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,/OPT:REF -Wl,/OPT:ICF',
-            '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
+            '-DCMAKE_EXE_LINKER_FLAGS=','-DCMAKE_SHARED_LINKER_FLAGS=']
     run(configure,env=env,log=logs/'configure-native-system.log')
     function_identity = function_source_identity(directory, function_manifest) if function_manifest else None
     derived=[directory/'gcnllr-system/dsp_input_identity.h']

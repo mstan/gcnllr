@@ -1,15 +1,15 @@
 [submodule "third_party/bluewake"]
 	path = third_party/bluewake
-	url = git@github.com:mstan/bluewake-gcnllr.git
+	url = https://github.com/mstan/bluewake-gcnllr.git
 [submodule "third_party/aurora"]
 	path = third_party/aurora
 	url = https://github.com/encounter/aurora.git
 [submodule "third_party/lle/recompiler"]
 	path = third_party/lle/recompiler
-	url = git@github.com:mstan/powerpc-recomp-core.git
+	url = https://github.com/mstan/powerpc-recomp-core.git
 [submodule "third_party/lle/runtime"]
 	path = third_party/lle/runtime
-	url = git@github.com:mstan/gc-wii-core.git
+	url = https://github.com/mstan/gc-wii-core.git
 [submodule "external/shared-cores/recomp-persistence-core"]
 	path = external/shared-cores/recomp-persistence-core
 	url = https://github.com/mstan/recomp-persistence-core.git
@@ -19,3 +19,7 @@
 [submodule "external/shared-cores/recomp-audio-core"]
 	path = external/shared-cores/recomp-audio-core
 	url = https://github.com/mstan/recomp-audio-core.git
+
+[submodule "external/recomp-ui"]
+	path = external/recomp-ui
+	url = https://github.com/RetroPortingToolKit/recomp-ui.git

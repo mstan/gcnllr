@@ -11,29 +11,9 @@ from common import ROOT, environment, run, work_root, write_json
 
 
 def compiler_environment(work: Path) -> dict:
-    env = environment(work)
-    if os.name != "nt":
-        return env
-    installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    candidates = json.loads(subprocess.check_output([installer, "-all", "-products", "*", "-requires",
-        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json"], text=True))
-    candidates = [Path(c["installationPath"]) for c in candidates
-                  if (Path(c["installationPath"]) / "VC/Tools/Llvm/x64/bin/clang-cl.exe").is_file()]
-    if not candidates:
-        raise RuntimeError("Visual Studio C++ workload and clang are required")
-    install = candidates[-1]
-    env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
-                                   if "msys64" not in p.lower() and '"' not in p and "(" not in p and ")" not in p)
-    vcvars = install / "VC/Auxiliary/Build/vcvars64.bat"
-    output = subprocess.check_output(f'cmd /d /c ""{vcvars}" >nul 2>&1 && set"', text=True, env=env)
-    for line in output.splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key:
-            env[key.upper()] = value
-    native_cmake = Path(r"C:\Program Files\CMake\bin")
-    native_ninja = install / "Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja"
-    env["PATH"] = os.pathsep.join(map(str, [install / "VC/Tools/Llvm/x64/bin", native_cmake, native_ninja])) + os.pathsep + env["PATH"]
-    return env
+    from native_toolchain import select
+    return select(environment(work))[0]
+
 
 
 def build(work: Path, jobs: int) -> Path:
@@ -48,7 +28,7 @@ def build(work: Path, jobs: int) -> Path:
                  "-DCMAKE_BUILD_TYPE=Release", f"-DFETCHCONTENT_BASE_DIR={base / 'dependencies'}",
                  f"-DCMAKE_INSTALL_PREFIX={base / 'install'}"]
     if os.name == "nt":
-        configure += ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl"]
+        configure += ["-DCMAKE_C_COMPILER="+env["CC"], "-DCMAKE_CXX_COMPILER="+env["CXX"]]
     run(configure, env=env, log=base / "logs/configure.log")
     run([cmake, "--build", base / "build", "--parallel", jobs, "--target", "gcnllr-display"],
         env=env, log=base / "logs/build.log")

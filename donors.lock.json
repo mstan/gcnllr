@@ -1,11 +1,11 @@
 {
   "version": 1,
   "powerpc_core": {
-    "url": "git@github.com:mstan/powerpc-recomp-core.git",
-    "commit": "37e2aa7077321161fabe1c4941e75c01307aaac9",
+    "url": "https://github.com/mstan/powerpc-recomp-core.git",
     "path": "third_party/lle/recompiler",
     "license": "GPL-3.0-or-later",
-    "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9"
+    "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9",
+    "pin": "gitlink"
   },
   "aurora": {
     "url": "https://github.com/encounter/aurora.git",
@@ -15,7 +15,7 @@
     "role": "Preferred native graphics/service foundation; not ModernGekko"
   },
   "bluewake": {
-    "url": "git@github.com:mstan/bluewake-gcnllr.git",
+    "url": "https://github.com/mstan/bluewake-gcnllr.git",
     "upstream": "https://github.com/chrissotraidis/bluewake.git",
     "commit": "6d9a3a9795ef38d807597691eb17cece198cab7b",
     "path": "third_party/bluewake",
@@ -35,17 +35,17 @@
     ]
   },
   "machine_core": {
-    "url": "git@github.com:mstan/gc-wii-core.git",
-    "commit": "bc9f7b7a09a5b9a10a88b45cadc412225182d943",
+    "url": "https://github.com/mstan/gc-wii-core.git",
     "path": "third_party/lle/runtime",
     "license": "GPL-3.0-or-later with retained imported notices",
-    "role": "Shared low-level machine and device floor"
+    "role": "Shared low-level machine and device floor",
+    "pin": "gitlink"
   },
   "dsp_core": {
-    "url": "git@github.com:mstan/gc-dsp-core.git",
-    "commit": "c0dcf6f75f8f5faaa583c0f571c9a7d83580face",
+    "url": "https://github.com/mstan/gc-dsp-core.git",
     "path": "third_party/lle/runtime/dsp_lle",
     "license": "GPL-3.0-or-later with retained imported notices",
-    "role": "Shared low-level DSP interpreter and static AOT"
+    "role": "Shared low-level DSP interpreter and static AOT",
+    "pin": "gitlink"
   }
 }

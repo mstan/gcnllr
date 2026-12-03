@@ -67,6 +67,9 @@ typedef struct GcnNativeInterruptFrame {
 } GcnNativeInterruptFrame;
 
 static _Noreturn void function_leave(GcnNativeMachine*);
+static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
+static bool function_verify_code(GcnNativeMachine*);
+static void function_check_code(DrNativeCpu*,u32);
 
 static _Noreturn void function_unsupported(DrNativeCpu* native, u32 pc, u32 detail) {
     GcnNativeMachine* m=native->host;
@@ -148,6 +151,18 @@ static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64
     return digest==expected;
 }
 
+static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
+    if(!m->function_running || !size)return;
+    if(gcn_native_rel_invalidate_code(m->function_rels,address,size))m->function_code_dirty=true;
+    const u32 start=address&0x1fffffffu;
+    const u64 end=(u64)start+size;
+    for(size_t i=0;i<dr_native_dol_code_count;++i) {
+        const DrNativeCodeSection* s=dr_native_dol_code+i;
+        const u32 base=s->address&0x1fffffffu;
+        if((u64)start<(u64)base+s->size && base<end)m->function_code_dirty=true;
+    }
+}
+
 static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch,u32 count,bool loading) {
     GcnNativeMachine* m=user;
     for(u32 i=0;i<count;++i) {
@@ -207,7 +222,7 @@ static void function_rel_transition(DrNativeCpu* native,u32 pc,u32 header,bool l
         const u8* module=function_ram(m,header&0x1fffffffu,4);
         fprintf(stderr,"[system-function-native-rel] %s rejected id=%u header=%08X\n",
                 loading ? "link" : "unlink",module ? dr_native_read_be(module,4) : 0,header);
-        function_unsupported(native,pc,header);
+        function_fallback(native,pc,native->lr&~3u,DR_NATIVE_MISS_CODE);
     }
 }
 
@@ -215,7 +230,7 @@ static void function_verify_vector(DrNativeCpu* native, u32 pc, u32 vector, u32 
                                    u64 digest, u8 flag) {
     GcnNativeMachine* m=native->host;
     if(!(m->function_vectors&flag)) {
-        if(!function_code_matches(m,vector,size,digest))function_unsupported(native,pc,vector);
+        if(!function_code_matches(m,vector,size,digest))function_fallback(native,pc,vector,DR_NATIVE_MISS_CODE);
         m->function_vectors|=flag;
     }
 }
@@ -237,6 +252,36 @@ static void function_clock_commit(GcnNativeMachine* m,GcnNativeTimeOrigin origin
     m->function_work=work;
     if(delta)++m->function_clock_commits[origin];
     function_advance_time(m,delta);
+}
+
+static void function_publish_state(DrNativeCpu* native,u32 pc) {
+    GcnNativeMachine* m=native->host;CPUState* cpu=m->cpu;
+    memcpy(cpu->gpr,native->gpr,sizeof native->gpr);
+    memcpy(cpu->gpr+14,native->nonvolatile_gpr,sizeof native->nonvolatile_gpr);
+    cpu->pc=pc;cpu->lr=native->lr;cpu->ctr=native->ctr;
+    cpu->cr=native->cr;cpu->xer=native->xer;cpu->fpscr=native->fpscr;
+    for(unsigned i=0;i<32;++i) {
+        const DrNativeFloat* f=i<14?native->fpr+i:native->nonvolatile_fpr+i-14;
+        cpu->fpr[i]=f->lane[0];cpu->ps1[i]=f->lane[1];
+    }
+}
+
+static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
+    GcnNativeMachine* m=native->host;
+    ++m->native_misses;
+    if(reason==DR_NATIVE_MISS_INSTRUCTION)++m->unsupported_instructions;
+    fprintf(stderr,"[system-function-native] interpreter-continuation site=%08X target=%08X reason=%u\n",site,target,(unsigned)reason);
+#if GCNLLR_QA_STOP_ON_MISS
+    m->failed=true;
+#else
+    /* Earlier MMIO may already have observed a precharged block. Never rewind
+     * device events when the remaining native instructions are abandoned. */
+    if(native->work<m->function_work)native->work=m->function_work;
+    function_clock_commit(m,NATIVE_TIME_SERVICE);
+    function_publish_state(native,target);
+    m->function_fallback_requested=true;
+#endif
+    function_leave(m);
 }
 
 static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
@@ -273,8 +318,8 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     if(!context || !image_writing(m,physical,FUNCTION_OS_CONTEXT_SIZE) ||
        !dma_memory_written(m,physical,FUNCTION_OS_CONTEXT_SIZE))
         function_unsupported(native,pc,context_address);
-    for(unsigned i=0;i<sizeof(native->gpr)/sizeof(*native->gpr);++i)
-        dr_native_write_be(context+i*4u,4,native->gpr[i]);
+    for(unsigned i=0;i<32;++i)
+        dr_native_write_be(context+i*4u,4,i<14?native->gpr[i]:native->nonvolatile_gpr[i-14]);
     dr_native_write_be(context+0x80u,4,native->cr);
     dr_native_write_be(context+0x84u,4,native->lr);
     dr_native_write_be(context+0x88u,4,native->ctr);
@@ -287,6 +332,8 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     GcnNativeInterruptFrame frame={.previous=m->function_interrupt,.pc=pc,.context=context_address};
     DrNativeFloat floating[sizeof(native->fpr)/sizeof(*native->fpr)];
     memcpy(floating,native->fpr,sizeof(floating));
+    DrNativeFloat nonvolatile_floating[18];
+    memcpy(nonvolatile_floating,native->nonvolatile_fpr,sizeof nonvolatile_floating);
     const u32 fpscr=native->fpscr;
     m->function_interrupt=&frame;
     cpu->exception=0;
@@ -300,20 +347,14 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     if(native->resume_landed)native->resume_landed(native);
     m->function_interrupt=frame.previous;
     memcpy(native->fpr,floating,sizeof(floating));
+    memcpy(native->nonvolatile_fpr,nonvolatile_floating,sizeof nonvolatile_floating);
     native->fpscr=fpscr;
 }
 
 #ifdef GCNLLR_NATIVE_DEBUG
 static void function_debug_pump(DrNativeCpu* native) {
     GcnNativeMachine* m=native->host;
-    memcpy(m->cpu->gpr,native->gpr,sizeof(native->gpr));
-    m->cpu->lr=native->lr;m->cpu->ctr=native->ctr;
-    m->cpu->cr=native->cr;m->cpu->xer=native->xer;
-    m->cpu->fpscr=native->fpscr;
-    for(unsigned i=0;i<sizeof(native->fpr)/sizeof(*native->fpr);++i) {
-        m->cpu->fpr[i]=native->fpr[i].lane[0];
-        m->cpu->ps1[i]=native->fpr[i].lane[1];
-    }
+    function_publish_state(native,m->cpu->pc);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEBUG);
     gcn_native_debug_pump(m->debug);
     if(gcn_native_debug_paused(m->debug) && !gcn_native_audio_host_pause()) {
@@ -499,6 +540,7 @@ static void function_service(DrNativeCpu* native, u32 pc) {
         function_debug_pump(native);
     }
 #endif
+    function_check_code(native,pc);
     const u64 next=machine_device_deadline(m);
     native->deadline=function_deadline_after(native,next);
 }
@@ -653,8 +695,8 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
             m->function_vectors&=(u8)~FUNCTION_CHECKED_DECREMENTER;
         if(offset-PPC_VECTOR_SYSTEM_CALL<28u)
             m->function_vectors&=(u8)~FUNCTION_CHECKED_CACHE_SYNC;
-        if(m->function_rels)gcn_native_rel_invalidate(m->function_rels,value&~31u,32u);
         ppc_cache_control(m->cpu,PPC_CACHE_ICBI,value,pc);
+        function_check_code(native,pc+4u);
         break;
     }
     case DR_NATIVE_DC_ZERO: {
@@ -709,7 +751,7 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
         if((m->cpu->msr&PPC_MSR_IR)==0 && m->cpu->pc<m->cpu->ram_size)
             result=m->cpu->pc|0x80000000u;
         else
-            function_unsupported(native,pc,m->cpu->pc);
+            function_fallback(native,pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         break;
     case DR_NATIVE_WAIT_TB_LOW:function_wait_timebase(native,pc,value);break;
     }
@@ -730,10 +772,25 @@ static bool function_verify_code(GcnNativeMachine* m) {
     return true;
 }
 
+static void function_check_code(DrNativeCpu* native,u32 pc) {
+    GcnNativeMachine* m=native->host;
+    if(!m->function_code_dirty)return;
+    m->function_code_dirty=false;
+    if(!function_verify_code(m) ||
+       (m->function_rels && !gcn_native_rel_refresh(m->function_rels,function_publish_rel,m)))
+        function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+}
+
 static bool function_cpu_run(GcnNativeMachine* m) {
     if(!function_verify_code(m)) {
         fprintf(stderr,"[system-function-native] live DOL differs from the compiled title\n");
+#if GCNLLR_QA_STOP_ON_MISS
         return false;
+#else
+        ++m->native_misses;m->function_fallback_requested=true;
+        begin_title_presentation(m);
+        return true;
+#endif
     }
     const u32 base=0x80000000u;
     DrNativeFunction* linked=calloc(m->cpu->ram_size/4u,sizeof(*linked));
@@ -788,7 +845,8 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #endif
         .direct_stores=!g_mem_write_journal && !m->cpu->reserve_valid,
         .read=function_read,.write=function_write,.system=function_system,
-        .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,.unsupported=function_unsupported,.host=m};
+        .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,
+        .unsupported=function_unsupported,.host=m,.fallback=function_fallback};
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay)m->function_cpu.observe_entry=function_observe_entry;
 #endif
@@ -799,13 +857,15 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     if(gcn_netplay_active(&m->netplay))m->function_cpu.observe_entry=function_observe_entry;
 #endif
     memcpy(m->function_cpu.gpr,m->cpu->gpr,sizeof(m->function_cpu.gpr));
+    memcpy(m->function_cpu.nonvolatile_gpr,m->cpu->gpr+14,sizeof m->function_cpu.nonvolatile_gpr);
     m->function_cpu.lr=m->cpu->lr;m->function_cpu.ctr=m->cpu->ctr;
     m->function_cpu.cr=m->cpu->cr;m->function_cpu.xer=m->cpu->xer;
     m->function_cpu.fpscr=m->cpu->fpscr;
-    for(unsigned i=0;i<sizeof(m->function_cpu.fpr)/sizeof(*m->function_cpu.fpr);++i) {
-        m->function_cpu.fpr[i].lane[0]=m->cpu->fpr[i];
-        m->function_cpu.fpr[i].lane[1]=m->cpu->ps1[i];
+    for(unsigned i=0;i<32;++i) {
+        DrNativeFloat* f=i<14?m->function_cpu.fpr+i:m->function_cpu.nonvolatile_fpr+i-14;
+        f->lane[0]=m->cpu->fpr[i];f->lane[1]=m->cpu->ps1[i];
     }
+    m->function_code_dirty=false;
     m->function_running=true;
     begin_title_presentation(m);
 #if !GCNLLR_NATIVE_VIDEO_READS
@@ -818,6 +878,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
             dr_native_dol_entry,dr_native_dol_count,m->function_memory.base ? "software ownership map" : "checked backing");
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_GUEST);
     if(setjmp(m->function_exit)==0) {
+        ++m->native_dispatches;
         linked[offset/4u](&m->function_cpu,m->function_memory.base);
         if(m->function_cpu.resume)function_unsupported(&m->function_cpu,m->cpu->pc,0);
         function_clock_commit(m,NATIVE_TIME_SHUTDOWN);

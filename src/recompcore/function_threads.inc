@@ -12,6 +12,14 @@ typedef struct GcnNativeThread {
 
 static _Noreturn void function_leave(GcnNativeMachine* m) {
     GcnNativeThread* current=m->function_thread;
+    if(m->function_fallback_requested && current && current!=m->function_root) {
+        /* Return on the root fiber before unwinding its C stack. The guest's
+         * full architectural state has already been published for interpretation. */
+        m->function_thread=m->function_root;
+        (void)gcn_native_fiber_switch_to(m->function_fibers,m->function_root->fiber);
+        /* The portable thread backend wakes suspended fibers during close. */
+        longjmp(current->exit,1);
+    }
     if(current && current!=m->function_root)longjmp(current->exit,1);
     longjmp(m->function_exit,1);
 }
@@ -183,7 +191,7 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
         if(source!=m->function_root)longjmp(source->exit,1);
         function_unsupported(native,observer,context);
     }
-    if(m->failed || m->quit) {
+    if(m->failed || m->quit || m->function_fallback_requested) {
         if(source!=m->function_root)longjmp(source->exit,1);
         longjmp(m->function_exit,1);
     }

@@ -29,7 +29,7 @@ case starts from reset; the fixture does not assume repeated invalid commands
 are a supported ROM conversation.
 
 Local validation on 2026-10-25 is retained under
-`G:/Temp/Codex/gcnllr/diagnostics/dsp161-{transport,rom}`. GCC and Windows Clang
+`<local-workspace>,rom}`. GCC and Windows Clang
 both reproduce the exact old-wrapper raw-zero failure and pass the corrected
 wrapper. Both AOT compilers and actual HLE pass the ROM cases. The common-HLE
 machine repeats real BIOS controls and title boot/save-load/movement in

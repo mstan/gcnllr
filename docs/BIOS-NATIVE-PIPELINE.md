@@ -187,7 +187,7 @@ qualification and owner acceptance remain open. The next check compares eager
 and streamed services on the BIOS-only CPU under recorded machine load. No new
 Wind Waker performance claim follows from this BIOS work.
 
-Private evidence is under `G:/Temp/Codex/gcnllr`: normal CPU receipt
+Private evidence is under `<local-workspace>`: normal CPU receipt
 `recompcore-system/bios-native-v1/built.json`, host receipts
 `recompcore-system/bios-native-{eager,streamed}-host/native-build.json`, source
 integration records in `diagnostics/services325-source-integration`, and build/

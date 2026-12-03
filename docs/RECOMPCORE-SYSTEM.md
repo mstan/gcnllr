@@ -21,7 +21,7 @@ The current integrated Clang candidate measured 14.2324 game updates/sec,
 60.462 ms of main-thread CPU time/update and 1,474 audio underruns over 21.008 s.
 Host CPU busy time was 54.35%. CPU/DSP interpreter and unresolved-miss counters
 were zero. This fails normal speed and headroom. Evidence:
-`G:/Temp/Codex/gcnllr/sessions/ww-pipeline036` and `ww-profile037`.
+`<local-workspace>` and `ww-profile037`.
 
 The donor's shipped startup cannot be retained as our boot route: it loads the
 DOL, manufactures low-memory boot state and preloads relocated REL data.
@@ -58,7 +58,7 @@ instructions, native misses, unsupported instructions or unsupported I/O.
 This also passes in the complete donor dependency graph with native DSP HLE
 enabled. Its seven HLE updates exercised no DSP mail or PCM workload, so this
 is not DSP audio qualification. Evidence is
-`G:/Temp/Codex/gcnllr/recompcore-system/reset-hle039.json`.
+`<local-workspace>`.
 
 `tools/recompcore_firmware.py` compiles firmware to the actual native CPU ABI.
 Supported SPR/cache operations formerly emitted as donor fallback calls are
@@ -90,7 +90,7 @@ firmware-device transfers, DI/SI transfers/errors/input, GP/CP/PE memory and
 completion ordering, and clock/DEC delivery. Graphics uses a renderer double in
 this contract test; it does not establish actual GPU output. These original
 contract checks do not establish normal audio, title execution or performance. Evidence:
-`G:/Temp/Codex/gcnllr/recompcore-system/contracts040.json` and its logs.
+`<local-workspace>` and its logs.
 
 A development probe linked the retained fully compiled GCC firmware archive
 to these current machine sources while the primary Clang build continued. It
@@ -101,7 +101,7 @@ The probe deliberately lacks DSP/render providers, so this is an expected
 unsupported-device stop, not a BIOS pass. Its archive predates the latest
 compiler-profile receipt and is explicitly unsuitable as an accepted build.
 Exact binary/archive/source identities and the failure log are retained under
-`G:/Temp/Codex/gcnllr/recompcore-system/gcc-probe040`.
+`<local-workspace>`.
 
 The native host now reuses RecompCore's complete Aurora/SDL audio-output
 service through a checked generated adaptation. Original PCM cadence is
@@ -505,7 +505,7 @@ new original orchestration interfaces are MIT. No proprietary bytes belong here.
 The measured BlueWake baseline is confirmed to have `BLUEWAKE_FIXED_CPU=ON`
 and `BLUEWAKE_FIXED_MEM1=ON`, using module-owned CPU and 32 MiB MEM1 storage.
 It uses the C backend, direct calls and gather pipe, with tuned Clang flags;
-see `G:/Temp/Codex/gcnllr/native/composite/CMakeCache.txt` and `build.ninja`.
+see `<local-workspace>` and `build.ninja`.
 Preserve that cooperating execution/storage arrangement when integrating the
 title. Firmware bodies still take a CPU pointer; title bodies use the selected
 module-owned fixed state. Equivalent title execution performance is not yet

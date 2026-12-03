@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""The engine-owned GameCube title entry."""
+import argparse,json,sys
+from pathlib import Path
+import title_runtime
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--title',type=Path,required=True,help='Consumer title.json')
+    sub=parser.add_subparsers(dest='command',required=True)
+    add=sub.add_parser('add',help='Create a title from the engine template and supplied profile data')
+    add.add_argument('--output',type=Path,required=True)
+    build=sub.add_parser('build')
+    for name in ('work-root','bios','disc'):build.add_argument('--'+name,type=Path,required=True)
+    build.add_argument('--jobs',type=int,default=2)
+    build.add_argument('--quality',choices=('quick','release'),default='quick')
+    build.add_argument('--cache',type=Path)
+    build.add_argument('--firmware-native',type=Path,help='Reuse original verified firmware generation')
+    build.add_argument('--development',action='store_true')
+    package=sub.add_parser('package')
+    package.add_argument('--work-root',type=Path,required=True)
+    package.add_argument('--output',type=Path,required=True)
+    play=sub.add_parser('play')
+    for name in ('work-root','bios','disc','profile'):
+        play.add_argument('--'+name,type=Path,required=True)
+    play.add_argument('--port',type=int,default=0)
+    play.add_argument('--background',action='store_true')
+    play.add_argument('--no-diagnostics',action='store_true')
+    play.add_argument('--no-fit-to-screen',action='store_true')
+    play.add_argument('--widescreen-aspect',choices=('fit','16:9','21:9','32:9'),default='fit')
+    play.add_argument('--efb-scale',type=int)
+    play.add_argument('--interpolation-fps',type=int,default=0)
+    play.add_argument('--keyboard-mouse')
+    play.add_argument('--cards',nargs=2)
+    play.add_argument('--netplay',nargs=6)
+    play.add_argument('--netplay-aspect',choices=('4:3','16:9','21:9','32:9'),default='16:9')
+    args=parser.parse_args(argv)
+    if args.command=='add':
+        from shared_tools import ROOT
+        sys.path.insert(0,str(ROOT))
+        from title_template import create
+        print(create(args.title,args.output,'gamecube'));return 0
+    if args.command=='build':
+        if args.jobs<1:parser.error('--jobs must be positive')
+        from title_build import build
+        print(build(args.title,args.disc.resolve(),args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development))
+        return 0
+    if args.command=='package':
+        from title_package import package
+        print(package(args.title,args.work_root,args.output));return 0
+    if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
+    title_runtime.configure(args.title)
+    return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve(),
+        args.profile.resolve(),args.port,background=args.background,
+        diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
+        efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
+        keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,
+        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect)
+
+if __name__=='__main__':raise SystemExit(main())

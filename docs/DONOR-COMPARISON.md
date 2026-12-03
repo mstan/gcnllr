@@ -12,7 +12,7 @@ retain their license and attribution when importing them.
 | [SA2B Recompiled](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled/tree/5eddd260df8bd9684e3169c42c5d6daa9373e09a) | `5eddd260df8bd9684e3169c42c5d6daa9373e09a` | Own compiler, CPU ABI, REL loader, SDK scheduler and AX implementation; shares Aurora with BlueWake. |
 | [lunchbox gcn-recomp](https://github.com/lunchbox-recomp/gcn-recomp/tree/9b0a2fee1c1b3e5625c70b2b10c20c2d9a959d48) | `9b0a2fee1c1b3e5625c70b2b10c20c2d9a959d48` | Shared title profiles, native execution/context bindings, OpenGL GX and microcode-specific DSP providers. |
 
-Private audit evidence is `G:/Temp/Codex/gcnllr/diagnostics/donor-audit080`:
+Private audit evidence is `<local-workspace>`:
 repository indexes, 27 narrowly selected files (under 0.4 MB total), exact
 source URLs and SHA-256 hashes in `sources.json`. No game assets or generated
 guest code are included. Existing BlueWake/RecompCore pins remain in the build

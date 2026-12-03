@@ -1,62 +1,74 @@
 # SPDX-License-Identifier: MIT
-"""Add the verified native Wind Waker DOL to the real IPL/device build."""
-import argparse
-import json
+"""One GameCube build path; consumers provide original identity, data and hooks."""
+import json,os,shutil,subprocess,sys
 from pathlib import Path
-from common import ROOT, digest, work_root, write_json
-from reference_build import ReferenceBuild
-from cpu_coverage import add_cpu_options
-from service_selection import add_service_options
-from native_identity import add_native_options
+from common import ROOT,digest,environment,run,write_json
+from native_toolchain import select
 
-DISC_SHA256 = "ec2d4ee790f48bee3d4c10feed166370df895f474e8db3f9af3b16ee001436df"
-DOL_SHA256 = "680e347ef8c77739165908cc6a375e5af714f354494daca17a1c34e53c275bec"
+def build_compiler(cache,jobs):
+    env,options=select(environment(cache))
+    cmake=shutil.which('cmake',path=env['PATH'])
+    if not cmake:raise RuntimeError('Install CMake and Ninja')
+    directory=cache/'compiler'
+    command=[cmake,'-S',ROOT,'-B',directory,'-G','Ninja','-DGCNLLR_PROFILE=player',
+        '-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',*options,
+        '-DCMAKE_RUNTIME_OUTPUT_DIRECTORY='+(directory/'bin').as_posix()]
+    for name in ('GCNLLR_CORE_SOURCE_DIR','GCNLLR_POWERPC_SOURCE_DIR'):
+        if os.environ.get(name):command.append('-D'+name+'='+os.environ[name])
+    run(command,env=env,log=cache/'logs/compiler-configure.log')
+    run([cmake,'--build',directory,'--target','dolrecomp','ipl_descramble','--parallel',jobs],env=env,log=cache/'logs/compiler-build.log')
+    suffix='.exe' if os.name=='nt' else ''
+    return directory/'bin'/('dolrecomp'+suffix),directory/'bin'/('ipl_descramble'+suffix)
 
+def build_donor_compiler(cache,jobs):
+    from source_checkout import checkout_exact
+    lock=json.loads((ROOT/'third_party/bluewake/config/dependencies.lock.json').read_text())
+    row=next(value for value in lock['dependencies'] if value['id']=='dolrecomp')
+    source=checkout_exact(cache/'source'/row['sha'],row['url'],row['sha'])
+    env,options=select(environment(cache));cmake=shutil.which('cmake',path=env['PATH'])
+    directory=cache/'recompcore-compiler'
+    run([cmake,'-S',source,'-B',directory,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',*options,
+        '-DDOLRECOMP_ENABLE_LLVM=OFF','-DDOLRECOMP_WARNINGS_AS_ERRORS=OFF',
+        '-DCMAKE_RUNTIME_OUTPUT_DIRECTORY='+(directory/'bin').as_posix()],env=env,log=cache/'logs/recompcore-compiler-configure.log')
+    run([cmake,'--build',directory,'--target','dolrecomp','--parallel',jobs],env=env,log=cache/'logs/recompcore-compiler-build.log')
+    return directory/'bin'/('dolrecomp.exe' if os.name=='nt' else 'dolrecomp')
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work-root", required=True)
-    parser.add_argument("--disc", type=Path, required=True)
-    parser.add_argument("--jobs", type=int, default=2)
-    parser.add_argument("--aurora-library", type=Path)
-    parser.add_argument("--native-gx-library", type=Path)
-    add_cpu_options(parser)
-    add_service_options(parser)
-    add_native_options(parser)
-    args = parser.parse_args()
-    work = work_root(args.work_root)
-    build = ReferenceBuild(work, args.jobs, aurora=args.aurora_library, coverage=args.coverage,
-                           native_gx=args.native_gx_library, lle=args.lle,dsp=args.dsp,dsp_aot_dir=args.dsp_aot_dir,
-                           fast_title=args.native_title,fast_clang=args.native_title_clang)
-    stamp = json.loads((work / "reference/ipl.json").read_text())
-    if digest(args.disc) != DISC_SHA256:
-        raise ValueError("This pilot requires the exact GZLE01 revision 0 disc identity")
-    base = work / "reference/windwaker"
-    dol = base / "extracted/sys/main.dol"
-    compiler = build.build / "reference/compiler" / ("dolrecomp" + build.suffix)
-    if not dol.is_file() or digest(dol) != DOL_SHA256:
-        build.command("extract-windwaker", [compiler, "extract", "--native-only", args.disc.resolve(), base / "extracted"])
-    if digest(dol) != DOL_SHA256:
-        raise ValueError("Extracted Wind Waker DOL identity differs")
-    from prepare_apploader import prepare
-    prepare(work, compiler, dol.parent / "apploader.img", args.jobs)
-    generated = base / "native/generated"
-    receipt = base / "title.json"
-    identity = {"disc": DISC_SHA256, "dol": DOL_SHA256, "compiler": digest(compiler)}
-    prior = json.loads(receipt.read_text()) if receipt.is_file() else {}
-    if prior.get("identity") != identity or not (generated / "generated.h").is_file():
-        build.command("generate-windwaker", [compiler, "--gamecube", dol, base / "native",
-                                             "--chunk-instructions", "1024", "-j", args.jobs])
-    if not (generated / "generated.h").is_file():
-        raise RuntimeError("No generated title module")
-    from prepare_rels import prepare as prepare_rels
-    prepare_rels(work, compiler, base / "extracted/files", args.jobs)
-    build.configure(Path(stamp["generated"]), generated, dol)
-    build.compile("gcn_boot")
-    write_json(receipt, {"identity": identity, "generated": str(generated),
-                         "boot_route": "real-ipl-di-apploader-title", "qualification": "unverified",
-                         "rel_coverage": "415 disc-derived native REL modules; runtime routes require qualification"})
-
-
-if __name__ == "__main__":
-    main()
+def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False):
+    import title_generation
+    title=title.resolve(strict=True);profile=json.loads(title.read_text());work=work.resolve();work.mkdir(parents=True,exist_ok=True)
+    cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
+    title_generation.configure(title)
+    title_generation.prepare(disc,work,include_rels=True)
+    compiler,descrambler=build_compiler(cache,jobs)
+    recipe=profile['build']['recipe']
+    if recipe=='block-native':
+        command=[sys.executable,str(ROOT/'tools/native_title.py'),'--framework',str(ROOT),'--profile',str(title),
+            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs)]
+        subprocess.run(command,check=True)
+    elif recipe=='function-native':
+        from recompcore_firmware import prepare as prepare_firmware
+        from recompcore_apploader import prepare as prepare_apploader
+        from recompcore_build import build as build_host
+        from source_checkout import checkout_exact
+        annotations=checkout_exact(cache/'annotations'/profile['annotation_commit'],
+            profile['annotation_repository'],profile['annotation_commit'])
+        functions=title_generation.native_functions(work,compiler,annotations)
+        donor_compiler=build_donor_compiler(cache,jobs)
+        firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
+        app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
+        host=build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
+            build_type='Release' if quality=='release' else 'Debug',development=development,
+            netplay=bool(profile['application'].get('netplay',False)))
+        host_value=json.loads(host.read_text());configuration=host_value['configuration']
+        write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
+            'native_module':None,'controller_profiles':True,'efb_supersampling':configuration['graphics']=='aurora'})
+    else:raise ValueError('Unknown native producer recipe')
+    env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
+    launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
+    configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,
+        '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios),*options]
+    if os.environ.get('RECOMP_UI_ROOT'):configure.append('-DRECOMP_UI_ROOT='+os.environ['RECOMP_UI_ROOT'])
+    if os.environ.get('GCNLLR_CORE_SOURCE_DIR'):configure.append('-DGCNLLR_CORE_SOURCE_DIR='+os.environ['GCNLLR_CORE_SOURCE_DIR'])
+    run(configure,env=env,log=work/'logs/launcher-configure.log')
+    run([cmake,'--build',launcher,'--target','gcnllr-title-app','--parallel',jobs],env=env,log=work/'logs/launcher-build.log')
+    return launcher

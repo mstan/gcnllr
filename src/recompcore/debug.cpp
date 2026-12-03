@@ -214,7 +214,7 @@ struct GcnNativeDebug {
             picojson::array regs;for(u32 v:cpu->gpr)regs.push_back(number(v));result["gpr"]=Value(regs);
         } else if(*cmd=="execution_state") {
             result["native_dispatches"]=number(s.dispatches);result["cycles"]=number(s.cycles);
-            result["cpu_interpreter_instructions"]=number(0);result["native_misses"]=number(s.misses);
+            result["cpu_interpreter_instructions"]=number(s.cpu_interpreter_instructions);result["native_misses"]=number(s.misses);
             result["unsupported_instructions"]=number(s.unsupported_instructions);result["unsupported_io"]=number(s.unsupported_io);
             result["failed"]=Value(bool(s.failed));result["pc"]=number(cpu->pc);result["fields"]=number(s.fields);
             result["paused"]=Value(paused);

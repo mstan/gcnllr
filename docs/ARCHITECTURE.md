@@ -32,14 +32,14 @@ additional static native DSP execution choice and its interpreter floor.
 Those composition results do not qualify substitution in the newer RecompCore
 machine. Its software-GX and static-DSP replacement wiring remains open.
 
-Owner-authorized development builds now default to native-first execution with
-interpreter fallback and miss capture (`GCNLLR_STATIC_CPU=OFF`). Missing code is
-recorded by PC and page content identity; execution returns to native dispatch
-after each fallback step. `build/run --strict` selects a separately retained
-native-only executable (`GCNLLR_STATIC_CPU=ON`): a miss is recorded and stops
-before any interpreter instruction retires. Completed binary receipts and
-session records identify the policy and counts; acceptance still requires zero
-interpreter execution and unresolved native misses. The current emitter is salvaged DolRecomp code,
+Player builds use native dispatch with a linked, counted interpreter fallback.
+A compiled-code miss executes on the live CPU through the observed memory bus
+and returns to native dispatch. Exit reports and development diagnostics show
+the actual native and interpreted work; zero fallback is not a player gate.
+`GCNLLR_EXECUTION_PROFILE=qa-stop-on-miss` builds the separately named
+`gcnllr-native-reset-qa` coverage product. Player products have no runtime
+stop-on-miss control. `GCNLLR_DEVELOPMENT=ON` builds diagnostic listeners and
+rings; they are off in player builds. The current emitter is salvaged DolRecomp code,
 including its disclosed ancestry; it is a replaceable CPU compiler component,
 not adoption of a ModernGekko runtime architecture. Aurora supplies native
 graphics/host services and does not supply a PowerPC CPU compiler.

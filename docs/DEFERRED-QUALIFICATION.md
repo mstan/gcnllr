@@ -6,7 +6,7 @@ rendering, controls and audio. Do not reopen this milestone for a larger CPU
 test campaign, another routine owner handoff or additional BIOS optimization.
 Accepted evidence: private `sessions/bios-owner-aurora469/observations.json`
 and `recompcore-system/bios-native-aurora466-host/native-build.json` beneath
-`G:/Temp/Codex/gcnllr`. Keep that reproducible baseline.
+`<local-workspace>`. Keep that reproducible baseline.
 
 The items below are deferred work, not failed user validation or prerequisites
 for starting the game. Existing evidence stays valid within its recorded scope.

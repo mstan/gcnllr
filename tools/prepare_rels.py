@@ -35,8 +35,6 @@ def array(name, values):
 
 def prepare(work, compiler, files, jobs=2):
     modules = collect(files)
-    if len(modules) != 415:
-        raise ValueError(f"GZLE01 requires 415 REL modules, found {len(modules)}")
     return prepare_modules(work, compiler, modules, jobs)
 
 
@@ -114,7 +112,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-root", required=True)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--files", type=Path, required=True)
+    parser.add_argument("--compiler", type=Path, required=True)
     args = parser.parse_args()
     work = work_root(args.work_root)
-    print(prepare(work, work / "reference/build/reference/compiler/dolrecomp.exe",
-                  work / "reference/windwaker/extracted/files", args.jobs))
+    print(prepare(work, args.compiler,
+                  args.files, args.jobs))

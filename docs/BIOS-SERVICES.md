@@ -30,15 +30,15 @@ wait and clock tests exercise these boundaries; booting alone proves less.
 
 ```powershell
 # Normal optimized BIOS, with development miss capture
-py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios
-py -3 tools/gcnllr.py run --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --session owner --playtest
+py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios
+py -3 tools/gcnllr.py run --work-root <local-workspace> --bios F:/path/to/bios --session owner --playtest
 
 # Retain GPU performance while replacing two groups with their LLE providers
-py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --lle firmware --lle clock --strict
-py -3 tools/gcnllr.py run --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --session mixed --lle firmware --lle clock --strict --playtest
+py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios --lle firmware --lle clock --strict
+py -3 tools/gcnllr.py run --work-root <local-workspace> --bios F:/path/to/bios --session mixed --lle firmware --lle clock --strict --playtest
 
 # Build and execute all eight combinations on identical guest-field inputs
-py -3 tools/check_bios_composition.py --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --session matrix --matrix
+py -3 tools/check_bios_composition.py --work-root <local-workspace> --bios F:/path/to/bios --session matrix --matrix
 ```
 
 Each composition has a distinct executable name and completed build receipt.
