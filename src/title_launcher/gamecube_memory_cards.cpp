@@ -11,6 +11,11 @@
 #include <random>
 #include <stdexcept>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 
 namespace gcnllr::cards {
 namespace {
@@ -100,7 +105,11 @@ void write_new(const fs::path& path, const Bytes& data) {
     // Exclusive creation protects an existing card even if a picker or a
     // second launcher chose the same path.
 #ifdef _WIN32
-    auto* file = _wfopen(path.c_str(), L"wbx");
+    const int descriptor = _wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                                  _S_IREAD | _S_IWRITE);
+    auto* file = descriptor < 0 ? nullptr : _fdopen(descriptor, "wb");
+    if (descriptor >= 0 && !file)
+        _close(descriptor);
 #else
     auto* file = std::fopen(path.c_str(), "wbx");
 #endif
