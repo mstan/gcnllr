@@ -475,12 +475,11 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
-    const char* python=getenv("GCNLLR_PYTHON");
-    if(!python || !*python)python=
 #ifdef _WIN32
-        "pythonw.exe";
+    const auto python_path=(base/"engine/python/pythonw.exe").u8string();
+    const char* python=python_path.c_str();
 #else
-        "python3";
+    const char* python="python3";
 #endif
     std::vector<const char*> arguments{python, runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
         "--profile", profile.directory.c_str(), "--disc", profile.disc.c_str(), "--bios", bios.c_str(),

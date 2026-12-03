@@ -86,6 +86,11 @@ function(gcnllr_add_title title_directory)
     recomp_target_launcher_netplay(gcnllr-title-app)
   endif()
   if(WIN32)
+    find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+    add_custom_command(TARGET gcnllr-title-app POST_BUILD
+      COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/bundle_python.py"
+        --destination "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/python"
+        --cache "${CMAKE_BINARY_DIR}/downloads/python" VERBATIM)
     set_target_properties(gcnllr-title-app PROPERTIES WIN32_EXECUTABLE TRUE)
     if(TARGET SDL3::SDL3-shared)
       add_custom_command(TARGET gcnllr-title-app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different

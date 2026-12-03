@@ -6,11 +6,21 @@ from common import ROOT,digest,write_json
 import title_runtime
 import workflow_support as workflow
 import artifact_closure
+import release_policy
+import bundle_python
 
 def package(title,work,output):
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()
     profile=json.loads(title.read_text());title_runtime.configure(title)
     receipt=title_runtime.load_receipt(work)
+    host=json.loads(Path(receipt['native_host']).read_text())
+    configuration=host['configuration']
+    if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
+        raise ValueError('Release packaging requires a Release player build with development and QA disabled')
+    if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
+        raise ValueError('QA runtimes cannot be released')
+    release_policy.default_source(title.parent)
+    release_policy.default_source(ROOT,detached=True)
     module=Path(receipt['native_module']) if receipt.get('native_module') else None
     closure=workflow.artifact_closure(Path(receipt['native_host']),module)
     stage=output/'stage'/profile['application']['executable']
@@ -18,6 +28,7 @@ def package(title,work,output):
     stage.mkdir(parents=True)
     launcher=work/'launcher';suffix='.exe' if os.name=='nt' else ''
     app=launcher/(profile['application']['executable']+suffix)
+    if os.name=='nt':bundle_python.verify(launcher/'engine/python')
     shutil.copy2(app,stage/app.name)
     for name in ('assets','engine'):
         if (launcher/name).is_dir():shutil.copytree(launcher/name,stage/name)
@@ -52,9 +63,11 @@ def package(title,work,output):
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
+    expected=release_policy.payload(stage)
     archive=output/(profile['application']['executable']+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
     with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as target:
         for file in stage.rglob('*'):
             if file.is_file():target.write(file,file.relative_to(stage.parent))
+    release_policy.verify_zip(archive,stage,expected)
     return archive

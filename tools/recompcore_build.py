@@ -67,6 +67,7 @@ def machine_sources() -> dict:
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
     files += [ROOT/'include/gcnllr/device_domains.h']
+    files += [ROOT/'third_party/lle/runtime/include/gcnllr/native_share.h']
     files += [ROOT/'third_party/lle/runtime/src'/name for name in ('device_domains.c','resident_memory.c')]
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
@@ -505,6 +506,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
+            'build_type':build_type,'development':development,
+            'execution_profile':next((line.split('=',1)[1] for line in (directory/'CMakeCache.txt').read_text().splitlines() if line.startswith('GCNLLR_EXECUTION_PROFILE:')),'unknown'),
             'function_stack_spans':function_stack_spans,
             'native_thp_video':native_thp_video,
             'game_state':game_state,

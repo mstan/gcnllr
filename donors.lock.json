@@ -15,9 +15,9 @@
     "role": "Preferred native graphics/service foundation; not ModernGekko"
   },
   "bluewake": {
-    "url": "https://github.com/mstan/bluewake-gcnllr.git",
+    "url": "https://github.com/chrissotraidis/bluewake.git",
     "upstream": "https://github.com/chrissotraidis/bluewake.git",
-    "commit": "6d9a3a9795ef38d807597691eb17cece198cab7b",
+    "commit": "99ac007bd73477aa617f237c695cc27759135d9f",
     "path": "third_party/bluewake",
     "license": "GPL-3.0-or-later",
     "role": "Separate Wind Waker comparison runtime and real source builder; not the machine foundation",

@@ -85,6 +85,7 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
 
 
 def native_functions(work,compiler,annotations,**options):
+    from native_hook_codegen import source_hooks
     from native_title import checked_checkout
     checked_checkout(annotations,PROFILE['annotation_commit'])
     config=annotations/Path(PROFILE['annotation_config']).parent
@@ -100,6 +101,7 @@ def native_functions(work,compiler,annotations,**options):
     spec=importlib.util.spec_from_file_location('gcn_title_hooks',hook_path)
     hooks=importlib.util.module_from_spec(spec);spec.loader.exec_module(hooks)
     identity={'title':PROFILE,'compiler':digest(compiler),'generator':digest(Path(__file__)),
+              'hook_codegen':digest(Path(__file__).with_name('native_hook_codegen.py')),
               'hooks':digest(hook_path),'options':options,'rels':modules}
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
     output=work/'function-native'/key;output.mkdir(parents=True,exist_ok=True)
@@ -112,13 +114,13 @@ def native_functions(work,compiler,annotations,**options):
             for part in field.split('.'):value=value[part]
             arguments.append(str(value))
         subprocess.run([str(compiler),'function-native',str(dol),str(symbols),str(output/'dol'),*arguments],check=True)
-        hooks.after_dol(output/'dol',PROFILE,options)
+        with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
         includes=['dol/native_sources.cmake'];canonical=0xc0400000
         for name in sorted(modules):
             rel=rel_root/name;destination='rels/'+rel.stem
             subprocess.run([str(compiler),'function-native-rel',str(rel),str(config/'rels'/rel.stem/'symbols.txt'),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
-            hooks.after_rel(output/destination,rel,PROFILE)
+            with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
             includes.append(destination+'/native_rel_sources.cmake')
             canonical+=(rel.stat().st_size+0x1ffff)&~0xffff
         declarations=[]
