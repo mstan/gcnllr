@@ -35,7 +35,7 @@ def build_donor_compiler(cache,jobs):
 
 def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False):
     import title_generation
-    title=title.resolve(strict=True);profile=json.loads(title.read_text());work=work.resolve();work.mkdir(parents=True,exist_ok=True)
+    title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
     title_generation.configure(title)
     title_generation.prepare(disc,work,include_rels=True)
@@ -57,10 +57,11 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
-        host=build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
+        build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
             netplay=bool(profile['application'].get('netplay',False)))
-        host_value=json.loads(host.read_text());configuration=host_value['configuration']
+        host=work/'recompcore-system/native-build.json'
+        host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
             'native_module':None,'controller_profiles':True,'efb_supersampling':configuration['graphics']=='aurora'})
     else:raise ValueError('Unknown native producer recipe')
