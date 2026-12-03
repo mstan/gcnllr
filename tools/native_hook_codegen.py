@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from difflib import SequenceMatcher
 import re
 
-PREFIX=re.compile(r'^    (?:cpu->instruction_pc=DR_NATIVE_GUEST_PC\(0x[0-9A-F]+u\);.*|active\.remaining_cycles=[0-9]+u;|\+\+cpu->instructions;)\n$')
+PREFIX=re.compile(r'^    (?:/\* native-fpu \*/.*|cpu->instruction_pc=DR_NATIVE_GUEST_PC\(0x[0-9A-F]+u\);.*|active\.remaining_cycles=[0-9]+u;|\+\+cpu->instructions;)\n$')
 
 @contextmanager
 def source_hooks(directory):
