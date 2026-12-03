@@ -278,6 +278,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
+    # Independent native views use the shared queued display owner. Select
+    # its complete contract for every function-native title opting into netplay.
+    if netplay and function_manifest:gpu_owned_display=True
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
