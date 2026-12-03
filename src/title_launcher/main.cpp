@@ -555,6 +555,8 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     } else
 #endif
         exited = SDL_WaitProcess(process, true, &code);
+    std::ofstream(fs::u8path(profile.directory) / "process-result.log")
+        << "waited=" << exited << " exit=" << code << " detail=" << SDL_GetError() << '\n';
     SDL_DestroyProcess(process);
     if (!exited || code != 0)
         throw std::runtime_error("The game could not start or exited with an error. See play-error.log in the profile directory.");
