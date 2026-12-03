@@ -481,10 +481,12 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     const auto python_path=(base/"engine/python/pythonw.exe").u8string();
     const char* python=python_path.c_str();
 #else
+    // No application-local interpreter is staged on this platform yet, and
+    // packaging refuses it. An unpackaged tree keeps the host interpreter.
     const auto python_path=(base/"engine/python/bin/python3").u8string();
-    const char* python=python_path.c_str();
+    const char* python=fs::is_regular_file(fs::u8path(python_path)) ? python_path.c_str() : "python3";
 #endif
-    if (!fs::is_regular_file(fs::u8path(python)))
+    if (python==python_path.c_str() && !fs::is_regular_file(fs::u8path(python_path)))
         throw std::runtime_error("The application is incomplete. Extract a fresh copy before playing.");
     const auto bootstrap=(base/"engine/tools/player_python.py").u8string();
     std::vector<const char*> arguments{python, "-I", "-B", bootstrap.c_str(), runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),

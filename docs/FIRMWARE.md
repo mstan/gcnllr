@@ -18,7 +18,8 @@ builds do not import or hash those providers. A selected provider is included
 in the build's source identity and supplied to the shared CMake targets.
 
 The application-local Python runtime has a previous Windows x64 Play check.
-The launcher never resolves Python from the player's PATH. Linux/macOS
+A Windows launcher never resolves Python from the player's PATH; an unpackaged
+Linux/macOS tree still uses the host `python3` until the runtime is staged there. Linux/macOS
 application-local interpreter staging and player archive dependency closure
 have not been implemented or qualified, so player packaging refuses those
 platforms. This limitation concerns release delivery, not an architectural
