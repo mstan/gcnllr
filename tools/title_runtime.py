@@ -56,7 +56,7 @@ def retain_legacy_device_cache(directory: Path) -> None:
         print(f"Could not restore the previous graphics device cache: {error}", file=sys.stderr)
         return
     if source is not None:
-        from native_title import seed_graphics_device_cache
+        from device_cache import seed_graphics_device_cache
         seed_graphics_device_cache(directory, source)
 
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,

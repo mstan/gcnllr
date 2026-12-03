@@ -486,7 +486,8 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
 #endif
     if (!fs::is_regular_file(fs::u8path(python)))
         throw std::runtime_error("The application is incomplete. Extract a fresh copy before playing.");
-    std::vector<const char*> arguments{python, "-I", "-B", runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
+    const auto bootstrap=(base/"engine/tools/player_python.py").u8string();
+    std::vector<const char*> arguments{python, "-I", "-B", bootstrap.c_str(), runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
         "--profile", profile.directory.c_str(), "--bios", bios.c_str(),
         "--port", debug_port.c_str()};
     if (!firmware_only) {

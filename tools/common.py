@@ -35,9 +35,10 @@ def environment(work: Path, *, playback: bool = False) -> dict[str, str]:
         env.pop("SDL_AUDIODRIVER", None)
     else:
         env["SDL_AUDIODRIVER"] = "dummy"
-    if os.name == "nt":
+    if os.name == "nt" and not (ROOT/'player-runtime.json').is_file():
         # Avoid MSYS path-rewriting shims when invoking native tools.
-        env["PATH"] = r"C:\msys64\mingw64\bin" + os.pathsep + env.get("PATH", "")
+        tools=Path(env.get('SystemDrive','C:')+'/')/'msys64/mingw64/bin'
+        env["PATH"] = str(tools) + os.pathsep + env.get("PATH", "")
     return env
 
 

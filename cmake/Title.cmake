@@ -100,8 +100,8 @@ function(gcnllr_add_title title_directory)
     gcnllr_add_recomp_net()
     recomp_target_launcher_netplay(gcnllr-title-app)
   endif()
+  find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
   if(WIN32)
-    find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
     add_custom_command(TARGET gcnllr-title-app POST_BUILD
       COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/bundle_python.py"
         --destination "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/python"
@@ -125,10 +125,9 @@ function(gcnllr_add_title title_directory)
         "$<TARGET_FILE_DIR:gcnllr-title-app>/${_prefetch}" VERBATIM)
   endif()
   add_custom_command(TARGET gcnllr-title-app POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/tools"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${_GCNLLR_TITLE_ENGINE}/tools" "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/tools"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/third_party/lle/runtime/tools"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${GCNLLR_CORE_SOURCE_DIR}/tools" "$<TARGET_FILE_DIR:gcnllr-title-app>/engine/third_party/lle/runtime/tools"
+    COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
+      --engine "${_GCNLLR_TITLE_ENGINE}" --core "${GCNLLR_CORE_SOURCE_DIR}"
+      --destination "$<TARGET_FILE_DIR:gcnllr-title-app>/engine"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${title_directory}/title.json" "$<TARGET_FILE_DIR:gcnllr-title-app>/title.json"
     VERBATIM)
 endfunction()

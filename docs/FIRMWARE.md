@@ -17,10 +17,18 @@ those hook inputs; generic CPU/module compilation remains here. Normal game
 builds do not import or hash those providers. A selected provider is included
 in the build's source identity and supplied to the shared CMake targets.
 
-The application-local Python runtime is currently qualified for Windows x64.
+The application-local Python runtime has a previous Windows x64 Play check.
 The launcher never resolves Python from the player's PATH. Linux/macOS
 application-local interpreter staging and player archive dependency closure
 have not been implemented or qualified, so player packaging refuses those
 platforms. This limitation concerns release delivery, not an architectural
-inability to bundle Python. Wii's player launcher and backup extraction are
-native and have no runtime Python dependency.
+inability to bundle Python. A pinned portable-runtime staging experiment
+failed the new archive path check: upstream frozen code contains drive-path
+examples. The existing Windows Python and graphics libraries also contain
+their vendors' source/build paths. Current strict archive qualification remains
+open, separately from runtime startup. Wii's player launcher and backup
+extraction are native and have no runtime Python dependency.
+
+Player staging copies only the launcher's runtime imports. Build and QA tools
+are excluded, installed toolchain paths are not added during player launch,
+and the local interpreter enters through an isolated common bootstrap.
