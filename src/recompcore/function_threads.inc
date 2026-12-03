@@ -7,11 +7,20 @@ typedef struct GcnNativeThread {
     uintptr_t saved_interrupt;
     u32 context, resume_pc;
     void* saved;
+    DrNativeFrame* frame;
     jmp_buf exit;
 } GcnNativeThread;
 
 static _Noreturn void function_leave(GcnNativeMachine* m) {
     GcnNativeThread* current=m->function_thread;
+    if(m->function_fallback_requested && current && current!=m->function_root) {
+        /* Return on the root fiber before unwinding its C stack. The guest's
+         * full architectural state has already been published for interpretation. */
+        m->function_thread=m->function_root;
+        (void)gcn_native_fiber_switch_to(m->function_fibers,m->function_root->fiber);
+        /* The portable thread backend wakes suspended fibers during close. */
+        longjmp(current->exit,1);
+    }
     if(current && current!=m->function_root)longjmp(current->exit,1);
     longjmp(m->function_exit,1);
 }
@@ -85,7 +94,7 @@ static void function_threads_reap(GcnNativeMachine* m) {
     GcnNativeThread* retired=m->function_retired;
     if(!retired)return;
     if(!gcn_native_fiber_discard(m->function_fibers,retired->fiber))
-        function_unsupported(&m->function_cpu,m->cpu->pc,retired->context);
+        function_fallback(&m->function_cpu,m->cpu->pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
     GcnNativeThread** entry=&m->function_threads;
     while(*entry!=retired)entry=&(*entry)->next;
     *entry=retired->next;
@@ -102,9 +111,9 @@ static void function_thread_entry(void* user) {
     const u32 start=m->cpu->pc;
     const u32 exit=native->lr;
     dr_native_linked(native,start,start)(native,m->function_memory.base);
-    if(native->resume)function_unsupported(native,start,thread->context);
+    if(native->resume)function_fallback(native,start,m->cpu->pc,DR_NATIVE_MISS_TARGET);
     dr_native_linked(native,start,exit)(native,m->function_memory.base);
-    function_unsupported(native,start,exit);
+    function_fallback(native,start,native->lr&~3u,DR_NATIVE_MISS_TARGET);
 }
 
 static void function_thread_resume(GcnNativeThread* thread,bool switched) {
@@ -125,7 +134,9 @@ static void function_thread_resume(GcnNativeThread* thread,bool switched) {
         function_resume(m,continuation,switched ? GCN_RESUME_AFTER_FIBER_SWITCH : GCN_RESUME_SELF_SAVED);
         return;
     }
-    function_unsupported(&m->function_cpu,target,thread->context);
+    /* A valid guest context can name an interior PC with no suspended C
+     * continuation. Leave the native stack and let counted dispatch resume it. */
+    function_fallback(&m->function_cpu,target,target,DR_NATIVE_MISS_TARGET);
 }
 
 static u32 function_context_address(GcnNativeMachine* m) {
@@ -137,13 +148,14 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     GcnNativeMachine* m=native->host;
     if(!m->function_thread && (!m->function_interrupt ||
        !function_root_thread(m,m->function_interrupt->context)))
-        function_unsupported(native,observer,m->cpu->pc);
+        function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
     const u32 context=function_context_address(m);
     if(context-0x80000000u>=m->cpu->ram_size)
-        function_unsupported(native,observer,context);
+        function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
 
     GcnNativeThread* source=m->function_thread;
     source->interrupt=m->function_interrupt;
+    source->frame=native->frame;
     GcnNativeThread* target=m->function_threads;
     while(target && target->context!=context)target=target->next;
     if(!target) {
@@ -151,13 +163,13 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
          * Interior continuations are only resumed on an existing C stack. */
         (void)dr_native_linked(native,observer,m->cpu->pc);
         target=calloc(1,sizeof(*target));
-        if(!target)function_unsupported(native,observer,context);
+        if(!target)function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         target->context=context;
         target->machine=m;
         target->fiber=gcn_native_fiber_create(m->function_fibers,function_thread_entry,target);
         if(!target->fiber) {
             free(target);
-            function_unsupported(native,observer,context);
+            function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         }
         target->next=m->function_threads;
         m->function_threads=target;
@@ -169,7 +181,7 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     if(source!=m->function_root) {
         const u32 offset=source->context-0x80000000u;
         const u8* state=function_ram(m,offset+0x2c8u,2);
-        if(!state)function_unsupported(native,observer,source->context);
+        if(!state)function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         const u32 status=dr_native_read_be(state,2);
         if(status==0 || status==8u)m->function_retired=source;
     }
@@ -177,17 +189,28 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     ++m->function_switches;
     m->function_thread=target;
     m->function_interrupt=target->interrupt;
+    native->frame=target->frame;
     if(!gcn_native_fiber_switch_to(m->function_fibers,target->fiber)) {
+        m->function_thread=source;
+        m->function_interrupt=source->interrupt;
+        native->frame=source->frame;
         /* The portable baton wakes suspended workers during root teardown.
          * Unwind this worker's own entry without touching the active owner. */
-        if(source!=m->function_root)longjmp(source->exit,1);
-        function_unsupported(native,observer,context);
+        if(m->failed || m->quit || m->function_fallback_requested) {
+            if(source!=m->function_root)longjmp(source->exit,1);
+            longjmp(m->function_exit,1);
+        }
+        /* RFI already installed the guest target and register bank. */
+        function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
     }
-    if(m->failed || m->quit) {
+    if(m->failed || m->quit || m->function_fallback_requested) {
         if(source!=m->function_root)longjmp(source->exit,1);
         longjmp(m->function_exit,1);
     }
-    if(m->function_thread!=source)function_unsupported(native,observer,context);
+    if(m->function_thread!=source) {
+        m->function_thread=source;m->function_interrupt=source->interrupt;native->frame=source->frame;
+        function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
+    }
     function_threads_reap(m);
     function_thread_resume(source,true);
 }

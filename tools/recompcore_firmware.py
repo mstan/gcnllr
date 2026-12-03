@@ -49,7 +49,8 @@ def prepare(work: Path, ipl: Path, compiler: Path, descrambler: Path, *,
                 'vectors': digest(vectors) if vectors else None, 'generator': digest(Path(__file__))}
     identity['system_codegen'] = digest(Path(__file__).with_name('native_system.py'))
     identity['bootstrap_receipt'] = digest(bootstrap_receipt) if bootstrap_receipt else None
-    stage = 'complete' if post_dma else 'bs1'
+    identity['rom_sections']=not bool(post_dma)
+    stage = 'complete' if post_dma else 'rom-sections'
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
     base = work / 'recompcore-system' / ('firmware-' + identity['ipl'][:12]) / (stage + '-' + key)
     stamp = base / 'firmware-native.json'
@@ -67,6 +68,11 @@ def prepare(work: Path, ipl: Path, compiler: Path, descrambler: Path, *,
     run([descrambler, ipl, '-o', descr], env=env, log=base / 'descramble.log')
     data = descr.read_bytes()
     sections = [(0xFFF00100, data[0x100:0x800])]
+    if not post_dma:
+        # The reset loader copies this exact original ROM range into MEM1.
+        # Compile its functions without supplying startup RAM or installed
+        # vectors. Actual reset/EXI/DMA still populate all runtime bytes.
+        sections.append((0x81300000,data[0x820:0x820+0x16FFE0]))
     if post_dma:
         proof = json.loads(bootstrap_receipt.read_text(encoding='utf-8'))
         captured_root = Path(proof['generated']).resolve().parents[1]

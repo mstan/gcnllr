@@ -114,8 +114,9 @@ endurance and broader correctness remain unqualified.
 
 ## Build and title identity
 
-`reference` and `windwaker-comparison` are fixed build profiles. CMake rejects
-unknown profiles. The native adapter checks the exact BlueWake commit, and
+`player` is the normal engine profile; `lle` selects the deliberate accuracy
+floor. Titles use the engine entry and select quick or optimized release quality.
+Stop-on-miss is the separately named `qa-stop-on-miss` build selection. The native adapter checks the exact BlueWake commit, and
 the donor builder checks RecompCore/DolRecomp pins and its generated-source
 digest. Local receipts record firmware/disc identity and the actual route.
 An alternate donor can implement the same observable service contract without
@@ -192,23 +193,25 @@ compatibility does not.
 
 ## Diagnostics and qualification
 
-The reference uses newline-delimited JSON over localhost, port 4381 by default:
-`{"id":1,"cmd":"ping"}`. `tools/gcnllr.py probe` validates success/error
-responses. Useful commands: `get_registers`, `read_ram`, `screenshot`,
+Development builds expose newline-delimited JSON over localhost; player
+listeners are off. The accuracy floor uses `{"id":1,"cmd":"ping"}`.
+Useful floor commands include `get_registers`, `read_ram`, `screenshot`,
 `set_input`, `execution_state`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
 `mmio_dump`, `event_dump`, `pc_seen`, `checkpoint_arm`, `checkpoint_resume`,
 `insert_disc`, `eject_disc`, `quit`. See imported debug source for parameter
 details; screenshots are actual decoded guest XFBs.
 `execution_state` exposes retired interpreter instructions and unique native
-misses; static acceptance requires both to remain zero throughout the exercised
-route. `audio_state` separates optional silent capture counters from actual
+misses. Every player links a counted instruction interpreter: a native coverage
+miss continues through it. Nonzero fallback is reported honestly and does not
+fail a player build. Only the named coverage-QA selection stops on a miss. `audio_state` separates optional silent capture counters from actual
 speaker-device counters. A valid nonzero PCM capture is delivery evidence,
 not a fidelity or audible-quality claim.
 
 Compiled `services` identities expose graphics, firmware and clock providers
 independently. The DSP backend has separate native/interpreter/miss counters.
-Native DSP acceptance requires a positive native count as well as zero
-interpreter/miss counts and a complete successful shutdown journal. Build
+DSP HLE identifies its supported native ucode implementation; AOT reports its
+native and counted interpreter work separately. Player AOT retains fallback;
+strict coverage is an explicit QA selection, not a player acceptance gate. Build
 receipts and session hashes identify the actual binary; a configuration request
 alone is not execution evidence. See [BIOS-SERVICES.md](BIOS-SERVICES.md).
 

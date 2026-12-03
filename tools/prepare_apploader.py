@@ -95,11 +95,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-root", required=True)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--captures", type=Path)
     args = parser.parse_args()
     work = work_root(args.work_root)
-    print(prepare(work, work / "reference/build/reference/compiler/dolrecomp.exe",
-                  work / "reference/windwaker/extracted/sys/apploader.img", args.jobs, args.captures))
+    print(prepare(work, args.compiler,
+                  args.image, args.jobs, args.captures))
 
 
 if __name__ == "__main__":

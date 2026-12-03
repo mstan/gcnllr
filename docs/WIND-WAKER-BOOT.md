@@ -11,7 +11,7 @@ reports zero interpreter instructions and zero native misses. DSP execution
 uses the functioning LLE interpreter for this bring-up. The 52-second unpaced
 diagnostic includes checkpoints and does not qualify speed, audio, gameplay
 or saves. Captures, journals, session identities and original media remain
-private under `G:/Temp/Codex/gcnllr`.
+private under `<local-workspace>`.
 
 ## Defects isolated on the real route
 

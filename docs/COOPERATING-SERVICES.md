@@ -68,7 +68,7 @@ remain possible next changes, selected from actual built measurements.
 
 ## Evidence and next checks
 
-Private evidence: `G:/Temp/Codex/gcnllr/diagnostics/services285-pipeline`.
+Private evidence: `<local-workspace>`.
 Four small executable contracts cover earned time/deadlines/dependencies,
 memory ownership/replacement, idle FIFO progress, and ordered effects/errors.
 Normal source builds and hidden actual-GPU contracts now pass. The first GPU

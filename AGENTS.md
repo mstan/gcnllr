@@ -8,6 +8,10 @@ are build-time choices. A native implementation may own multiple LLE subsystems
 or a whole runtime. Substantial upstream forks and API changes are authorized.
 Keep a runnable LLE floor for the exercised contract; it need not be exhaustive,
 fast, linked into HLE, or internally identical. No fabricated completion.
+Player native CPU execution always links the counted interpreter fallback;
+stop-on-miss is a separately named QA build. Development rings/listeners are
+off in player builds. Runtime mod writes to RAM and the loaded image remain
+supported with their guards and invalidation.
 
 Preserve imported licenses and attribution. New original code is MIT; this
 does not relicense third_party. GPL-containing executables keep applicable GPL
@@ -20,7 +24,7 @@ gcnllr epic: beads-dvy.1; initial implementation: beads-dvy.1.1.
 
 Use storage responsibly: check free space and I/O load before heavy work,
 prefer an unsaturated F:/G: work root when practical, and track temporary data
-for cleanup. C: is allowed for bounded temporary work, tools and fixtures.
+for cleanup. C: is not used for task scratch, build outputs, caches or logs.
 Preserve saves and ongoing evidence. Do not crawl project roots or drives.
 Scope searches to this repository and narrow donor paths.
 

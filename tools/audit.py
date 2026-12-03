@@ -18,7 +18,13 @@ def main():
         donor = lock[name]
         path = ROOT / donor["path"]
         actual = subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
-        if actual != donor["commit"]:
+        expected=donor.get('commit')
+        if expected is None:
+            if name=='dsp_core':
+                parent=ROOT/'third_party/lle/runtime';relative='dsp_lle'
+            else:parent=ROOT;relative=donor['path']
+            expected=subprocess.check_output(['git','-C',str(parent),'rev-parse','HEAD:'+relative],text=True).strip()
+        if actual != expected:
             failures.append(f"{name}: pin mismatch {actual}")
         dirty = subprocess.check_output(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], text=True)
         if dirty.strip():

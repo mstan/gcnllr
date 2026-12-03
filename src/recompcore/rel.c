@@ -276,21 +276,26 @@ void gcn_native_rel_set_operand_binder(GcnNativeRel* r,GcnNativeRelOperandBinder
     r->bind_operands=binder;
     for(u32 i=0;i<r->catalog->count;i++)if(r->bindings[i].bound)r->bindings[i].dirty=true;
 }
-void gcn_native_rel_invalidate(GcnNativeRel* r,u32 address,u32 size) {
-    if(!r || !size)return;
+bool gcn_native_rel_invalidate_code(GcnNativeRel* r,u32 address,u32 size) {
+    if(!r || !size)return false;
     /* Logical GPU/device writes can precede their eventual RAM publication.
      * They invalidate metadata permission even before a native store faults. */
-    if(!gcn_native_rel_prepare_write(r,address,size))return;
-    const u32 offset=address&0x1FFFFFFFu;if(offset>=r->cpu->ram_size)return;
+    if(!gcn_native_rel_prepare_write(r,address,size))return false;
+    const u32 offset=address&0x1FFFFFFFu;if(offset>=r->cpu->ram_size)return false;
+    bool changed=false;
     u64 end=(u64)offset+size;if(end>r->cpu->ram_size)end=r->cpu->ram_size;
     for(u32 p=offset/4096u;p<=(end-1)/4096u;p++)
         for(u32 slots=r->occupied[p];slots;slots&=slots-1) {
             const u32 slot=bit(slots);
             for(u32 entries=r->owners[p][slot];entries;entries&=entries-1) {
                 const u32 i=slot*32u+bit(entries);Binding* b=&r->bindings[i];
-                if((u64)(b->start-0x80000000u)<end && (u64)offset<(u64)(b->start-0x80000000u)+r->catalog->sections[i].size)b->dirty=true;
+                if((u64)(b->start-0x80000000u)<end && (u64)offset<(u64)(b->start-0x80000000u)+r->catalog->sections[i].size){b->dirty=true;changed=true;}
             }
         }
+    return changed;
+}
+void gcn_native_rel_invalidate(GcnNativeRel* r,u32 address,u32 size) {
+    (void)gcn_native_rel_invalidate_code(r,address,size);
 }
 GcnNativeRelStats gcn_native_rel_stats(const GcnNativeRel* r) {const GcnNativeRelStats empty={0};return r?r->stats:empty;}
 void gcn_native_rel_destroy(GcnNativeRel* r) {

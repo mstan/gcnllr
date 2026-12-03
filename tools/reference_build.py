@@ -69,7 +69,7 @@ class ReferenceBuild:
     def configure(self, generated: Path | None = None, title: Path | None = None,
                   dol: Path | None = None, *, bootstrap=False):
         args = [self.cmake, "-S", ROOT, "-B", self.build, "-G", "Ninja",
-                "-DGCNLLR_PROFILE=reference", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+                "-DGCNLLR_PROFILE=lle", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
                 "-DGCN_DSP_LTO=ON", "-DGCN_GENERATED_BUILD_PROFILE=RELEASE",
                 f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
                 f"-DPython3_EXECUTABLE={sys.executable}",

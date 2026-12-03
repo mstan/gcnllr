@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+inline constexpr char title_name[]="@GCN_TITLE_name@";
+inline constexpr char profile_name[]="@GCN_TITLE_profile_name@";
+inline constexpr char disc_id[]="@GCN_TITLE_disc_id@";
+inline constexpr int disc_number=@GCN_TITLE_disc_number@;
+inline constexpr int disc_revision=@GCN_TITLE_revision@;
+inline constexpr unsigned long long disc_size=@GCN_TITLE_disc_size@;
+inline constexpr char disc_sha256[]="@GCN_TITLE_disc_sha256@";
+inline constexpr char ipl_sha256[]="@GCN_TITLE_ipl_sha256@";
+inline constexpr char dsp_rom_sha256[]="@GCN_TITLE_dsp_rom_sha256@";
+inline constexpr char dsp_coef_sha256[]="@GCN_TITLE_dsp_coef_sha256@";
+inline constexpr int title_players=@GCN_TITLE_players@;
+inline constexpr bool widescreen_supported=@GCN_TITLE_widescreen@;
+inline constexpr bool controller_profiles=@GCN_TITLE_controller_profiles@;
+inline constexpr bool efb_supersampling=@GCN_TITLE_efb_supersampling@;
+inline constexpr bool scanout_interpolation=@GCN_TITLE_scanout_interpolation@;
+inline constexpr bool keyboard_mouse_supported=@GCN_TITLE_keyboard_mouse@;
+#define GCNLLR_TITLE_NETPLAY @GCN_TITLE_netplay@
+#if GCNLLR_TITLE_NETPLAY
+inline constexpr char netplay_version[]="@GCN_TITLE_netplay_version@";
+#endif

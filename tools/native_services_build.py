@@ -16,28 +16,28 @@ def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -
     imports. Its own post-build step puts those beside the service library.
     Never depend on another build directory being present on the host PATH.
     """
+    from native_toolchain import runtime_directories
+    import artifact_closure
     if graphics=='software':
         service=directory/'gcnllr-software-gx'
-        sources=[service/name for name in ('gcnllr-software-gx.dll','gcnllr-software-display-sdl.dll','SDL3.dll')]
+        sources=[service/name for name in ('gcnllr-software-gx.dll','gcnllr-software-display-sdl.dll')]
     elif graphics=='aurora':
-        service = directory / 'gcnllr-services'
-        sources = [service / name for name in
-            ('gcnllr-native-gx.dll','SDL3.dll','webgpu_dawn.dll','libpng16.dll','zlib1.dll')]
-        sources += [directory / '_deps/dawn_prebuilt-src/bin' / name
-                    for name in ('dxil.dll','dxcompiler.dll')]
-    else:
-        raise ValueError('Unknown graphics provider: '+graphics)
+        service=directory/'gcnllr-services'
+        sources=[service/'gcnllr-native-gx.dll']
+        # These are loaded by Dawn at runtime rather than named in its PE imports.
+        sources += [directory/'_deps/dawn_prebuilt-src/bin'/name for name in ('dxil.dll','dxcompiler.dll')]
+    else:raise ValueError('Unknown graphics provider: '+graphics)
     destination.mkdir(parents=True,exist_ok=True)
-    result = {}
     for source in sources:
-        if not source.is_file(): raise FileNotFoundError('Missing native runtime dependency: ' + str(source))
-        expected = digest(source)
-        target = destination / source.name
-        if not target.is_file() or digest(target) != expected:
+        if not source.is_file():raise FileNotFoundError('Missing native runtime dependency: '+str(source))
+        target=destination/source.name
+        if source.resolve()!=target.resolve() and (not target.is_file() or digest(target)!=digest(source)):
             shutil.copyfile(source,target)
-        if digest(target) != expected: raise RuntimeError('Native runtime copy differs: ' + str(target))
-        result[source.name] = expected
-    return result
+    seeds=[destination/source.name for source in sources]
+    seeds+=list(destination.glob('*.exe'))
+    artifact_closure.windows_closure(seeds,destination,[service,directory/'_deps/dawn_prebuilt-src/bin',*runtime_directories()],'x86_64')
+    return {path.name:digest(path) for path in sorted(destination.glob('*.dll'))}
+
 
 
 def build(work: Path, jobs=2, backend="auto"):
@@ -71,11 +71,10 @@ def build(work: Path, jobs=2, backend="auto"):
                   "-DGCNLLR_ASYNC_COPIES=OFF","-DGCNLLR_COMPOSED_SCANOUT=OFF","-DGCNLLR_RESIDENT_XFB=OFF","-DGCNLLR_SERVICE_STACK=coupled","-DGCNLLR_GX_SUBMISSION=segmented","-DGCNLLR_GX_COMPLETION=physical",
                   "-DGCNLLR_FIRMWARE_NATIVE_GX=OFF","-DGCNLLR_FIRMWARE_NATIVE_GX_DIR="]
     if not (directory/"CMakeCache.txt").is_file():
-        configure += ["-DCMAKE_C_COMPILER=clang","-DCMAKE_CXX_COMPILER=clang++",
+        configure += ["-DCMAKE_C_COMPILER="+env.get("CC","cc"),"-DCMAKE_CXX_COMPILER="+env.get("CXX","c++"),
             "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
             "-DCMAKE_CXX_FLAGS=-march=x86-64","-DBUILD_TESTING=OFF",
-            "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,/OPT:REF -Wl,/OPT:ICF",
-            "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld"]
+            "-DCMAKE_EXE_LINKER_FLAGS=","-DCMAKE_SHARED_LINKER_FLAGS="]
     run(configure,
         env=env,log=work / "native-services/logs/configure.log")
     run([cmake,"--build",directory,"--target","gcnllr-native-gx","--parallel",jobs],

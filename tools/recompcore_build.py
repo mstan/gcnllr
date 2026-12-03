@@ -67,6 +67,7 @@ def machine_sources() -> dict:
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
     files += [ROOT/'include/gcnllr/device_domains.h']
+    files += [ROOT/'third_party/lle/runtime/include/gcnllr/native_share.h']
     files += [ROOT/'third_party/lle/runtime/src'/name for name in ('device_domains.c','resident_memory.c')]
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
@@ -117,8 +118,17 @@ def machine_sources() -> dict:
                  'include/exi/exi.h','include/exi/rtc.h','include/memcard/memcard.h',
                  'include/mi/mi.h','include/vi/vi.h','include/cp/cp.h','include/pe/pe.h','include/common/scalars.h'):
         files.append(ROOT/'third_party/lle/runtime'/name)
-    return {str(p.relative_to(ROOT)).replace('\\','/'): digest(p)
-            for p in sorted(files) if p.is_file()}
+    # Keep canonical receipt labels, but hash the actual selected provider.
+    canonical_core=ROOT/'third_party/lle/runtime'
+    actual_core=Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',canonical_core)).resolve()
+    result={}
+    for path in files:
+        actual=actual_core/path.relative_to(canonical_core) if path.is_relative_to(canonical_core) else path
+        if actual.is_file():result[path.relative_to(ROOT).as_posix()]=digest(actual)
+    # Include new source files supplied by a selected provider too.
+    for actual in (actual_core/'native/gx').glob('*'):
+        if actual.is_file():result['third_party/lle/runtime/'+actual.relative_to(actual_core).as_posix()]=digest(actual)
+    return result
 
 
 def configured_tools(directory: Path, env: dict,languages=('C','CXX')) -> list[Path]:
@@ -204,7 +214,7 @@ def dsp_catalog_identity(directory:Path,bios:Path,firmware:dict)->dict:
 def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,firmware:dict)->dict:
     if provider not in ('hle','aot','interpreter-development'):raise ValueError('Unknown DSP provider')
     if (provider=='aot')!=(catalog is not None):raise ValueError('AOT requires its prepared catalog; other engines cannot use one')
-    result={'provider':provider,'strict':provider=='aot','development_only':provider=='interpreter-development'}
+    result={'provider':provider,'strict':False,'development_only':provider=='interpreter-development'}
     if provider!='hle':
         if bios is None:raise ValueError('A floor DSP engine requires --bios with original ROM/coefficient inputs')
         bios=bios.resolve()
@@ -265,7 +275,7 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     sources = [Path(path) for path in index.read_text(encoding='utf-8').splitlines() if path]
     if not sources:
         raise ValueError('Configured function-native source list is empty')
-    backend = ROOT / 'third_party/lle/recompiler/src/backend'
+    backend = Path(os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',ROOT/'third_party/lle/recompiler'))/'src/backend'
     inputs = [manifest, index, backend / 'native_function_abi.h', backend / 'native_function_fp.h', *sources]
     hashes = hashlib.sha256()
     for path in inputs:
@@ -273,10 +283,14 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
+    if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
+    # Independent native views use the shared queued display owner. Select
+    # its complete contract for every function-native title opting into netplay.
+    if netplay and function_manifest:gpu_owned_display=True
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
@@ -391,6 +405,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     configure = [cmake,'-S',donor/'windows','-B',directory,'-G','Ninja',
         '-DBLUEWAKE_RECOMPCORE='+str(dependency),
         '-DGCNLLR_RECOMPCORE='+str(dependency),
+        '-DGCNLLR_CORE_SOURCE_DIR='+os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime')),
+        '-DGCNLLR_POWERPC_SOURCE_DIR='+os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',str(ROOT/'third_party/lle/recompiler')),
         '-DGCNLLR_GRAPHICS_PROVIDER='+graphics,
         '-DGCNLLR_RENDER_PIPELINE='+render_pipeline,
         '-DGCNLLR_VERTEX_PREPARATION='+vertex_preparation,
@@ -440,16 +456,16 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
     configure.append('-DGCNLLR_NATIVE_THP_VIDEO='+('ON' if native_thp_video else 'OFF'))
     configure.append('-DGCNLLR_GAME_STATE='+('ON' if game_state else 'OFF'))
+    configure += ['-DCMAKE_BUILD_TYPE='+build_type,'-DGCNLLR_DEVELOPMENT='+('ON' if development else 'OFF')]
     configure.extend(('-DGCNLLR_RECOMP_NETPLAY='+('ON' if netplay else 'OFF'),
                       '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
     if function_manifest:
         configure.append('-DGCNLLR_FUNCTION_STACK_SPANS='+('ON' if function_stack_spans else 'OFF'))
     if not (directory/'CMakeCache.txt').is_file():
-        configure += ['-DCMAKE_C_COMPILER=clang','-DCMAKE_CXX_COMPILER=clang++',
-            '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_FLAGS=-march=x86-64',
+        configure += ['-DCMAKE_C_COMPILER='+env.get('CC','cc'),'-DCMAKE_CXX_COMPILER='+env.get('CXX','c++'),
+            '-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_CXX_FLAGS=-march=x86-64','-DBUILD_TESTING=OFF',
-            '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,/OPT:REF -Wl,/OPT:ICF',
-            '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
+            '-DCMAKE_EXE_LINKER_FLAGS=','-DCMAKE_SHARED_LINKER_FLAGS=']
     run(configure,env=env,log=logs/'configure-native-system.log')
     function_identity = function_source_identity(directory, function_manifest) if function_manifest else None
     derived=[directory/'gcnllr-system/dsp_input_identity.h']
@@ -490,6 +506,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
+            'build_type':build_type,'development':development,
+            'execution_profile':next((line.split('=',1)[1] for line in (directory/'CMakeCache.txt').read_text().splitlines() if line.startswith('GCNLLR_EXECUTION_PROFILE:')),'unknown'),
             'function_stack_spans':function_stack_spans,
             'native_thp_video':native_thp_video,
             'game_state':game_state,
@@ -561,6 +579,8 @@ def main():
     parser.add_argument('--function-native-sources', type=Path,
                         help='Build the host-function DOL and REL manifest produced by the title')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--quality',choices=('quick','release'),default='quick')
+    parser.add_argument('--development',action='store_true')
     parser.add_argument('--cycle-cap',type=int,default=16384)
     parser.add_argument('--scheduler',choices=('immediate','lagged'),default='immediate',help='Build-time device scheduler; lagged is the unqualified HLE candidate')
     parser.add_argument('--xfb-memory',choices=('checked','protected'),default='checked',
@@ -609,6 +629,7 @@ def main():
     if args.jobs < 1: parser.error('jobs must be positive')
     print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
         direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
+        build_type='Release' if args.quality=='release' else 'Debug',development=args.development,
         function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,game_state=args.game_state))
 
 

@@ -416,11 +416,11 @@ def configure_command(cmake:str,composite:Path,out:Path,work:Path,build:Path,rec
         '-DGXRUNTIME_DIR='+str(runtime),'-DABI_DIR='+str(abi)]
     command += ['-D'+option+'='+('ON' if prepared[name] else 'OFF') for name,option in DONOR_CMAKE_OPTIONS.items()]
     if not cache:
-        cc=shutil.which('clang',path=env['PATH']);cxx=shutil.which('clang++',path=env['PATH'])
-        if not cc or not cxx:raise ValueError('Fresh native configuration requires Clang C/C++ compilers')
+        cc=shutil.which(env.get('CC','cc'),path=env['PATH']);cxx=shutil.which(env.get('CXX','c++'),path=env['PATH'])
+        if not cc or not cxx:raise ValueError('Native configuration requires the shared C/C++ toolchain')
         command += ['-DCMAKE_C_COMPILER='+cc,'-DCMAKE_CXX_COMPILER='+cxx,'-DCMAKE_BUILD_TYPE=Release',
-            '-DCMAKE_C_FLAGS=-march=x86-64 -fno-slp-vectorize -mllvm -large-interval-freq-threshold=10',
-            '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld','-DCOMPOSITE_OPTIMIZATION_LEVEL=2',
+            '-DCMAKE_C_FLAGS=-march=x86-64',
+            '-DCMAKE_SHARED_LINKER_FLAGS=','-DCOMPOSITE_OPTIMIZATION_LEVEL=2',
             '-DCOMPOSITE_COLD_SOURCES_FILE=','-DCOMPOSITE_EXTRA_SOURCES=']
     return command,{'mode':'anchored prepared donor source','module_memory':current_policy,'dol_adaptation':anchor,'prepared_blocks':producer,
         'options':{name:prepared[name] for name in DONOR_CMAKE_OPTIONS},
@@ -772,7 +772,7 @@ def main():
     p.add_argument('--composite',type=Path,required=True);p.add_argument('--files',type=Path)
     p.add_argument('--out',type=Path,required=True);p.add_argument('--module',type=int,action='append',default=[])
     p.add_argument('--build-directory',type=Path);p.add_argument('--work-root',type=Path,required=True);p.add_argument('--jobs',type=int,default=2)
-    p.add_argument('--game-id',default='GZLE01')
+    p.add_argument('--game-id',required=True)
     p.add_argument('--memory-mode',choices=('guarded','eager'),
         help='Fresh module policy (default guarded); rebuilds infer recorded mode and cannot reselect it')
     p.add_argument('--dol-adaptation',type=Path,help='Exact DOL adaptation receipt; required for new preparation')

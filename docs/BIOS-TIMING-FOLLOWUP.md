@@ -37,13 +37,13 @@ not establish indefinite operation there.
 
 CPU and DSP journals are complete: zero interpreter instructions and unresolved
 native misses; 3,273,842,519 native DSP instructions in run111. Private data is
-retained at `G:/Temp/Codex/gcnllr/sessions/bios-matrix111`: `delivery.json`,
+retained at `<local-workspace>`: `delivery.json`,
 `delivery-run.json`, `frame-times.csv`, `run.log`, actual final framebuffer and
 binary/service receipts. Reproduction uses the owner's firmware and a copied
 formatted card, never an original progress file:
 
 ```powershell
-py -3 tools/check_bios_delivery.py --work-root G:/Temp/Codex/gcnllr `
+py -3 tools/check_bios_delivery.py --work-root <local-workspace> `
   --bios F:/path/to/bios --session bios-followup --dsp aot --port 45473 `
   --root-seconds 30 --seconds 600 --all-screens --defer-captures --fail-fast `
   --card-fixture F:/path/to/copied-formatted-card.raw

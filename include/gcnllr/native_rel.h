@@ -38,6 +38,8 @@ bool gcn_native_rel_linked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
 bool gcn_native_rel_unlinked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
 bool gcn_native_rel_refresh(GcnNativeRel*,GcnNativeRelPublish,void*);
 void gcn_native_rel_invalidate(GcnNativeRel*,u32,u32);
+/* Invalidate the same range and report whether a live code binding was hit. */
+bool gcn_native_rel_invalidate_code(GcnNativeRel*,u32,u32);
 GcnNativeRelStats gcn_native_rel_stats(const GcnNativeRel*);
 void gcn_native_rel_destroy(GcnNativeRel*);
 #ifdef __cplusplus

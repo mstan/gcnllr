@@ -2,6 +2,7 @@
 #ifndef GCNLLR_FRAME_COST_H
 #define GCNLLR_FRAME_COST_H
 #include "gcnllr/recompcore_frame_cost.h"
+#if GCNLLR_DEVELOPMENT
 #ifndef _WIN32
 #include <time.h>
 #else
@@ -90,4 +91,19 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     ring->work_cursor=work;
     ring->last_field=field;
 }
+#else
+static inline uint64_t gcn_frame_now(void) { return 0; }
+static inline void gcn_frame_cost_init(GcnFrameCostRing* ring) { (void)ring; }
+static inline void gcn_frame_account(GcnFrameCostRing* ring) { (void)ring; }
+static inline GcnFramePhase gcn_frame_phase(GcnFrameCostRing* ring,GcnFramePhase phase) {
+    (void)ring;(void)phase;return GCN_FRAME_HOST;
+}
+static inline uint64_t gcn_frame_ns(const GcnFrameCostRing* ring,uint64_t ticks) {
+    (void)ring;(void)ticks;return 0;
+}
+static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
+                                   uint64_t xfb_generation,GcnFrameWork work) {
+    (void)ring;(void)field;(void)xfb_generation;(void)work;
+}
+#endif
 #endif

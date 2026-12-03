@@ -38,4 +38,10 @@ def resolve_system_calls(source: str) -> tuple[str, dict[str, int]]:
         indent = match['indent']
         return (indent + call + '\n' + indent + 'if (ctx->exception) return;\n' +
                 indent + f'ctx->pc = 0x{(pc + 4) & 0xFFFFFFFF:08X}u;\n' + indent + 'return;')
-    return FALLBACK.sub(replace, source), counts
+    source=FALLBACK.sub(replace, source)
+    # The GC host's external_user_data begins with its native retirement
+    # counter (asserted in machine.c). It survives native module CPU views.
+    # Insert after the instruction guard/budget check and before its body.
+    source=re.sub(r'(^[ \t]*// [0-9A-Fa-f]{8}:[^\n]*\n)(?![ \t]*/\* native-retired \*/)',
+        r'\1    /* native-retired */ if(ctx->external_user_data)++*(u64*)ctx->external_user_data;\n',source,flags=re.MULTILINE)
+    return source, counts

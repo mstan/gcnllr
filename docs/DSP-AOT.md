@@ -36,15 +36,15 @@ claim. Missing, malformed or incomplete evidence cannot qualify.
 
 ```powershell
 # First build the real CPU/IPL path with the known DSP floor.
-py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --dsp lle --strict
+py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios --dsp lle --strict
 
 # Discover BIOS uploads in a fresh muted session and compile the private catalog.
-py -3 tools/prepare_dsp.py --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios
+py -3 tools/prepare_dsp.py --work-root <local-workspace> --bios F:/path/to/bios
 
 # A build with --dsp aot also prepares the catalog automatically when no
 # explicit --dsp-aot-dir is supplied. No title or game image is involved.
-py -3 tools/gcnllr.py build --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --dsp aot --strict
-py -3 tools/check_bios_composition.py --work-root G:/Temp/Codex/gcnllr --bios F:/path/to/bios --session native-dsp --dsp aot --dsp-aot-dir G:/Temp/Codex/gcnllr/reference/dsp-aot/catalog
+py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios --dsp aot --strict
+py -3 tools/check_bios_composition.py --work-root <local-workspace> --bios F:/path/to/bios --session native-dsp --dsp aot --dsp-aot-dir <local-workspace>
 ```
 
 Private generation and discovery data stay under the explicit work root.

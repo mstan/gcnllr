@@ -34,7 +34,7 @@ visual/audio review. Persistence and current mixed-LLE substitutions remain pend
 Wind Waker is parked; native texture-copy integration remains missing.
 
 Raw evidence and binary/source identities:
-`G:/Temp/Codex/gcnllr/diagnostics/services356-critical-path/pipeline-468-results.json`,
+`<local-workspace>`,
 `interleaved468/controller.json`, `fixture467-aurora/native-services/contract-test/result.json`;
 frozen host `recompcore-system/bios-native-aurora466-host/native-build.json`;
 owner session `sessions/bios-owner-aurora469/handoff.json` and `observations.json`.
@@ -185,7 +185,7 @@ not paced-audio acceptance. Profile428 selects a larger remaining cost.
 
 Raw ABBA receipts, samples, actual framebuffer captures and logs: private
 `interleaved423`, `interleaved427`, sessions `load423-interleaved-*` and
-`load427-interleaved-*` beneath `G:/Temp/Codex/gcnllr`. Source/binary snapshots
+`load427-interleaved-*` beneath `<local-workspace>`. Source/binary snapshots
 are in `timing421` and `plan425`; no firmware or generated code is committed.
 
 ## 2026-10-28: CPU-local SDK ownership and complete native call groups
@@ -230,7 +230,7 @@ None is promoted. These intervals do not qualify paced audio or endurance.
 The shared source card remains unchanged; route-integrity checks completed.
 Machine-readable samples, CPU costs, recorded loads, exact receipt arguments
 and raw-result paths are in
-`G:/Temp/Codex/gcnllr/diagnostics/services356-critical-path/pipeline-389-results.json`.
+`<local-workspace>`.
 
 Following main-thread profile382, the next experiment is the complete pinned
 donor combination of lean-memory/deadline and behaviour/return-range CPU
@@ -448,7 +448,7 @@ game qualification. Further work should target the remaining measured native
 firmware/draw preparation cost and packet/staging backpressure, rather than
 claiming another RAM/map-count reduction solves underproduction.
 
-Evidence root: `G:/Temp/Codex/gcnllr/diagnostics/services355-native-present`.
+Evidence root: `<local-workspace>`.
 `campaign-results.json` includes all samples, isolated package labels, raw
 commands/results, frame statistics, provider/source/binary identities and GPU
 contracts; `samples.csv` is the compact export. The four frozen host receipts
@@ -655,7 +655,7 @@ Rotating-cube checkpoint differences are retained without masks.
 Private evidence: `diagnostics/services350-resident-demand` (attribution),
 `services351-owned-slices` (hardware/contracts and four pairs), and
 `services352-owner-providers` (same-source provider builds/pair). Each is under
-`G:/Temp/Codex/gcnllr`; raw sessions/captures/frame CSVs are retained separately.
+`<local-workspace>`; raw sessions/captures/frame CSVs are retained separately.
 `sessions/native352-profile02/profile.json` is a separate suspension profile,
 not a performance sample: 388 samples identify static firmware execution,
 native draw-plan construction and packet handling as remaining work, alongside
@@ -794,7 +794,7 @@ without new attribution.
 ## Reproduction and evidence
 
 Private evidence root:
-`G:/Temp/Codex/gcnllr/diagnostics/services347-load-testing`.
+`<local-workspace>`.
 
 - `campaign-results-immediate.json`: all28 samples, per-workload summaries,
   individual pair results, host/GPU/source/binary identities, counters and load.
