@@ -11,8 +11,8 @@ import bundle_python
 import stage_player,shared_tools
 
 def package(title,work,output):
-    if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<2:
-        raise ValueError('Release packaging requires the shared allow-list payload policy')
+    if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<3:
+        raise ValueError('Release packaging requires the shared local-path payload policy')
     if os.name!='nt':
         raise ValueError('Player packaging currently supports Windows x64 only; the app-local runtime is not qualified for other platforms')
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()
@@ -20,6 +20,9 @@ def package(title,work,output):
     receipt=title_runtime.load_receipt(work)
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
+    path_policy=release_policy.local_paths(
+        source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
+        build_roots=[work,output])
     if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
         raise ValueError('Release packaging requires a Release player build with development and QA disabled')
     if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
@@ -70,11 +73,11 @@ def package(title,work,output):
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
-    expected=release_policy.payload(stage)
+    expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
     with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as target:
         for file in stage.rglob('*'):
             if file.is_file():target.write(file,file.relative_to(stage.parent))
-    release_policy.verify_zip(archive,stage,expected)
+    release_policy.verify_zip(archive,stage,expected,path_policy=path_policy)
     return archive
