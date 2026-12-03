@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "netplay.h"
+#include <gc_wii/exclusive_file.h>
 #include "recomp_net/startup_profiles.h"
 #include <SDL3/SDL_cpuinfo.h>
 
@@ -232,7 +233,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         goto failed;
     }
     if(record_path) {
-        net->input_recording=fopen(record_path,"wbx");
+        net->input_recording=gc_wii_fopen_new(record_path,1);
         if(net->input_recording &&
            fwrite(header,1,sizeof(header),net->input_recording)!=sizeof(header)) {
             fclose(net->input_recording);

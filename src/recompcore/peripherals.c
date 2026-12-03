@@ -4,6 +4,7 @@
  * firmware/apploader drive the real disc commands and controller protocol.
  */
 #include "gcnllr/recompcore_peripherals.h"
+#include <gc_wii/exclusive_file.h>
 #include "gxruntime/guest_memory_dirty.h"
 #include "frame_cost.h"
 #include <stdlib.h>
@@ -113,7 +114,7 @@ static void finish_disc_preparation(GcnDiscPreparation* prep) {
         fprintf(stderr,"[native-di] range-provider hits=%llu demand_reads=%llu\n",
             (unsigned long long)prep->hit_reads,(unsigned long long)prep->miss_reads);
     if(prep->reads) {
-        FILE* trace=fopen(prep->trace_output,"wx");
+        FILE* trace=gc_wii_fopen_new(prep->trace_output,0);
         if(trace) {
             fputs("offset,size,time_ticks,io_ticks\n",trace);
             const size_t count=prep->read_count<DISC_TRACE_CAPACITY ? prep->read_count:DISC_TRACE_CAPACITY;

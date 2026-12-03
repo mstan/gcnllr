@@ -4,6 +4,7 @@
  * JSON parsing reuses the pinned RecompCore picojson dependency (BSD license).
  */
 #include "gcnllr/memory_access.h"
+#include <gc_wii/exclusive_file.h>
 #include <diagnostics_server.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -33,17 +34,6 @@ using Object=picojson::object;
 using Value=picojson::value;
 namespace {
 using Clock=std::chrono::steady_clock;
-FILE* exclusive_file(const char* path) {
-#ifdef _WIN32
-    const int fd=_open(path,_O_CREAT|_O_EXCL|_O_WRONLY|_O_BINARY,_S_IREAD|_S_IWRITE);
-    if(fd<0)return nullptr;
-    FILE* file=_fdopen(fd,"wb");if(!file)_close(fd);return file;
-#else
-    const int fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0600);
-    if(fd<0)return nullptr;
-    FILE* file=fdopen(fd,"wb");if(!file)close(fd);return file;
-#endif
-}
 Value number(u64 n) {return Value(double(n));}
 Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
     static constexpr const char* keys[]={"thread_saves","rfi_interrupt","self_saved",
@@ -102,7 +92,7 @@ struct GcnNativeDebug {
             offset>config.cpu->ram_size || u64(stride)*h>config.cpu->ram_size-offset) return error("invalid framebuffer bounds");
         for(u32 y=0;y<h;y++)if(!gcn_native_memory_prepare_pointer(config.cpu->ram,config.cpu->ram_size,
                 config.cpu->ram+offset+y*stride,w*2,false))return error("framebuffer observation failed");
-        FILE* file=exclusive_file(path->c_str());if(!file)return error("capture path exists or cannot be created");
+        FILE* file=gc_wii_fopen_new(path->c_str(),1);if(!file)return error("capture path exists or cannot be created");
         bool good=std::fprintf(file,"P6\n%u %u\n255\n",w,h)>0;
         std::vector<u8> rgb(size_t(w)*h*3);
         for(u32 y=0;y<h;y++)for(u32 x=0;x<w;x+=2) {
@@ -145,7 +135,7 @@ struct GcnNativeDebug {
                 return {{"ok",Value(true)},{"pending",Value(true)}};
             if (!rgba || !width || !height || width>16384 || height>16384)
                 return error("invalid composed frame bounds");
-            FILE* file=exclusive_file(path->c_str());
+            FILE* file=gc_wii_fopen_new(path->c_str(),1);
             if (!file)return error("capture path exists or cannot be created");
             std::vector<u8> row(size_t(width)*3);
             bool good=std::fprintf(file,"P6\n%u %u\n255\n",width,height)>0;
