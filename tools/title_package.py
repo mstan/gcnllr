@@ -10,6 +10,14 @@ import release_policy
 import bundle_python
 import stage_player,shared_tools
 
+def release_paths(title,work,output,receipt):
+    cache=receipt.get('build_cache')
+    if not isinstance(cache,str) or not cache or not Path(cache).is_absolute():
+        raise ValueError('Rebuild through the title build entry to record its build cache')
+    return release_policy.local_paths(
+        source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
+        build_roots=[work,output,Path(cache).resolve()])
+
 def package(title,work,output):
     if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<3:
         raise ValueError('Release packaging requires the shared local-path payload policy')
@@ -20,9 +28,7 @@ def package(title,work,output):
     receipt=title_runtime.load_receipt(work)
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
-    path_policy=release_policy.local_paths(
-        source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
-        build_roots=[work,output])
+    path_policy=release_paths(title,work,output,receipt)
     if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
         raise ValueError('Release packaging requires a Release player build with development and QA disabled')
     if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):

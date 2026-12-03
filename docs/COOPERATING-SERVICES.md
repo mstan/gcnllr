@@ -110,7 +110,7 @@ fails at28.26 VI Hz and258 underrun requests in6.015s (route304). Merely opting
 out of the new service group is not a sufficient fix. Do not ask the owner to
 repeat a known failure.
 
-`check_native_bios.py --menu memory-card --live-seconds 6` reproduces a bounded
+The GameCube Menu title retains `qa/check_native_bios.py` for this historical
 paced hidden cadence/PCM/underrun check after the controller route. Its default
 remains the original unpaced Options checkpoint route. Audible fidelity and
 long-running stability still need owner/endurance evidence.

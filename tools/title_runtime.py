@@ -20,7 +20,8 @@ def load_receipt(work):
             row=value.get(key)
             if row and workflow.digest(row['path'])!=row['sha256']:raise ValueError('Native build receipt changed.')
         value={'runtime':'recompcore','native_host':value['host_receipt']['path'],
-               'native_module':value.get('module_receipt',{}).get('path')}
+               'native_module':value.get('module_receipt',{}).get('path'),
+               'build_cache':value.get('build_cache')}
     for key in ('native_host','native_module'):
         if value.get(key):
             location=Path(value[key])

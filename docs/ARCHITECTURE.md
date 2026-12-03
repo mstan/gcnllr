@@ -27,7 +27,7 @@ The earlier reference composition's optimized Windows CLI has independent build-
 their optimizations; selecting LLE replaces the cooperating provider group.
 All eight compositions boot the checked real BIOS route. Exact firmware/clock
 comparisons and unresolved graphics differences are recorded in
-[BIOS-SERVICES.md](BIOS-SERVICES.md). [DSP-AOT.md](DSP-AOT.md) documents the
+[GameCube Menu service history](https://github.com/mstan/gamecube-menu-recomp/blob/main/docs/BIOS-SERVICES.md). [DSP-AOT.md](DSP-AOT.md) documents the
 additional static native DSP execution choice and its interpreter floor.
 Those composition results do not qualify substitution in the newer RecompCore
 machine. Its software-GX and static-DSP replacement wiring remains open.

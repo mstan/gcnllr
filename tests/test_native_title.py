@@ -52,7 +52,7 @@ class FlowBoundary:
     scenario = [0x00305014, 0x812fff84, None]
     tamper = None
 
-    def __init__(self, framework, work, jobs):
+    def __init__(self, framework, work, jobs, *, cache=None):
         self.framework, self.work, self.jobs = framework, work, jobs
         self.commands = []
         self.built = 0

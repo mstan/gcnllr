@@ -45,7 +45,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
         command=[sys.executable,str(ROOT/'tools/native_title.py'),'--framework',str(ROOT),'--profile',str(title),
-            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality]
+            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality,
+            '--cache',str(cache)]
         if development:command.append('--development')
         subprocess.run(command,check=True)
     elif recipe=='function-native':
@@ -82,6 +83,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
             'native_module':None,'controller_profiles':True,'efb_supersampling':True})
     else:raise ValueError('Unknown native producer recipe')
+    # The firmware producer can compile sources outside the title work tree.
+    # Retain that actual cache root for the later release payload inspection.
+    receipt_path=work/profile['application']['receipt']
+    receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
+    receipt['build_cache']=str(cache)
+    write_json(receipt_path,receipt)
     env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
     configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,

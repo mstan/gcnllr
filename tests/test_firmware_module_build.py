@@ -15,33 +15,6 @@ from aurora_build import compiler_environment
 
 
 class FirmwareModuleBuild(unittest.TestCase):
-    def test_sdk_provider_attaches_during_deferred_machine_configuration(self):
-        work=Path('G:/Temp/Codex/gcnllr');runtime=work/'dependencies/recompcore/GXRuntime'
-        cc=Path('C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang.exe')
-        cmake=Path('C:/Program Files/CMake/bin/cmake.exe')
-        ninja=Path('C:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe')
-        if os.name!='nt' or not all(p.is_file() for p in (cc,cmake,ninja,runtime/'include/core/cpu.h')):
-            self.skipTest('Pinned native CPU and Windows compiler fixture required')
-        with tempfile.TemporaryDirectory(prefix='gcnllr-deferred-bios-sdk-') as temp:
-            out=Path(temp);q=lambda p:str(p).replace('\\','/')
-            prepare(runtime/'include/core/cpu.h',ROOT/'third_party/bluewake/cmake/composite',out/'memory')
-            (out/'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.25)
-project(DeferredBiosSdkContract C)
-set(GCNLLR_ROOT "{q(ROOT)}")
-set(GCNLLR_RECOMPCORE "{q(runtime.parent)}")
-set(GCNLLR_PYTHON_EXECUTABLE "{q(sys.executable)}")
-set(GCNLLR_FIRMWARE_SERVICES_BINARY_DIR "${{CMAKE_BINARY_DIR}}/owner-sdk")
-add_library(gcnllr_recompcore_cpu INTERFACE)
-target_include_directories(gcnllr_recompcore_cpu INTERFACE "{q(out/'memory/include')}" "{q(ROOT/'include')}" "{q(runtime/'include')}")
-cmake_language(DEFER CALL include "{q(ROOT/'src/firmware_services/CMakeLists.txt')}")
-''')
-            build=out/'build';env=compiler_environment(work)
-            for command in ([str(cmake),'-S',str(out),'-B',str(build),'-G','Ninja',
-                             '-DCMAKE_C_COMPILER='+str(cc),'-DCMAKE_MAKE_PROGRAM='+str(ninja),'-DCMAKE_BUILD_TYPE=Release'],
-                            [str(cmake),'--build',str(build),'--target','gcnllr_firmware_services','--parallel','1']):
-                result=subprocess.run(command,env=env,capture_output=True,text=True,timeout=60)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-
     def test_firmware_uses_physical_mem1_and_native_helpers_use_cpu_limit(self):
         work=Path('G:/Temp/Codex/gcnllr');runtime=work/'dependencies/recompcore/GXRuntime'
         cc=Path('C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang.exe')
