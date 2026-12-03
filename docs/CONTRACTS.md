@@ -213,7 +213,7 @@ DSP HLE identifies its supported native ucode implementation; AOT reports its
 native and counted interpreter work separately. Player AOT retains fallback;
 strict coverage is an explicit QA selection, not a player acceptance gate. Build
 receipts and session hashes identify the actual binary; a configuration request
-alone is not execution evidence. See [BIOS-SERVICES.md](BIOS-SERVICES.md).
+alone is not execution evidence. See [GameCube Menu service history](https://github.com/mstan/gamecube-menu-recomp/blob/main/docs/BIOS-SERVICES.md).
 
 `input_schedule` queues complete controller states at future VI field edges;
 `input_schedule_state` reports field/pending/applied counts. `checkpoint_field`

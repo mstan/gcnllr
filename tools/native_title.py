@@ -70,8 +70,9 @@ from workflow_support import verified_binary, runtime_closure as closure
 
 class Boundary:
     """Actual maintained producers; tests replace only process/bootstrap edges."""
-    def __init__(self, framework, work, jobs):
+    def __init__(self, framework, work, jobs, *, cache=None):
         self.framework, self.work, self.jobs = framework, work, jobs
+        self.cache=Path(cache or work.parent/'.gcnllr-cache').resolve()
         sys.path.insert(0, str(framework / 'tools'))
         import common
         if Path(common.__file__).resolve() != framework / 'tools/common.py':
@@ -89,9 +90,8 @@ class Boundary:
 
     def bootstrap(self, bios):
         from title_build import build_compiler,build_donor_compiler
-        cache=self.work.parent/'.gcnllr-cache'
-        _,descrambler=build_compiler(cache,self.jobs)
-        return build_donor_compiler(cache,self.jobs),descrambler
+        _,descrambler=build_compiler(self.cache,self.jobs)
+        return build_donor_compiler(self.cache,self.jobs),descrambler
 
 
 
@@ -203,6 +203,7 @@ def complete_native_build(a,b,providers,firmware,module_path,compiler,image,resu
 
 def build(a, boundary_type=Boundary):
     framework, work, profile_path = a.framework.resolve(), a.work_root.resolve(), a.profile.resolve()
+    cache=Path(getattr(a,'cache',None) or work.parent/'.gcnllr-cache').resolve()
     profile = read(profile_path)
     providers = provider_selection(a)
     framework_commit=checked_checkout(framework,subprocess.check_output(['git','-C',str(framework),'rev-parse','HEAD'],text=True).strip())
@@ -215,7 +216,9 @@ def build(a, boundary_type=Boundary):
     if a.dsp not in ('hle', 'aot') or (a.dsp == 'aot') != bool(a.dsp_aot_dir):
         raise ValueError('Candidate requires HLE or AOT with its explicit prepared catalog')
     bios, disc = a.bios.resolve(), a.disc.resolve()
-    for name, size in (('ipl.bin', 0x200000), ('dsp_rom.bin', 8192), ('dsp_coef.bin', 4096)):
+    bios_files=[('ipl.bin',0x200000)]
+    if a.dsp!='hle':bios_files += [('dsp_rom.bin',8192),('dsp_coef.bin',4096)]
+    for name, size in bios_files:
         if (bios / name).stat().st_size != size:
             raise ValueError('Invalid original BIOS extent: ' + name)
     previous=work/'integrated-title/build.json'
@@ -224,9 +227,9 @@ def build(a, boundary_type=Boundary):
     source_inputs = {str(framework / 'tools' / name): sha(framework / 'tools' / name) for name in TOOLS}
     source_inputs[str(framework / 'donors.lock.json')] = sha(framework / 'donors.lock.json')
     before = {'profile': identity(profile_path), 'disc': identity(disc),
-              'bios': {name: identity(bios / name) for name in ('ipl.bin', 'dsp_rom.bin', 'dsp_coef.bin')},
+              'bios': {name: identity(bios / name) for name,_ in bios_files},
               'producers': source_inputs, 'framework_commit': framework_commit, 'providers': providers}
-    result = {'schema': 1, 'inputs': before, 'status': 'running', 'accepted': False,
+    result = {'schema': 1, 'inputs': before, 'build_cache':str(cache), 'status': 'running', 'accepted': False,
               'qualification': 'native build; launcher Play and owner review pending', 'steps': []}
     output = work / 'integrated-title/build.json'
     write(output, result)
@@ -240,7 +243,7 @@ def build(a, boundary_type=Boundary):
         result['steps'].append({'name': name, 'receipt': identity(path)})
         write(output, result)
     try:
-        b = boundary_type(framework, work, a.jobs)
+        b = boundary_type(framework, work, a.jobs,cache=cache)
         base = work / 'native/source-build'
         composite, game = base / 'composite-src', base / 'game'
         b.tool('native_build.py', ['--disc', disc, '--work-root', work, '--out', base,
@@ -315,6 +318,7 @@ def main():
     p.add_argument('--framework', type=Path, required=True)
     p.add_argument('--profile', type=Path, required=True)
     p.add_argument('--work-root', type=Path, required=True)
+    p.add_argument('--cache', type=Path)
     p.add_argument('--disc', type=Path, required=True)
     p.add_argument('--bios', type=Path, required=True)
     p.add_argument('--jobs', type=int, default=1)

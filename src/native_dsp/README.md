@@ -24,7 +24,8 @@ The derived source corrects that result. The adapter also preserves high/low
 mail publication semantics when calling the donor's whole-message API.
 
 The standalone tests in `tests/native_dsp` require user-supplied ROM/coefficient
-files and a private catalog from `tools/prepare_dsp.py`. ROMs, microcode and
+files and a private catalog from the engine's `tools/dsp_prepare.py`. The
+GameCube Menu title owns its capture route in `qa/prepare_dsp.py`. ROMs, microcode and
 generated catalog bodies must stay outside this repository. Engine probes
 cover ROM execution, mailbox results, DMA observation/order, clock, lifecycle,
 and terminal errors. They do not establish BIOS/game audio equivalence.

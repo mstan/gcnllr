@@ -42,17 +42,6 @@ Original and prepared private firmware outputs stay separate; no firmware or
 generated guest code is committed. This does not relicense the donor or other
 original MIT files.
 
-`tools/firmware_native_gx.py` (GPL-3.0-or-later) adapts the same BlueWake pin's
-`native_gx_gen.py`, `native_gx_run.h`, `native_replay.h` and `inline_fp.h`.
-Its build-time `native-gx` firmware provider uses verified BIOS function
-ranges and the BIOS chunk layout, without importing Wind Waker addresses.
-It compiles whole functions onto local registers and batches their FIFO
-bytes, retaining observed RAM access, undo on conservative rejection and
-the original AOT implementation. Private generated files preserve GPL
-provenance and stay outside the checkout. Input and output identities are
-included in the build receipt. This candidate requires native contract and
-real BIOS validation; generation alone establishes no correctness or speed.
-
 The FIFO translation handoff design in `src/native_services/fifo_worker.hpp`
 is adapted from RecompCore `GXRuntime/backends/aurora/aurora_graphics.cpp`
 at `338a3dbcdd384142f0fe40db44e0cd1d1b0c61e4` (GPL-3.0-or-later).
@@ -167,17 +156,7 @@ The GXCore adaptation now permits its existing topology-preserving batching
 for direct vertices with unchanged state/XF identity. Its GPL source/license
 remains intact. Guest-visible memory/copy ordering is unchanged.
 
-`src/cpu/ipl_math.c` adapts the portable 3x4 matrix operations in
-`GXRuntime/graphics/aurora/lib/dolphin/mtx/mtx.c` at the same pinned RecompCore
-revision. Aurora is MIT, Copyright (c) 2022 Luke Street; its retained LICENSE
-applies to this arithmetic adaptation. Firmware binding hashes, guest ABI
-guards and service integration are new code. No firmware body is embedded.
-
-`src/cpu/ipl_gx.c` adapts the TEV order field packing in the same Aurora
-revision's `lib/dolphin/gx/GXTev.cpp` (`GXSetTevOrder`), under the same MIT
-license and Luke Street copyright. It adds original guest ABI validation,
-live firmware binding and actual memory/gather-pipe effects. The GPU YUY2
-encode/decode shaders in `src/native_services/gpu_bridge.cpp` are original
+The GPU YUY2 encode/decode shaders in `src/native_services/gpu_bridge.cpp` are original
 MIT code, using the existing integer conversion contract.
 
 ## Native CPU and machine integration
@@ -234,13 +213,6 @@ retain GPL notices. New portable device/platform and presentation bindings
 do not relicense that renderer. The standalone provider has no legacy CPU
 executor or title startup data; integrated boot qualification remains separate.
 
-`src/firmware_services/texture_sampler.c` adapts sampler field computation from
-pinned Aurora `GXTexture.cpp` (`GXInitTexObjLOD`), copyright (c)2022 Luke Street,
-MIT. It retains that attribution; Aurora's MIT license is preserved with the
-dependency. The surrounding firmware code-identity, guest ABI, ownership and
-timing adapters are original gcnllr code. It does not import a title's addresses
-or data. Original native instruction bodies remain a build-time alternative.
-
 ## Research-only sources
 
 `src/native_services/retail_copy.hpp` adapts the copy-trigger format mapping
@@ -261,3 +233,6 @@ Console IPL/DSP ROMs, discs, extracted executables, translated guest source,
 compiled game modules, save files, snapshots and capture imagery stay local.
 The owner supplies them. A translator's license does not itself license the
 game-derived output for distribution.
+
+IPL-specific source and generator attribution is maintained by the
+[GameCube Menu title](https://github.com/mstan/gamecube-menu-recomp/blob/main/THIRD_PARTY.md).
