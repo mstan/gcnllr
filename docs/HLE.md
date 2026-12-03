@@ -10,7 +10,7 @@ Choose between them at build time. The interface to and from callers is the
 critical contract. Inside the replacement, "the sky's the limit."**
 
 The owner accepts extremely small differences that a player would normally
-not notice in exchange for substantial performance gains. HLE may become the
+not notice in exchange for substantial performance gains. HLE is the
 default build. It does not have to reproduce the original instructions,
 internal data structures, intermediate states, hardware steps, or exact
 timing. Preserving those details by habit can defeat the purpose of HLE.
@@ -18,6 +18,12 @@ timing. Preserving those details by habit can defeat the purpose of HLE.
 Read this with [PRINCIPLES.md](PRINCIPLES.md#hle-policy), which establishes the
 functioning LLE floor. Use [OPTIMIZATION.md](OPTIMIZATION.md) to investigate
 cost. Current owner instructions take precedence over template wording.
+
+Current player coverage policy: native instruction misses continue through an
+always-linked, counted interpreter and are reported at exit. Stop-on-miss belongs
+only to a named QA build. This instruction-coverage contract does not require
+general live switching between whole HLE and LLE subsystems. Guarded guest-RAM
+and loaded-image writes are supported; original on-disk images remain read-only.
 
 Quick links: [agent instructions](#1-instructions-for-agents),
 [why both exist](#2-why-both-exist), [build selection](#3-build-time-selection),
@@ -105,7 +111,7 @@ For example, one build can use HLE geometry and LLE audio, while another uses
 LLE for both. Those choices remain fixed while each binary runs.
 
 The developer changes the configuration and rebuilds to change the choice.
-An HLE configuration can be the normal release default. An LLE configuration
+The HLE configuration is the normal player default. An LLE configuration
 must remain documented, buildable and runnable.
 
 Use separate output/cache identities when the choice affects generated code
