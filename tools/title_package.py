@@ -10,6 +10,8 @@ import release_policy
 import bundle_python
 
 def package(title,work,output):
+    if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<2:
+        raise ValueError('Release packaging requires the shared allow-list payload policy')
     if os.name!='nt':
         raise ValueError('Player packaging currently supports Windows x64 only; the app-local runtime is not qualified for other platforms')
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()

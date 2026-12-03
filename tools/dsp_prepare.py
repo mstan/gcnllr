@@ -45,4 +45,3 @@ def prepare(work: Path,bios: Path,*,captures: Path|None=None) -> Path:
         "outputs":{p.name:digest(p) for p in generated_files},
         "qualification":"code discovery only; native acceptance requires a fresh strict run"})
     return catalog
-
