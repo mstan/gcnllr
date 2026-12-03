@@ -1289,7 +1289,10 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 int main(int argc, char** argv) {
     mmio_profile_init();
     const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
-    const bool capture_misses = !capture || strcmp(capture,"0");
+    /* Raw compiler-input dumps belong to the deliberately stopping QA
+     * product. Recoverable player misses retain counters and a short summary,
+     * never a full memory-region dump for every interpreted instruction. */
+    const bool capture_misses = GCNLLR_QA_STOP_ON_MISS && (!capture || strcmp(capture,"0"));
     bool boot=false,play=false,menu=false,hidden=false,muted=false,unpaced=false,start_paused=false;
     const char* show_bios_env=getenv("GCNLLR_SHOW_BIOS");
     bool show_bios=show_bios_env && !strcmp(show_bios_env,"1");
