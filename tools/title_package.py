@@ -10,6 +10,8 @@ import release_policy
 import bundle_python
 
 def package(title,work,output):
+    if os.name!='nt':
+        raise ValueError('Player packaging currently supports Windows x64 only; the app-local runtime is not qualified for other platforms')
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()
     profile=json.loads(title.read_text());title_runtime.configure(title)
     receipt=title_runtime.load_receipt(work)
@@ -32,6 +34,7 @@ def package(title,work,output):
     shutil.copy2(app,stage/app.name)
     for name in ('assets','engine'):
         if (launcher/name).is_dir():shutil.copytree(launcher/name,stage/name)
+    write_json(stage/'engine/player-runtime.json',{'version':1})
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)
     original=Path(closure['executable']['path']);shutil.copy2(original,binary/original.name)

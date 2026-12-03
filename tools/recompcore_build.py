@@ -14,6 +14,7 @@ from aurora_build import compiler_environment
 from common import ROOT, digest, run, work_root, write_json
 from native_services_build import copy_runtime
 from native_memory_ownership import prepare as prepare_memory_ownership
+from title_providers import inputs as provider_inputs,source as provider_source,root as provider_root
 
 
 def firmware_identity(generated: Path,receipt_name='firmware-native.json',_seen=None) -> dict:
@@ -80,16 +81,14 @@ def machine_sources() -> dict:
         'include/recomp_audio_aurora_private.hpp','include/recomp_audio_pcm_batch.hpp',
         'backends/aurora/provider.cmake','backends/aurora/adapt.cmake',
         'backends/aurora/session.cpp')]
-    files += [ROOT/'tools/firmware_services.py',ROOT/'tools/firmware_native_gx.py',ROOT/'include/gcnllr/firmware_services.h']
-    files += [ROOT/'tools/firmware_gx_staged.py']
-    files += [ROOT/'tools/firmware_font_plan.py',ROOT/'tools/aurora_retail.py']
+    files += [ROOT/'include/gcnllr/firmware_services.h',ROOT/'tools/aurora_retail.py',ROOT/'tools/title_providers.py']
+    files += provider_inputs()
     files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
     files += [ROOT/'tools/firmware_module_build.py']
-    files += [ROOT/'tools/bios_module_build.py']
+    files += [ROOT/'tools/firmware_cpu_build.py']
     files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp']
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
-    files += [ROOT/f'src/cpu/{name}.c' for name in ('ipl_math','ipl_gx','ipl_font')]
     files += list((ROOT/'src/native_services').glob('*.cpp'))
     files += list((ROOT/'src/native_services').glob('*.hpp'))
     files += list((ROOT/'src/native_services').glob('*.inc'))
@@ -111,7 +110,7 @@ def machine_sources() -> dict:
     files += [dsp_floor/'Core/DSP/Aot/Aot.cpp']
     for directory in ('Common','Core','fmt'):
         files += list((dsp_floor/directory).rglob('*.h'))
-    files += [ROOT/'tools/dsp_aot.py',ROOT/'tools/prepare_dsp.py']
+    files += [ROOT/'tools/dsp_aot.py',ROOT/'tools/dsp_prepare.py']
     files += [ROOT/'third_party/lle/runtime'/name for name in
               ('src/gx.c','src/gx_raster.c','include/gx/gx_raster.h')]
     for name in ('src/exi.c','src/rtc.c','src/memcard.c','src/mi.c','src/vi.c','src/cp.c','src/pe.c','src/si.c','include/si/si.h',
@@ -124,7 +123,9 @@ def machine_sources() -> dict:
     result={}
     for path in files:
         actual=actual_core/path.relative_to(canonical_core) if path.is_relative_to(canonical_core) else path
-        if actual.is_file():result[path.relative_to(ROOT).as_posix()]=digest(actual)
+        if actual.is_file():
+            label=path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else 'title-providers/'+path.relative_to(provider_root()).as_posix()
+            result[label]=digest(actual)
     # Include new source files supplied by a selected provider too.
     for actual in (actual_core/'native/gx').glob('*'):
         if actual.is_file():result['third_party/lle/runtime/'+actual.relative_to(actual_core).as_posix()]=digest(actual)
@@ -227,7 +228,7 @@ def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,f
     # Current build observations are separate from the original catalog receipt.
     sources={str(ROOT/name):sha for name,sha in machine_sources().items() if
              name.startswith(('src/native_audio/','src/native_dsp/','third_party/lle/runtime/dsp_lle/')) or
-             name in ('include/gcnllr/native_audio.h','include/gcnllr/native_ai.h','include/gcnllr/native_dsp.h','tools/dsp_aot.py','tools/prepare_dsp.py')}
+             name in ('include/gcnllr/native_audio.h','include/gcnllr/native_ai.h','include/gcnllr/native_dsp.h','tools/dsp_aot.py','tools/dsp_prepare.py')}
     sources[str(dependency/'GXRuntime/src/audio_dma.c')]=digest(dependency/'GXRuntime/src/audio_dma.c')
     sources[str(dependency/'GXRuntime/src/aram.c')]=digest(dependency/'GXRuntime/src/aram.c')
     host=ROOT/'third_party/bluewake/runtime/host/src'
@@ -263,7 +264,7 @@ def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')-
     if service_stack in ('independent','native-video','native-memory'):
         files += [ROOT/'third_party/lle/runtime/src/device_domains.c',ROOT/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
     elif service_stack!='coupled':raise ValueError('Unknown cooperating service stack')
-    if service_stack=='native-memory':files += [ROOT/'src/recompcore/guest_memory_dirty.c',ROOT/'src/firmware_services/bridge.c']
+    if service_stack=='native-memory':files += [ROOT/'src/recompcore/guest_memory_dirty.c',provider_source('src/firmware_services/bridge.c')]
     return {'selection':selection,'service_stack':service_stack,'identity':('owner-published-native-memory-v1' if service_stack=='native-memory' else 'native-video-register-view-v1' if service_stack=='native-video' else 'bluewake-independent-device-domains-v1' if service_stack=='independent' else
             'hle-lagged-device-cursor-v1' if selection=='lagged' else 'immediate-device-advance-v1'),
         'build_selected':True,'current_rebuild_inputs':{'scope':'Current scheduler host inputs, not original guest-generation provenance',
@@ -365,13 +366,13 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if firmware_services in ('native-gx','native-gx-inline'):
         from firmware_native_gx import prepare as prepare_gx
         donor_sources=ROOT/'third_party/bluewake'
-        keys=[ROOT/'tools/firmware_native_gx.py',ROOT/'tools/firmware_module.py',ROOT/'tools/firmware_blocks.py',
+        keys=[provider_source('hooks/firmware_native_gx.py'),ROOT/'tools/firmware_module.py',ROOT/'tools/firmware_blocks.py',
               generated.parents[1]/'firmware-native.json']
         keys += [donor_sources/'scripts/windows'/name for name in ('native_gx_gen.py','fast_blocks.py','lean_memory.py')]
         keys += [donor_sources/'cmake/composite'/name for name in ('native_gx_run.h','native_replay.h','inline_fp.h')]
         if firmware_services=='native-gx-inline':
             from firmware_gx_staged import prepare as prepare_gx
-            keys += [ROOT/'tools/firmware_gx_staged.py',ROOT/'src/firmware_services/native_gx_staged.h']
+            keys += [provider_source('hooks/firmware_gx_staged.py'),provider_source('src/firmware_services/native_gx_staged.h')]
         key=hashlib.sha256((firmware_gx_group+''.join(digest(p) for p in keys)).encode()).hexdigest()[:16]
         native_gx_dir=work/'recompcore-system'/('native-gx-'+key)
         native_gx_before=prepare_gx(generated,native_gx_dir,closures=firmware_gx_group=='closures')
@@ -428,6 +429,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_FIRMWARE_NATIVE_DIR='+str(generated.resolve()),
         '-DGCNLLR_FIRMWARE_HEADER_DIR='+str(Path(before.get('caller_services',{}).get('header_directory',generated)).resolve()),
         '-DGCNLLR_FIRMWARE_CHUNK_MANIFEST='+(str((generated/'chunk-sources.json').resolve()) if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else ''),
+        '-DGCNLLR_FIRMWARE_PROVIDER_DIR='+str(provider_root(False) or ''),
         '-DGCNLLR_FIRMWARE_SERVICES='+('ON' if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else 'OFF'),
         '-DGCNLLR_FIRMWARE_NATIVE_GX='+('ON' if firmware_services in ('native-gx','native-gx-inline') else 'OFF'),
         '-DGCNLLR_FIRMWARE_INLINE_GX='+('ON' if firmware_services=='native-gx-inline' else 'OFF'),
@@ -625,7 +627,11 @@ def main():
     parser.add_argument('--recomp-net-root',type=Path,help='Use a local Recomp Net checkout with startup profile negotiation')
     parser.add_argument('--native-thp-video', action='store_true', help='Use the host THP decoder at verified title call sites')
     parser.add_argument('--game-state', action='store_true', help='Build current-build block-native checkpoints')
+    parser.add_argument('--title',type=Path,help='Optional title-owned firmware provider manifest')
     args = parser.parse_args()
+    if args.title:
+        from title_providers import configure
+        configure(args.title)
     if args.jobs < 1: parser.error('jobs must be positive')
     print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
         direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,

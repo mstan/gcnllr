@@ -19,7 +19,7 @@ TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_rels.py'
          'native_module_system.py', 'native_system.py', 'native_memory_ownership.py',
          'reference_build.py', 'prepare_vectors.py', 'recompcore_firmware.py',
          'recompcore_apploader.py', 'recompcore_build.py', 'common.py', 'workflow_support.py', 'debug_transport.py',
-         'firmware_module.py','firmware_module_build.py','firmware_blocks.py','firmware_services.py','firmware_native_gx.py')
+         'firmware_module.py','firmware_module_build.py','firmware_blocks.py','title_providers.py')
 
 
 def sha(path):

@@ -47,12 +47,12 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
         from firmware_local_services import prepare as prepare_services
         local=prepare_services(firmware,out/'local-services')
     attach=out/'attach.cmake';attach.write_text(attachment(out,None,generated,runtime,local_services=local_services))
-    sources=[Path(__file__),ROOT/'tools/firmware_module.py',ROOT/'tools/firmware_module_build.py',ROOT/'tools/firmware_services.py',
+    sources=[Path(__file__),ROOT/'tools/firmware_module.py',ROOT/'tools/firmware_module_build.py',ROOT/'tools/title_providers.py',
              ROOT/'tools/native_memory_ownership.py',ROOT/'src/recompcore/memory_access.c',
              ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/firmware_module.h',
              ROOT/'include/gcnllr/recompcore_cpu.h',dependency/'Source/Core/Core/PowerPC/StaticRecomp/StaticRecompABI.h',attach]
     sources+=list((ROOT/'src/firmware_cpu').glob('*'))
-    if local_services:sources+=[ROOT/'tools/firmware_local_services.py',ROOT/'tools/firmware_gx_staged.py',ROOT/'include/gcnllr/firmware_services.h']
+    if local_services:sources+=[*__import__('title_providers').inputs(),ROOT/'include/gcnllr/firmware_services.h']
     sources+=list((runtime/'src/core').glob('cpu*.c'))+list((runtime/'src/core').glob('*.h'))
     sources+=list((runtime/'include/core').glob('*.h'))
     sources+=list((donor/'cmake/composite').glob('*.h'))
@@ -68,7 +68,7 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
              '-DGCNLLR_RECOMPCORE='+str(dependency),'-DGCNLLR_FIRMWARE_ATTACHMENT='+str(attach),
              '-DGCNLLR_NATIVE_MEMORY_INCLUDE='+str(out/'memory/include')]
     command+=['-DGCNLLR_LOCAL_FIRMWARE_SERVICES='+('ON' if local_services else 'OFF')]
-    if local_services:command+=['-DGCNLLR_LOCAL_SERVICES_DIR='+str(out/'local-services'),'-DGCNLLR_FIRMWARE_GENERATED='+str(generated)]
+    if local_services:command+=['-DGCNLLR_FIRMWARE_PROVIDER_DIR='+str(__import__('title_providers').root()),'-DGCNLLR_LOCAL_SERVICES_DIR='+str(out/'local-services'),'-DGCNLLR_FIRMWARE_GENERATED='+str(generated)]
     if env.get('OS')=='Windows_NT':command+=['-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
     run(command,env=env,log=out/'configure.log')
     if local_services:
@@ -98,7 +98,11 @@ def main():
     p.add_argument('--jobs',type=int,default=1)
     p.add_argument('--blocks',choices=('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'),default='reference')
     p.add_argument('--native-gx-inline',action='store_true');p.add_argument('--local-services',action='store_true')
+    p.add_argument('--title',type=Path,help='Optional title-owned firmware provider manifest')
     p.add_argument('--native-calls',action='store_true');a=p.parse_args()
+    if a.title:
+        from title_providers import configure
+        configure(a.title)
     print(build(work_root(a.work_root),a.firmware_native,a.out,a.build_directory,a.jobs,a.blocks,a.native_gx_inline,a.local_services,a.native_calls))
 
 

@@ -34,18 +34,10 @@ claim. Missing, malformed or incomplete evidence cannot qualify.
 
 ## Reproduce
 
-```powershell
-# First build the real CPU/IPL path with the known DSP floor.
-py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios --dsp lle --strict
-
-# Discover BIOS uploads in a fresh muted session and compile the private catalog.
-py -3 tools/prepare_dsp.py --work-root <local-workspace> --bios F:/path/to/bios
-
-# A build with --dsp aot also prepares the catalog automatically when no
-# explicit --dsp-aot-dir is supplied. No title or game image is involved.
-py -3 tools/gcnllr.py build --work-root <local-workspace> --bios F:/path/to/bios --dsp aot --strict
-py -3 tools/check_bios_composition.py --work-root <local-workspace> --bios F:/path/to/bios --session native-dsp --dsp aot --dsp-aot-dir <local-workspace>
-```
+The engine's `dsp_prepare.py` builds a catalog from verified original uploads.
+IPL route discovery is owned by GameCube Menu's `qa/prepare_dsp.py`. Supply its
+result to the named development AOT floor with `--dsp-aot-dir`. HLE player
+builds need neither that catalog nor DSP firmware files.
 
 Private generation and discovery data stay under the explicit work root.
 The preparation receipt checks firmware, compiler/table identities, captured

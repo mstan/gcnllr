@@ -46,9 +46,9 @@ int main(void) {
     for(unsigned i=0;i<32;++i)CHECK(cpu.gpr[i]==r[i] && cpu.fpr[i]==f[i].lane[0] && cpu.ps1[i]==f[i].lane[1]);
     machine.function_cpu.frame=NULL;
     GcnNativeFloatingState a={0},b={0};DrNativeCpu* native=&machine.function_cpu;
-    function_floating_save(&a,native);
+    function_floating_save(&a,native,0x2000);
     for(unsigned i=0;i<18;++i)native->nonvolatile_fpr[i]=(DrNativeFloat){{100.0+i,-100.0-i}};
-    native->fpscr=7;function_floating_save(&b,native);
+    native->fpscr=7;function_floating_save(&b,native,0x2000);
     function_floating_restore(&a,native,0); /* Leave B's physical owner bank for the lazy trap. */
     CHECK(native->fpscr==7 && native->nonvolatile_fpr[0].lane[0]==100.0);
     function_floating_restore(&a,native,0x2000);
@@ -56,5 +56,10 @@ int main(void) {
     for(unsigned i=0;i<18;++i)CHECK(native->nonvolatile_fpr[i].lane[0]==f[i+14].lane[0] && native->nonvolatile_fpr[i].lane[1]==f[i+14].lane[1]);
     function_floating_restore(&b,native,0x2000);
     for(unsigned i=0;i<18;++i)CHECK(native->nonvolatile_fpr[i].lane[0]==100.0+i && native->nonvolatile_fpr[i].lane[1]==-100.0-i);
+    function_floating_save(&a,native,0);
+    CHECK(!a.valid);
+    native->fpscr=11;native->nonvolatile_fpr[0]=(DrNativeFloat){{17.0,19.0}};
+    function_floating_restore(&a,native,0x2000);
+    CHECK(native->fpscr==11 && native->nonvolatile_fpr[0].lane[0]==17.0 && native->nonvolatile_fpr[0].lane[1]==19.0);
     puts("Real invalid-TBR fallback published live registers; suspended FP banks remain independent");return 0;
 }

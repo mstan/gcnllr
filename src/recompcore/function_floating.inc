@@ -5,9 +5,12 @@ typedef struct {
     bool valid;
 } GcnNativeFloatingState;
 
-static void function_floating_save(GcnNativeFloatingState* state,const DrNativeCpu* native) {
+static void function_floating_save(GcnNativeFloatingState* state,const DrNativeCpu* native,u32 msr) {
+    /* A thread saving with FP disabled does not own the physical FP bank. */
+    state->valid=(msr&0x2000u)!=0;
+    if(!state->valid)return;
     memcpy(state->nonvolatile,native->nonvolatile_fpr,sizeof(state->nonvolatile));
-    state->fpscr=native->fpscr;state->valid=true;
+    state->fpscr=native->fpscr;
 }
 
 static void function_floating_restore(const GcnNativeFloatingState* state,DrNativeCpu* native,u32 msr) {

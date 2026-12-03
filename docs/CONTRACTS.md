@@ -21,7 +21,7 @@ both providers; Card474 throughput is mixed/neutral, not a qualified speed win.
 
 CPU instruction semantics remain the low-level static/AOT foundation. Native
 SDK/font/GX services are HLE replacements with original native bodies available.
-`bios_module_build.py --native-calls` additionally adopts the pinned donor
+`firmware_cpu_build.py --native-calls` additionally adopts the pinned donor
 call/return transform for actual firmware code ranges, without donor title
 ranges or watch values. It retains the existing owner boundary predicate and
 deadline/exception/depth checks. The original dispatcher remains buildable.

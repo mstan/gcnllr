@@ -37,10 +37,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     import title_generation
     title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
+    from title_providers import configure as configure_providers
+    configure_providers(title)
     title_generation.configure(title)
-    title_generation.prepare(disc,work,include_rels=True)
-    compiler,descrambler=build_compiler(cache,jobs)
     recipe=profile['build']['recipe']
+    if recipe!='firmware-native':title_generation.prepare(disc,work,include_rels=True)
+    compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
         command=[sys.executable,str(ROOT/'tools/native_title.py'),'--framework',str(ROOT),'--profile',str(title),
             '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality]
@@ -64,6 +66,21 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
             'native_module':None,'controller_profiles':True,'efb_supersampling':configuration['graphics']=='aurora'})
+    elif recipe=='firmware-native':
+        from recompcore_firmware import prepare as prepare_firmware
+        from recompcore_build import build as build_host
+        original=bios if bios.is_file() else bios/'ipl.bin'
+        if disc is not None:raise ValueError('This title accepts the original IPL only')
+        if digest(original)!=profile['input']['sha256'] or original.stat().st_size!=profile['input']['size']:
+            raise ValueError('Choose the supported original GameCube IPL')
+        donor_compiler=build_donor_compiler(cache,jobs)
+        firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
+        build_host(work,firmware,jobs,bios=bios,
+            build_type='Release' if quality=='release' else 'Debug',development=development,
+            firmware_services=profile['build'].get('firmware_services','original'))
+        host=work/'recompcore-system/native-build.json'
+        write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
+            'native_module':None,'controller_profiles':True,'efb_supersampling':True})
     else:raise ValueError('Unknown native producer recipe')
     env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'

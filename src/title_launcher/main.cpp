@@ -179,12 +179,8 @@ int verify_bios(const char* path, RecompLauncherCBiosVerify* out) {
         return 1;
     }
     const fs::path ipl = fs::u8path(path);
-    const fs::path folder = ipl.parent_path();
-    if (ipl.filename() != fs::path("ipl.bin") || !input_hash(ipl, ipl_sha256, 2097152)) {
+    if (!input_hash(ipl, ipl_sha256, 2097152)) {
         copy(out->detail, "Select the matching GameCube ipl.bin.");
-    } else if (!input_hash(folder / "dsp_rom.bin", dsp_rom_sha256, 8192) ||
-               !input_hash(folder / "dsp_coef.bin", dsp_coef_sha256, 4096)) {
-        copy(out->detail, "Place the matching dsp_rom.bin and dsp_coef.bin next to ipl.bin.");
     } else {
         out->ok = 1;
         copy(out->detail, "GameCube firmware verified");
@@ -193,6 +189,12 @@ int verify_bios(const char* path, RecompLauncherCBiosVerify* out) {
 }
 
 int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
+    if (firmware_only) {
+        const bool valid=path && input_hash(fs::u8path(path),ipl_sha256,2097152);
+        out->iso_ok=valid;out->verdict=valid ? 1 : 3;
+        copy(out->serial,"GameCube IPL");copy(out->region,"USA");
+        return 1;
+    }
     std::ifstream file(fs::u8path(path), std::ios::binary | std::ios::ate);
     std::array<unsigned char, 32> header{};
     if (!file || file.tellg() != static_cast<std::streamoff>(disc_size) ||
@@ -470,7 +472,7 @@ int set_feature(void* context, const char* package, const char* feature, int ena
 
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
-    const std::string bios = fs::u8path(profile.bios).parent_path().u8string();
+    const std::string bios = firmware_only ? profile.disc : profile.bios;
     const std::string interpolation_rate = std::to_string(profile.interpolation ? profile.interpolation_rate : 30);
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
@@ -479,11 +481,17 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     const auto python_path=(base/"engine/python/pythonw.exe").u8string();
     const char* python=python_path.c_str();
 #else
-    const char* python="python3";
+    const auto python_path=(base/"engine/python/bin/python3").u8string();
+    const char* python=python_path.c_str();
 #endif
-    std::vector<const char*> arguments{python, runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
-        "--profile", profile.directory.c_str(), "--disc", profile.disc.c_str(), "--bios", bios.c_str(),
+    if (!fs::is_regular_file(fs::u8path(python)))
+        throw std::runtime_error("The application is incomplete. Extract a fresh copy before playing.");
+    std::vector<const char*> arguments{python, "-I", "-B", runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
+        "--profile", profile.directory.c_str(), "--bios", bios.c_str(),
         "--port", debug_port.c_str()};
+    if (!firmware_only) {
+        arguments.push_back("--disc");arguments.push_back(profile.disc.c_str());
+    }
     if (!profile.diagnostics)
         arguments.push_back("--no-diagnostics");
     if (!widescreen_supported || !profile.widescreen) {
@@ -595,6 +603,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     profile.load();
     if (!initial_disc.empty()) profile.disc = fs::absolute(fs::u8path(initial_disc)).u8string();
     if (!initial_bios.empty()) profile.bios = fs::absolute(fs::u8path(initial_bios)).u8string();
+    if (firmware_only && initial_disc.empty() && !initial_bios.empty()) profile.disc=profile.bios;
     if (profile.bios.size() >= sizeof(RecompLauncherCSettings{}.bios_path))
         throw std::runtime_error("The firmware path is too long.");
 
@@ -632,8 +641,13 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.platform = "NINTENDO GAMECUBE";
     game.theme = "gamecube";
     game.region = "USA";
-    game.rom_noun = "disc image";
-    game.has_bios = 1;
+    game.rom_noun = firmware_only ? "IPL" : "disc image";
+    game.has_bios = !firmware_only;
+    static const char* const ipl_patterns[]={"*.bin","*.rom"};
+    if (firmware_only) {
+        game.rom_patterns=ipl_patterns;game.num_rom_patterns=2;
+        game.rom_filter_desc="Original GameCube IPL";
+    }
     game.bios_name = "GameCube IPL";
     const char* const bios_patterns[]{"*.bin"};
     game.bios_patterns = bios_patterns;

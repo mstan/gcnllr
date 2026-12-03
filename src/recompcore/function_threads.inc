@@ -87,7 +87,7 @@ static void function_thread_save(DrNativeCpu* native,u32 context,u32 resume_pc,
     thread->resume_pc=resume_pc;
     thread->saved=continuation;
     thread->saved_interrupt=(uintptr_t)m->function_interrupt;
-    function_floating_save(&thread->floating,native);
+    function_floating_save(&thread->floating,native,m->cpu->msr);
     if((++m->function_resume_events[GCN_RESUME_THREAD_SAVE]&4095u)==0)
         function_sample_thread_save(m,registers[1]);
 }
