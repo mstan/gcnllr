@@ -19,7 +19,7 @@ TOOLS = ('native_title.py', 'native_build.py', 'native_dol.py', 'native_rels.py'
          'native_module_system.py', 'native_system.py', 'native_memory_ownership.py',
          'reference_build.py', 'prepare_vectors.py', 'recompcore_firmware.py',
          'recompcore_apploader.py', 'recompcore_build.py', 'common.py', 'workflow_support.py', 'debug_transport.py',
-         'firmware_module.py','firmware_module_build.py','firmware_blocks.py','firmware_services.py','firmware_native_gx.py')
+         'firmware_module.py','firmware_module_build.py','firmware_blocks.py','title_providers.py')
 
 
 def sha(path):
@@ -46,22 +46,7 @@ def identity(path):
     return {'path': str(Path(path).resolve()), 'sha256': sha(path)}
 
 
-def seed_graphics_device_cache(directory: Path, source: Path) -> None:
-    """Snapshot an existing Dawn cache into a new cache directory."""
-    target = directory / 'dawn_cache.db'
-    if target.exists() or not source.is_file():
-        return
-    try:
-        # Copy committed rows, including rows still held in the source WAL.
-        # The caller holds the destination profile lock.
-        with TemporaryDirectory(dir=directory, prefix='device-cache-') as temporary:
-            pending = Path(temporary) / target.name
-            with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True)) as previous, \
-                 closing(sqlite3.connect(pending)) as current:
-                previous.backup(current)
-            pending.replace(target)
-    except (OSError, sqlite3.Error) as error:
-        print(f'Could not reuse the graphics device cache: {error}', file=sys.stderr)
+from device_cache import seed_graphics_device_cache
 
 
 def checked_checkout(path, expected):

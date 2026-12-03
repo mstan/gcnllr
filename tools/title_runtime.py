@@ -56,7 +56,7 @@ def retain_legacy_device_cache(directory: Path) -> None:
         print(f"Could not restore the previous graphics device cache: {error}", file=sys.stderr)
         return
     if source is not None:
-        from native_title import seed_graphics_device_cache
+        from device_cache import seed_graphics_device_cache
         seed_graphics_device_cache(directory, source)
 
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
@@ -67,7 +67,6 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
                     netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
     from common import environment, write_json
-    closure = workflow.runtime_closure
 
     module = receipt.get("native_module")
     widescreen = fit_to_screen and PROFILE['application'].get('widescreen',False) and not netplay
@@ -83,9 +82,22 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             raise ValueError("Fixed widescreen requires a compatible native GX build.")
         if keyboard_mouse and not features.get("keyboard_mouse"):
             raise ValueError("Mouse + Keyboard requires a compatible native title build.")
-    inputs = closure(Path(receipt["native_host"]), Path(module) if module is not None else None, bios, disc)
-    if inputs["disc"]["sha256"] != PROFILE["disc_sha256"]:
-        raise ValueError("Disc differs from the verified original")
+    host=json.loads(Path(receipt['native_host']).read_text(encoding='utf-8'))
+    firmware_only=PROFILE.get('input',{}).get('kind','disc')=='ipl'
+    if module is None and host['configuration'].get('firmware_cpu')=='module':
+        raise ValueError('The selected runtime requires its native module')
+    inputs=workflow.artifact_closure(Path(receipt['native_host']),Path(module) if module else None)
+    original=bios if bios.is_file() else bios/'ipl.bin'
+    inputs['bios']={'ipl.bin':workflow.identity(original)}
+    if inputs['bios']['ipl.bin']['sha256']!=host['firmware']['identity']['ipl']:
+        raise ValueError('IPL differs from the verified original')
+    if host['configuration'].get('dsp','hle')!='hle':
+        for name in ('dsp_rom.bin','dsp_coef.bin'):inputs['bios'][name]=workflow.identity(original.parent/name)
+    if firmware_only:
+        if disc is not None:raise ValueError('This title accepts the original IPL only')
+    else:
+        if disc is None:raise ValueError('Choose your original disc image')
+        inputs['disc']=workflow.validate_original_identity(disc,PROFILE)
 
     out = workflow.prepare_session(profile, session, fresh=True)["session"]
     # The profile lock also protects the renderer cache across Play sessions.
@@ -106,8 +118,9 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             pending_cache = display / "pipeline_cache.db.pending"
             shutil.copyfile(seed, pending_cache)
             pending_cache.replace(pipeline_cache)
-    command = [str(executable), str(bios / "ipl.bin"), "--play", "--disc", str(disc),
-               "--graphics", str(profile), str(display)]
+    command=[str(executable),str(original),'--menu' if firmware_only else '--play']
+    if not firmware_only:command.extend(('--disc',str(disc)))
+    command.extend(('--graphics',str(profile),str(display)))
     if netplay:
         hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]

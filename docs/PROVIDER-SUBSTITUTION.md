@@ -125,7 +125,7 @@ device. Execute the low-level DSP synchronously on the machine owner.
   mailbox stall. Complete final DSP work while RAM, graphics observation,
   write callbacks and the PCM sink still exist.
 
-`tools/prepare_dsp.py` and `dsp_aot.py` already verify private firmware/captured
+`tools/dsp_prepare.py` and `dsp_aot.py` already verify private firmware/captured
 IRAM, ISA/generator inputs and generated output. Full-image hash plus exact
 words qualify bindings; uploads rebind. The BIOS catalog alone does not
 establish Wind Waker microcode coverage.

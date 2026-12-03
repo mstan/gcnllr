@@ -12,7 +12,8 @@ def main(argv=None):
     add=sub.add_parser('add',help='Create a title from the engine template and supplied profile data')
     add.add_argument('--output',type=Path,required=True)
     build=sub.add_parser('build')
-    for name in ('work-root','bios','disc'):build.add_argument('--'+name,type=Path,required=True)
+    for name in ('work-root','bios'):build.add_argument('--'+name,type=Path,required=True)
+    build.add_argument('--disc',type=Path)
     build.add_argument('--jobs',type=int,default=2)
     build.add_argument('--quality',choices=('quick','release'),default='quick')
     build.add_argument('--cache',type=Path)
@@ -22,8 +23,9 @@ def main(argv=None):
     package.add_argument('--work-root',type=Path,required=True)
     package.add_argument('--output',type=Path,required=True)
     play=sub.add_parser('play')
-    for name in ('work-root','bios','disc','profile'):
+    for name in ('work-root','bios','profile'):
         play.add_argument('--'+name,type=Path,required=True)
+    play.add_argument('--disc',type=Path)
     play.add_argument('--port',type=int,default=0)
     play.add_argument('--background',action='store_true')
     play.add_argument('--no-diagnostics',action='store_true')
@@ -44,14 +46,16 @@ def main(argv=None):
     if args.command=='build':
         if args.jobs<1:parser.error('--jobs must be positive')
         from title_build import build
-        print(build(args.title,args.disc.resolve(),args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development))
+        profile=json.loads(args.title.read_text(encoding='utf-8'))
+        if profile.get('input',{}).get('kind','disc')=='disc' and args.disc is None:parser.error('--disc is required by this title')
+        print(build(args.title,args.disc.resolve() if args.disc else None,args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development))
         return 0
     if args.command=='package':
         from title_package import package
         print(package(args.title,args.work_root,args.output));return 0
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
-    return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve(),
+    return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,
         args.profile.resolve(),args.port,background=args.background,
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,

@@ -139,6 +139,7 @@ static void function_resume(GcnNativeMachine* m,void* continuation,GcnNativeResu
     native->resume=continuation;
 }
 
+#include "function_floating.inc"
 #include "function_threads.inc"
 
 static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64 expected) {
@@ -258,36 +259,7 @@ static void function_clock_commit(GcnNativeMachine* m,GcnNativeTimeOrigin origin
     function_advance_time(m,delta);
 }
 
-static void function_publish_state(DrNativeCpu* native,u32 pc) {
-    GcnNativeMachine* m=native->host;CPUState* cpu=m->cpu;
-    memcpy(cpu->gpr,native->gpr,sizeof native->gpr);
-    memcpy(cpu->gpr+14,native->nonvolatile_gpr,sizeof native->nonvolatile_gpr);
-    cpu->pc=pc;cpu->lr=native->lr;cpu->ctr=native->ctr;
-    cpu->cr=native->cr;cpu->xer=native->xer;cpu->fpscr=native->fpscr;
-    for(unsigned i=0;i<32;++i) {
-        const DrNativeFloat* f=i<14?native->fpr+i:native->nonvolatile_fpr+i-14;
-        cpu->fpr[i]=f->lane[0];cpu->ps1[i]=f->lane[1];
-    }
-}
-
-static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
-    GcnNativeMachine* m=native->host;
-    ++m->native_misses;
-    if(reason==DR_NATIVE_MISS_INSTRUCTION)++m->unsupported_instructions;
-    if(m->native_misses<=32)fprintf(stderr,"[system-function-native] interpreter-continuation site=%08X target=%08X reason=%u\n",site,target,(unsigned)reason);
-#if GCNLLR_QA_STOP_ON_MISS
-    m->failed=true;
-#else
-    /* Earlier MMIO may already have observed a precharged block. Never rewind
-     * device events when the remaining native instructions are abandoned. */
-    if(native->work<m->function_work)native->work=m->function_work;
-    if(native->work-m->function_work<=UINT64_MAX-m->clock.absolute_cycles)
-        function_clock_commit(m,NATIVE_TIME_SERVICE);
-    function_publish_state(native,target);
-    m->function_fallback_requested=true;
-#endif
-    function_leave(m);
-}
+#include "function_continuation.inc"
 
 static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     GcnNativeMachine* m=native->host;
@@ -346,6 +318,8 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     native->gpr[3]=exception;
     native->gpr[4]=context_address;
     native->gpr[5]=handler;
+    DrNativeFrame* interrupted_frame=native->frame;
+    native->frame=NULL; /* Host-installed handler arguments now own the bank. */
     dr_native_linked(native,pc,handler)(native,m->function_memory.base);
     if(native->resume!=&frame)function_unsupported(native,pc,handler);
     native->resume=NULL;
@@ -354,6 +328,7 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     memcpy(native->fpr,floating,sizeof(floating));
     memcpy(native->nonvolatile_fpr,nonvolatile_floating,sizeof nonvolatile_floating);
     native->fpscr=fpscr;
+    native->frame=interrupted_frame;
 }
 
 #ifdef GCNLLR_NATIVE_DEBUG
@@ -740,7 +715,7 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
     }
     case DR_NATIVE_RFI:
         ppc_rfi(m->cpu,pc);
-        if(m->cpu->exception)function_fallback(native,pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
+        if(m->cpu->exception)function_exception_fallback(native,pc);
         if(m->function_interrupt && m->cpu->pc==m->function_interrupt->pc &&
            function_context_address(m)==m->function_interrupt->context) {
             function_resume(m,m->function_interrupt,GCN_RESUME_RFI_INTERRUPT);
@@ -760,7 +735,7 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
         break;
     case DR_NATIVE_WAIT_TB_LOW:function_wait_timebase(native,pc,value);break;
     }
-    if(m->cpu->exception)function_fallback(native,pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
+    if(m->cpu->exception)function_exception_fallback(native,pc);
     if(m->failed)function_unsupported(native,pc,selector);
     if(decrementer_write)function_limit_deadline(m,native);
     if((m->cpu->msr&PPC_MSR_EE) && (m->clock_registers.decrementer_pending ||

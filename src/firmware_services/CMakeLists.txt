@@ -1,3 +1,6 @@
+if(NOT EXISTS "${GCNLLR_FIRMWARE_PROVIDER_DIR}/hooks/firmware_services.py")
+  message(FATAL_ERROR "Select the title-owned firmware provider directory")
+endif()
 # Maintained MIT BIOS caller providers, adapted to the selected native CPU ABI.
 set(GCNLLR_FIRMWARE_ACCESS "checked" CACHE STRING "Native firmware memory access: checked or spans")
 set_property(CACHE GCNLLR_FIRMWARE_ACCESS PROPERTY STRINGS checked spans)
@@ -26,18 +29,18 @@ if(NOT GCNLLR_FIRMWARE_SERVICES_BINARY_DIR)
 endif()
 set(_sdk_generated "${GCNLLR_FIRMWARE_SERVICES_BINARY_DIR}/adapted")
 execute_process(COMMAND "${GCNLLR_PYTHON_EXECUTABLE}" -B
-  "${GCNLLR_ROOT}/tools/firmware_services.py" --out "${_sdk_generated}"
+  -c "import runpy,sys;sys.path[:0]=[r'${GCNLLR_ROOT}/tools',r'${GCNLLR_FIRMWARE_PROVIDER_DIR}/hooks'];runpy.run_path(r'${GCNLLR_FIRMWARE_PROVIDER_DIR}/hooks/firmware_services.py',run_name='__main__')" --out "${_sdk_generated}"
   RESULT_VARIABLE _sdk_result OUTPUT_VARIABLE _sdk_output ERROR_VARIABLE _sdk_error)
 if(NOT _sdk_result EQUAL 0)
   message(FATAL_ERROR "BIOS SDK source preparation failed: ${_sdk_error}")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${GCNLLR_ROOT}/tools/firmware_services.py"
-  "${GCNLLR_ROOT}/tools/firmware_font_plan.py"
-  "${GCNLLR_ROOT}/src/cpu/ipl_math.c"
-  "${GCNLLR_ROOT}/src/cpu/ipl_gx.c"
-  "${GCNLLR_ROOT}/src/cpu/ipl_font.c")
-add_library(gcnllr_firmware_services STATIC "${CMAKE_CURRENT_LIST_DIR}/bridge.c" "${CMAKE_CURRENT_LIST_DIR}/texture_sampler.c"
+  "${GCNLLR_FIRMWARE_PROVIDER_DIR}/hooks/firmware_services.py"
+  "${GCNLLR_FIRMWARE_PROVIDER_DIR}/hooks/firmware_font_plan.py"
+  "${GCNLLR_FIRMWARE_PROVIDER_DIR}/src/cpu/ipl_math.c"
+  "${GCNLLR_FIRMWARE_PROVIDER_DIR}/src/cpu/ipl_gx.c"
+  "${GCNLLR_FIRMWARE_PROVIDER_DIR}/src/cpu/ipl_font.c")
+add_library(gcnllr_firmware_services STATIC "${GCNLLR_FIRMWARE_PROVIDER_DIR}/src/firmware_services/bridge.c" "${GCNLLR_FIRMWARE_PROVIDER_DIR}/src/firmware_services/texture_sampler.c"
   "${_sdk_generated}/ipl_math.c" "${_sdk_generated}/ipl_gx.c" "${_sdk_generated}/ipl_font.c")
 if(GCNLLR_FIRMWARE_NATIVE_GX)
   if(NOT EXISTS "${GCNLLR_FIRMWARE_NATIVE_GX_DIR}/native_gx.c")
@@ -48,7 +51,7 @@ if(GCNLLR_FIRMWARE_NATIVE_GX)
   target_include_directories(gcnllr_firmware_services PRIVATE "${GCNLLR_FIRMWARE_NATIVE_GX_DIR}"
     "${GCNLLR_FIRMWARE_HEADER_DIR}" "${GCNLLR_ROOT}/third_party/bluewake/cmake/composite")
   if(WIN32)
-    add_executable(gcnllr-firmware-native-gx-test EXCLUDE_FROM_ALL "${GCNLLR_ROOT}/tests/test_firmware_native_gx.c")
+    add_executable(gcnllr-firmware-native-gx-test EXCLUDE_FROM_ALL "${GCNLLR_FIRMWARE_PROVIDER_DIR}/tests/test_firmware_native_gx.c")
     target_link_libraries(gcnllr-firmware-native-gx-test PRIVATE gcnllr_firmware_services gcnllr_memory_access)
     target_include_directories(gcnllr-firmware-native-gx-test PRIVATE "${GCNLLR_ROOT}/include")
     set_property(TARGET gcnllr-firmware-native-gx-test PROPERTY LINKER_LANGUAGE CXX)

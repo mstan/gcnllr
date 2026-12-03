@@ -8,19 +8,28 @@ import workflow_support as workflow
 import artifact_closure
 import release_policy
 import bundle_python
+import stage_player,shared_tools
 
 def package(title,work,output):
+    if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<3:
+        raise ValueError('Release packaging requires the shared local-path payload policy')
+    if os.name!='nt':
+        raise ValueError('Player packaging currently supports Windows x64 only; the app-local runtime is not qualified for other platforms')
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()
     profile=json.loads(title.read_text());title_runtime.configure(title)
     receipt=title_runtime.load_receipt(work)
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
+    path_policy=release_policy.local_paths(
+        source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
+        build_roots=[work,output])
     if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
         raise ValueError('Release packaging requires a Release player build with development and QA disabled')
     if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
         raise ValueError('QA runtimes cannot be released')
     release_policy.default_source(title.parent)
     release_policy.default_source(ROOT,detached=True)
+    release_policy.default_source(shared_tools.ROOT.parent,detached=True)
     module=Path(receipt['native_module']) if receipt.get('native_module') else None
     closure=workflow.artifact_closure(Path(receipt['native_host']),module)
     stage=output/'stage'/profile['application']['executable']
@@ -30,8 +39,9 @@ def package(title,work,output):
     app=launcher/(profile['application']['executable']+suffix)
     if os.name=='nt':bundle_python.verify(launcher/'engine/python')
     shutil.copy2(app,stage/app.name)
-    for name in ('assets','engine'):
-        if (launcher/name).is_dir():shutil.copytree(launcher/name,stage/name)
+    if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
+    stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine')
+    shutil.copytree(launcher/'engine/python',stage/'engine/python')
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)
     original=Path(closure['executable']['path']);shutil.copy2(original,binary/original.name)
@@ -63,11 +73,11 @@ def package(title,work,output):
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
-    expected=release_policy.payload(stage)
+    expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
     with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as target:
         for file in stage.rglob('*'):
             if file.is_file():target.write(file,file.relative_to(stage.parent))
-    release_policy.verify_zip(archive,stage,expected)
+    release_policy.verify_zip(archive,stage,expected,path_policy=path_policy)
     return archive

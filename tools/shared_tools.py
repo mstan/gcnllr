@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import sys
 
-ROOT=Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',Path(__file__).resolve().parents[1]/'third_party/lle/runtime'))/'tools'
+_engine=Path(__file__).resolve().parents[1]
+_source=None if (_engine/'player-runtime.json').is_file() else os.environ.get('GCNLLR_CORE_SOURCE_DIR')
+ROOT=Path(_source or _engine/'third_party/lle/runtime')/'tools'
 def export(namespace,name):
     path=ROOT/(name+'.py')
     if not path.is_file():raise RuntimeError('Initialize the pinned gc-wii-core tools')

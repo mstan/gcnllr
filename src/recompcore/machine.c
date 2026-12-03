@@ -1386,8 +1386,8 @@ int main(int argc, char** argv) {
         else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
     }
     if (start_paused && !debug_port) return 2;
-    if (menu && (play || disc || !module_path || !data || !cache)) {
-        fprintf(stderr,"[system-native] --menu requires a BIOS-only module and graphics paths\n");
+    if (menu && (play || disc || !data || !cache)) {
+        fprintf(stderr,"[system-native] --menu requires firmware-only input and graphics paths\n");
         return 2;
     }
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU

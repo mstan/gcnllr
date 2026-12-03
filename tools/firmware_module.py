@@ -8,7 +8,7 @@ import importlib.util
 import re
 from pathlib import Path
 from common import ROOT,digest,write_json
-from firmware_services import hook,ENTRIES
+from title_providers import root as provider_root,inputs as provider_inputs,source as provider_source
 
 
 def imported(name):
@@ -48,7 +48,12 @@ def prepare(generated:Path,out:Path,names:list[str],runtime:Path,*,complete=Fals
     global_cpu=imported('global_guest_cpu');headers=imported('chunk_headers')
     rename=lambda text:re.sub(r'\bfunc_([0-9A-Fa-f]{8})\b',r'gcn_ipl_func_\1',text)
     outputs={};ranges=[];inputs={};block_counts={};hooked=[];execution_counts={}
-    caller_entries=ENTRIES
+    caller_entries=()
+    hook=lambda text,entries:(text,[])
+    if provider_root(False):
+        from firmware_services import hook,ENTRIES
+        caller_entries=ENTRIES
+        inputs.update({str(path):digest(path) for path in provider_inputs()})
     direct=None
     if native_calls:
         from firmware_direct_calls import DirectCalls,HEADER
@@ -58,8 +63,8 @@ def prepare(generated:Path,out:Path,names:list[str],runtime:Path,*,complete=Fals
         outputs[str(out/'module-direct-calls.h')]=digest(out/'module-direct-calls.h')
     if native_gx_inline:
         from firmware_native_gx import ENTRIES as GX_ENTRIES
-        caller_entries=tuple(sorted(set(ENTRIES+GX_ENTRIES)))
-        inputs[str(ROOT/'tools/firmware_native_gx.py')]=digest(ROOT/'tools/firmware_native_gx.py')
+        caller_entries=tuple(sorted(set(caller_entries+GX_ENTRIES)))
+        inputs[str(provider_source('hooks/firmware_native_gx.py'))]=digest(provider_source('hooks/firmware_native_gx.py'))
     # Memory-touching semantic fallbacks must use CPUState.ram_size, rather
     # than the title module's larger backing allocation. Keep one CPU state,
     # aliases and journals; namespace only these native operation functions.

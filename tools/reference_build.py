@@ -262,14 +262,7 @@ def main():
                            args.aurora_library, args.coverage, args.native_gx_library, args.lle,
                            args.dsp,args.dsp_aot_dir)
     if args.dsp=="aot" and not args.dsp_aot_dir:
-        if not args.bios or not args.native_gx_library:
-            parser.error("Automatic DSP discovery requires --bios and --native-gx-library; otherwise supply --dsp-aot-dir")
-        # Bootstrap the actual CPU/firmware first, with the functioning DSP
-        # floor. This discovery run is not native DSP acceptance evidence.
-        floor=ReferenceBuild(build.work,args.jobs,not args.software,native_gx=args.native_gx_library,coverage=args.coverage)
-        floor.configure();floor.compile();floor.firmware(args.bios.resolve())
-        from prepare_dsp import prepare
-        build.dsp_aot_dir=prepare(build.work,args.bios.resolve(),jobs=args.jobs,library=args.native_gx_library)
+        parser.error('Supply --dsp-aot-dir from the selected title DSP preparation')
     build.configure()
     build.compile()
     if args.bios:
