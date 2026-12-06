@@ -23,6 +23,9 @@ struct GcnNativeRel {
     GcnNativeRelView view;
     bool failed;
     u64 metadata_hits,metadata_checks;
+    /* Initialization may pass a stack descriptor. Its section table remains
+     * caller-owned, but the descriptor must live as long as this tracker. */
+    GcnNativeRelCatalog owned_catalog;
 };
 static bool range(const CPUState* c,u32 p,u32 n) {
     return p>=0x80000000u && p-0x80000000u<c->ram_size && n<=c->ram_size-(p-0x80000000u);
@@ -144,10 +147,10 @@ GcnNativeRel* gcn_native_rel_create(CPUState* c,const GcnNativeRelCatalog* catal
     }
     GcnNativeRel* r=calloc(1,sizeof(*r));
     if(r) {
-        r->cpu=c;r->catalog=catalog;
+        r->cpu=c;r->owned_catalog=*catalog;r->catalog=&r->owned_catalog;
         r->view=(GcnNativeRelView){.abi=GCN_NATIVE_REL_VIEW_ABI,.page_count=PAGE_COUNT,
             .owner_words=OWNER_WORDS,.memory_size=c->ram_size,.cpu=c,.memory=c->ram,
-            .catalog=catalog,.bindings=r->bindings,.occupied=r->occupied,
+            .catalog=r->catalog,.bindings=r->bindings,.occupied=r->occupied,
             .owners=&r->owners[0][0],.failed=&r->failed};
     }
     return r;

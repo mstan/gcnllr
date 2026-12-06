@@ -26,8 +26,11 @@ int main(void) {
     static const u32 words[]={0x3C600000,0x38630000},masks[]={0xFFFF0000,0xFFFF0000};
     static const GcnNativeRelSection sections[]={
         {1,1,0xC0400100,8,words,masks},{2,1,0xC0500100,8,words,masks}};
-    const GcnNativeRelCatalog catalog={GCN_NATIVE_REL_ABI,2,sections};
+    GcnNativeRelCatalog catalog={GCN_NATIVE_REL_ABI,2,sections};
     GcnNativeRel* r=gcn_native_rel_create(&c,&catalog);assert(r);
+    /* The caller may retire its descriptor after creation. The section table
+     * remains live, as it does for the function-native machine. */
+    catalog=(GcnNativeRelCatalog){0};
     gcn_native_rel_set_operand_binder(r,bind_operands);
     u32 canonical=0,bias=0;assert(!gcn_native_rel_resolve(r,&c,0x80AB0100,&canonical,&bias));
     put(&c,0x800030C8,0x80004000);
