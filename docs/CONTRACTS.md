@@ -370,3 +370,12 @@ per-write path. These choices do not alter guest clocks or drop guest work.
 For broad future content audits, derive routes from actual stage/room tables,
 use systematic positioning cheats, and retain per-location evidence. Position
 cheats may not set success flags for the transition or mechanic under test.
+
+## Native REL catalogue lifetime
+
+`gcn_native_rel_create` copies the catalogue descriptor, so its caller may
+retire a temporary descriptor immediately after creation. The section table
+and its code words and masks remain caller-owned and must outlive the tracker.
+Both checked lookup and the observed native view use the owned descriptor.
+Function-native machine initialization retains its allocated section table
+until the REL tracker is destroyed.
