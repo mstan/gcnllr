@@ -14,7 +14,7 @@ def configure(title):
     PROFILE=json.loads(path.read_text(encoding='utf-8'))
 
 def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
-    from rel_format import executable_sections
+    from rel_format import decompress, executable_sections
 
     fst_start, fst_size = struct.unpack_from(">II", header, 0x424)
     if not (0 < fst_size <= 1 << 20 and 0x440 <= fst_start <= disc_size - fst_size):
@@ -45,7 +45,11 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
         payload = image.read(size)
         if len(payload) != size:
             raise ValueError(f"Incomplete retail REL: {name}")
-        module_id, sections = executable_sections(payload)
+        try:
+            payload = decompress(payload)
+            module_id, sections = executable_sections(payload)
+        except ValueError as error:
+            raise ValueError(f"Invalid retail REL {name}: {error}") from error
         if not sections or module_id in ids:
             raise ValueError(f"Invalid executable REL catalog entry: {name}")
         ids.add(module_id)
