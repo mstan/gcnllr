@@ -61,7 +61,7 @@ def package(title,work,output,*,purpose='release'):
     shutil.copy2(app,stage/app.name)
     if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
     stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine')
-    shutil.copytree(launcher/'engine/python',stage/'engine/python')
+    bundle_python.copy_runtime(launcher/'engine/python',stage/'engine/python')
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)
     original=Path(closure['executable']['path']);shutil.copy2(original,binary/original.name)

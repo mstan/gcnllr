@@ -41,6 +41,28 @@ def verify(destination):
     for name in ('python.exe','pythonw.exe','python312.dll','python312.zip','LICENSE.txt','python312._pth'):
         if name not in receipt['files']:raise ValueError('Incomplete bundled runtime: '+name)
 
+
+def copy_runtime(source,destination):
+    """Copy the verified player runtime without the archive's signing catalog.
+
+    python.cat describes the upstream archive's signed file set; the player
+    runtime includes a deliberately adjusted isolated search path. The catalog
+    is not loaded by Python and is not a player runtime dependency.
+    """
+    source=Path(source);destination=Path(destination)
+    verify(source)
+    if destination.exists():raise ValueError('Preserve existing player runtime staging')
+    receipt=json.loads((source/'runtime.json').read_text())
+    omitted=[name for name in ('python.cat',) if name in receipt['files']]
+    files={name:value for name,value in receipt['files'].items() if name not in omitted}
+    destination.mkdir(parents=True)
+    for name in files:shutil.copy2(source/name,destination/name)
+    receipt['files']=files
+    receipt['omitted_archive_members']=omitted
+    (destination/'runtime.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    verify(destination)
+    return destination
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--destination',type=Path,required=True);parser.add_argument('--cache',type=Path,required=True)
