@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 from aurora_build import compiler_environment
-from common import ROOT, digest, run, work_root, write_json
+from common import ROOT, digest, run, work_root, write_json, default_gx_copy_mode
 from native_services_build import copy_runtime
 from native_memory_ownership import prepare as prepare_memory_ownership
 from title_providers import inputs as provider_inputs,source as provider_source,root as provider_root
@@ -284,14 +284,16 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool=False,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
-    # Independent native views use the shared queued display owner. Select
-    # its complete contract for every function-native title opting into netplay.
-    if netplay and function_manifest:gpu_owned_display=True
+    # Select the existing native display owner for every Aurora caller. Named
+    # explicit copy/reference providers remain build selections.
+    if gpu_owned_display is None:
+        gpu_owned_display=default_gx_copy_mode(graphics)=='gpu-owned-display' and not (
+            resident_xfb or streamed_copies or composed_scanout or direct_display_copy)
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
@@ -597,7 +599,7 @@ def main():
         help='Feed gather writes directly into guarded host-native command storage')
     parser.add_argument('--gx-frame-packets',action='store_true',
         help='Queue GPU-owned display and texture copies together until the consuming frame or a real byte observer')
-    parser.add_argument('--gx-copies',choices=('eager','resident','streamed','composed','gpu-owned-display','gpu-owned'),default='eager')
+    parser.add_argument('--gx-copies',choices=('auto','eager','resident','streamed','composed','gpu-owned-display','gpu-owned'),default='auto')
     parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
     parser.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented',help='Build-time graphics packet and resource publication provider')
     parser.add_argument('--gx-completion',choices=('physical','owned'),default='physical',help='Build-time PE completion provider; owned retains physical waits on actual observations')
@@ -629,6 +631,7 @@ def main():
     parser.add_argument('--game-state', action='store_true', help='Build current-build block-native checkpoints')
     parser.add_argument('--title',type=Path,help='Optional title-owned firmware provider manifest')
     args = parser.parse_args()
+    args.gx_copies=default_gx_copy_mode(args.graphics,args.gx_copies)
     if args.title:
         from title_providers import configure
         configure(args.title)

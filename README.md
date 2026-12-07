@@ -19,6 +19,11 @@ source fetching and compilation. Add `--quality release` for optimized output;
 `package --work-root WORK --output OUTPUT` stages the title. `add --output NEW`
 creates a title from supplied profile data and the engine template.
 
+Aurora builds default to the existing GPU-owned display path, independent of
+netplay. Explicit eager/reference builds remain available. A function-native
+title's declared THP video and frame-wait bindings reach both code generation
+and the host build; the title still supplies the checked original call data.
+
 The default CMake product is `player`; the maintained LLE floor is explicitly
 `-DGCNLLR_PROFILE=lle` (`tools/gcnllr.py build-lle` for its existing CLI).
 Native services, compiled guest code and interpreted fallback have distinct
