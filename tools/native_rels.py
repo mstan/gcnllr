@@ -14,6 +14,7 @@ import re
 import shutil
 import tempfile
 import hashlib
+import os
 from common import ROOT,digest,write_json
 from prepare_rels import collect,array
 from rel_format import executable_sections
@@ -660,14 +661,23 @@ def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,
     out.mkdir(parents=True,exist_ok=True)
     policy=memory_policy(memory_mode)
     prior=out/'native-rels.json'
-    if prior.is_file():
-        raise ValueError('Existing preparation is immutable; use --build-only or fresh original sources/output')
+    retained=json.loads(prior.read_text(encoding='utf-8')) if prior.is_file() else None
+    if retained:
+        select_memory_mode(retained,memory_mode,out)
+        if dol_adaptation is None or file_identity(dol_adaptation)!=dol_identity(retained,out,out.parent.parent):
+            raise ValueError('Retained REL DOL anchor changed')
+        verify_memory_identity(retained['memory_ownership'])
+        for name,expected in retained['outputs'].items():
+            checked_identity({'path':str(relative_file(out,name)),'sha256':expected})
+        if digest(ROOT/'third_party/bluewake/cmake/composite/module_export.c')!=retained['module_export_original']:
+            raise ValueError('Retained module export changed')
     if memory_header_contract(ROOT/'include/gcnllr/memory_access.h')!=policy['header_contract_sha256']:
         raise ValueError('Fresh mode preparation requires its reviewed semantic memory header')
     if memory_mode=='eager':
         if dol_adaptation is None or verify_dol(composite,file_identity(dol_adaptation)).get('schema')!=1:
             raise ValueError('Eager requires fresh schema1 DOL preparation provenance')
-    memory=prepare_memory_ownership(cpu_header,ROOT/'third_party/bluewake/cmake/composite',out/'memory')
+    memory=(retained['memory_ownership'] if retained else
+            prepare_memory_ownership(cpu_header,ROOT/'third_party/bluewake/cmake/composite',out/'memory'))
     metadata=(composite/'rel_modules.inc').read_text()
     originals=collect(files)
     prior_path=out/'native-rels.json'
@@ -697,7 +707,7 @@ def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,
                 previous=prior_files.get(relative)
                 original=out/'original'/path.parent.name/path.name
                 if previous:
-                    if digest(path)!=previous['after'] or not original.is_file() or digest(original)!=previous['before']:
+                    if digest(path) not in (previous['before'],previous['after']) or not original.is_file() or digest(original)!=previous['before']:
                         raise ValueError('Previously adapted REL changed: '+relative)
                 elif '#include "gcnllr_relocated.h"' in path.read_text():
                     raise ValueError('Adapted source has no original identity: '+relative)
@@ -713,8 +723,26 @@ def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,
                 rows.append({'path':relative,'before':digest(original),
                     'after':__import__('hashlib').sha256(adapted.encode()).hexdigest(),
                     'relocated_sites':len(counts),'system_operations':system_operations})
+                if previous and rows[-1]!=previous:
+                    raise ValueError('Retained REL adaptation changed: '+relative)
             if covered!=set(section.relocations):raise ValueError('Missing generated relocation sites: '+name)
     if not sections:raise ValueError('No matching original REL modules')
+    if retained:
+        if (inputs!=retained['original_inputs'] or len(sections)!=retained['sections'] or
+            {r['path'] for r in rows}!={r['path'] for r in retained['files']} or
+            hashlib.sha256(RELOCATED_HEADER.replace('\n',os.linesep).encode()).hexdigest()!=retained['body_header']):
+            raise ValueError('Retained REL preparation identity changed')
+        header=composite/'gcnllr_relocated.h'
+        if header.exists() and digest(header)!=retained['body_header']:
+            raise ValueError('Retained REL header changed')
+        for path,adapted in pending:
+            previous=prior_files[path.relative_to(composite).as_posix()]
+            if digest(path) not in (previous['before'],previous['after']):
+                raise ValueError('Regenerated REL changed during resume')
+            write_if_changed(path,adapted,newline='\n')
+        write_if_changed(header,RELOCATED_HEADER)
+        verify_prepared(composite,out,out.parent.parent,retained)
+        return retained
     # Validate every body first. A rejected source shape must not leave a
     # half-adapted code tree with an old or incomplete execution catalog.
     for path,adapted in pending:write_if_changed(path,adapted,newline='\n')

@@ -46,6 +46,52 @@ def identity(path):
     return {'path': str(Path(path).resolve()), 'sha256': sha(path)}
 
 
+def resume_dol_adaptation(composite, out, producer):
+    """Replay recorded adaptations after the donor regenerated original chunks."""
+    import native_dol
+    import native_module_system
+    path=out/'module-system.json'
+    if not path.is_file():return
+    receipt=read(path)
+    if receipt.get('schema')!=1 or Path(receipt['source']).resolve()!=(composite/'chunks_dol').resolve():
+        raise ValueError('Different retained DOL preparation')
+    expected={Path(native_dol.__file__):receipt['generator'],
+              Path(native_module_system.__file__):receipt['system_adapter'],
+              Path(native_dol.__file__).with_name('native_system.py'):receipt['system_codegen'],
+              producer:receipt['input_producer']['sha256']}
+    if Path(receipt['input_producer']['path']).resolve()!=producer.resolve() or any(sha(p)!=v for p,v in expected.items()):
+        raise ValueError('Retained DOL producer changed')
+    incoming=receipt['incoming_composite'];names={r['name'] for r in receipt['files']}
+    if (native_dol.tree_digest(incoming)!=receipt['incoming_digest'] or
+        read(producer).get('final_digest')!=receipt['incoming_digest'] or
+        names!=set(native_dol.original_dol(incoming)) or len(names)!=len(receipt['files'])):
+        raise ValueError('Retained DOL provenance changed')
+    for directory in (composite/'chunks_dol',out/'original'):
+        if native_dol.linked(directory) or {p.name for p in directory.iterdir()}!=names:
+            raise ValueError('Retained DOL source set changed')
+    pending=[]
+    for row in receipt['files']:
+        if Path(row['name']).name!=row['name']:raise ValueError('Invalid retained DOL basename')
+        source=composite/'chunks_dol'/row['name'];backup=out/'original'/row['name']
+        if native_dol.linked(source) or native_dol.linked(backup) or sha(backup)!=row['before']:
+            raise ValueError('Retained DOL original changed: '+row['name'])
+        current=sha(source)
+        if current not in (row['before'],row['after']):
+            raise ValueError('Unexpected regenerated DOL source: '+row['name'])
+        original=backup.read_bytes();body=original.decode('utf-8').replace('\r\n','\n').replace('\r','\n')
+        adapted,counts=native_module_system.resolve(body)
+        output=original if adapted==body else adapted.encode('utf-8')
+        if (hashlib.sha256(output).hexdigest()!=row['after'] or counts!=row['operations'] or
+            adapted.count('ppc_fallback_instruction(')!=row['unresolved_sites']):
+            raise ValueError('Retained DOL adaptation changed: '+row['name'])
+        if current!=row['after']:pending.append((source,current,output))
+    # Validate every body before restoring any; the strict verifier stays intact.
+    for source,current,output in pending:
+        if sha(source)!=current:raise ValueError('Regenerated DOL changed during resume')
+        source.write_bytes(output)
+    native_dol.verify(receipt,out)
+
+
 from device_cache import seed_graphics_device_cache
 
 
@@ -267,6 +313,7 @@ def build(a, boundary_type=Boundary):
         compiler = Path(compiler_row['path'])
         step('prepared-source', base / 'gcnllr-build.json')
         dol_out, rel_out = work / 'recompcore-system/dol', work / 'recompcore-system/rels'
+        resume_dol_adaptation(composite,dol_out,Path(producer['path']))
         b.tool('native_dol.py', ['--composite', composite, '--out', dol_out,
                                '--producer-receipt', producer['path']], 'adapt-dol')
         step('adapted-dol', dol_out / 'module-system.json')
