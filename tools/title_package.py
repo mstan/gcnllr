@@ -29,8 +29,10 @@ def package(title,work,output,*,purpose='release'):
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
     path_policy=release_paths(title,work,output,receipt)
-    if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
-        raise ValueError('Release packaging requires a Release player build with development and QA disabled')
+    if configuration.get('build_type')!='Release':
+        raise ValueError('Packaging requires an optimized Release build')
+    if purpose=='release' and configuration.get('development') is not False:
+        raise ValueError('Release packaging requires a player build with development disabled')
     if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
         raise ValueError('QA runtimes cannot be released')
     sources={name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
