@@ -38,8 +38,9 @@ and returns to native dispatch. Exit reports and development diagnostics show
 the actual native and interpreted work; zero fallback is not a player gate.
 `GCNLLR_EXECUTION_PROFILE=qa-stop-on-miss` builds the separately named
 `gcnllr-native-reset-qa` coverage product. Player products have no runtime
-stop-on-miss control. `GCNLLR_DEVELOPMENT=ON` builds diagnostic listeners and
-rings; they are off in player builds. The current emitter is salvaged DolRecomp code,
+stop-on-miss control. `GCNLLR_DEVELOPMENT=ON` builds diagnostic and cost/history rings; they are off
+in player builds. The existing localhost control transport is linked in C++
+products and starts only for an explicitly selected port. The current emitter is salvaged DolRecomp code,
 including its disclosed ancestry; it is a replaceable CPU compiler component,
 not adoption of a ModernGekko runtime architecture. Aurora supplies native
 graphics/host services and does not supply a PowerPC CPU compiler.

@@ -5,8 +5,9 @@ packager. Titles supply their original-image identity, data and hook bodies.
 Missing native CPU instructions, entries or changed live code continue through
 the counted interpreter, then return at a verified native function. Function
 ABI 5 publishes the complete register bank and checks each live function;
-regenerate DOL and REL sources together. Player diagnostic histories and
-listeners are off; development builds enable them explicitly.
+regenerate DOL and REL sources together. Player diagnostic histories and cost rings are off. The existing localhost
+control interface starts only when an explicit control port is selected; the
+normal player opens no listener.
 Windows launchers include everything needed to start a prepared title.
 The [GameCube Menu title](https://github.com/mstan/gamecube-menu-recomp) owns
 the IPL-specific provider hooks and development routes. It uses the same

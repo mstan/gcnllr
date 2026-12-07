@@ -9,8 +9,9 @@ or a whole runtime. Substantial upstream forks and API changes are authorized.
 Keep a runnable LLE floor for the exercised contract; it need not be exhaustive,
 fast, linked into HLE, or internally identical. No fabricated completion.
 Player native CPU execution always links the counted interpreter fallback;
-stop-on-miss is a separately named QA build. Development rings/listeners are
-off in player builds. Runtime mod writes to RAM and the loaded image remain
+stop-on-miss is a separately named QA build. Development cost/history rings are off in player builds. The localhost control
+transport starts only for an explicitly selected port; default port 0 creates
+no listener. Runtime mod writes to RAM and the loaded image remain
 supported with their guards and invalidation.
 
 Preserve imported licenses and attribution. New original code is MIT; this
