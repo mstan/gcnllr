@@ -91,6 +91,9 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt_path=work/profile['application']['receipt']
     receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
     receipt['build_cache']=str(cache)
+    from shared_tools import ROOT as shared_tool_root
+    receipt['compiled_sources']={name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+        for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tool_root.parent))}
     write_json(receipt_path,receipt)
     env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'

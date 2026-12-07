@@ -22,6 +22,7 @@ def main(argv=None):
     package=sub.add_parser('package')
     package.add_argument('--work-root',type=Path,required=True)
     package.add_argument('--output',type=Path,required=True)
+    package.add_argument('--purpose',choices=('release','review'),default='release')
     play=sub.add_parser('play')
     for name in ('work-root','bios','profile'):
         play.add_argument('--'+name,type=Path,required=True)
@@ -52,7 +53,7 @@ def main(argv=None):
         return 0
     if args.command=='package':
         from title_package import package
-        print(package(args.title,args.work_root,args.output));return 0
+        print(package(args.title,args.work_root,args.output,purpose=args.purpose));return 0
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
     return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,
