@@ -1109,7 +1109,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         .read=function_read,.write=function_write,.system=function_system,
         .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,
         .unsupported=function_unsupported,.host=m,.fallback=function_fallback,.enter=function_enter,
-        .fp_unavailable=function_fp_unavailable};
+        .fp_unavailable=function_fp_unavailable,.msr=&m->cpu->msr};
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay)m->function_cpu.observe_entry=function_observe_entry;
 #endif
