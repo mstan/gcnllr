@@ -19,6 +19,7 @@
 #endif
 #include "gcnllr/recompcore_debug.h"
 #include <picojson.h>
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -64,6 +65,41 @@ const std::string* string_field(const Object& o,const char* key) {
     const auto it=o.find(key);return it!=o.end() && it->second.is<std::string>() ? &it->second.get<std::string>() : nullptr;
 }
 Object error(const char* text) {return {{"ok",Value(false)},{"error",Value(std::string(text))}};}
+Value dev_counters(const GcnDevCounters& c) {
+    static constexpr const char* clocks[]={"service","read","write","gather","system","replay","shutdown","unused"};
+    static_assert(std::size(clocks)==sizeof(GcnDevCounters::clock_commits)/sizeof(uint64_t));
+    static constexpr const char* waits[]={"bail_interrupt","bail_ee_off","bail_not_thread","bail_ready_queue",
+        "loop_ee_off","loop_ready_queue","done_resume","done_slots","done_deadline"};
+    static_assert(std::size(waits)==GCN_FRAME_WAIT_OUTCOME_COUNT);
+    Object clock,wait;
+    for(unsigned i=0;i<std::size(clocks);++i)if(c.clock_commits[i])clock[clocks[i]]=number(c.clock_commits[i]);
+    for(unsigned i=0;i<GCN_FRAME_WAIT_OUTCOME_COUNT;++i)wait[waits[i]]=number(c.frame_wait[i]);
+    return Value(Object{{"native_instructions",number(c.native_instructions)},
+        {"interpreted_instructions",number(c.interpreted_instructions)},
+        {"dispatches",number(c.dispatches)},{"native_dispatches",number(c.native_dispatches)},
+        {"misses",number(c.misses)},{"function_services",number(c.function_services)},
+        {"scheduler_services",number(c.scheduler_services)},{"scheduler_credits",number(c.scheduler_credits)},
+        {"enters",number(c.enters)},{"frame_slot_waits",number(c.frame_slot_waits)},
+        {"timebase_waits",number(c.timebase_waits)},{"exceptions",number(c.exceptions)},
+        {"clock_commits",Value(clock)},{"frame_wait",Value(wait)}});
+}
+constexpr const char* exception_paths[]={"native-delivery","ri-clear-fallback","native-fallback",
+    "interpreter","system-call"};
+static_assert(std::size(exception_paths)==GCN_EXCEPTION_PATH_COUNT);
+Value exception_event(const GcnExceptionEvent& e) {
+    picojson::array entries;
+    for(u32 i=0;i<e.entry_count && i<GCN_DEV_ENTRY_HISTORY;++i)entries.push_back(number(e.entries[i]));
+    return Value(Object{{"serial",number(e.serial)},{"cycles",number(e.cycles)},{"field",number(e.field)},
+        {"vector",number(e.vector)},{"pc",number(e.pc)},{"srr0",number(e.srr0)},{"srr1",number(e.srr1)},
+        {"msr",number(e.msr)},{"r1",number(e.r1)},{"r3",number(e.r3)},{"lr",number(e.lr)},
+        {"thread",number(e.thread)},{"context",number(e.context)},{"exception",number(e.exception)},
+        {"path",Value(std::string(e.path<GCN_EXCEPTION_PATH_COUNT ? exception_paths[e.path]:"unknown"))},
+        {"recent_entries",Value(entries)}});
+}
+Value miss_site(const GcnMissSite& m) {
+    return Value(Object{{"site",number(m.site)},{"target",number(m.target)},{"reason",number(m.reason)},
+        {"events",number(m.events)},{"instructions",number(m.instructions)}});
+}
 u8 channel(int n) {return u8(n<0 ? 0 : n>255 ? 255 : n);}
 }
 struct GcnNativeDebug {
@@ -182,11 +218,65 @@ struct GcnNativeDebug {
                     {"native_resume",native_resume_counts(sample.work.native_resume)}};
                 for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++)
                     row[keys[phase]]=number(sample.phase_ns[phase]);
+                if(config.dev_rings && config.dev_rings->counters) {
+                    const auto& counted=config.dev_rings->counters->samples[field%GCN_FRAME_COST_CAPACITY];
+                    if(counted.field==field)row["counters"]=dev_counters(counted.delta);
+                }
                 samples.emplace_back(row);
             }
             // gx_readback_ns is renderer telemetry. It may overlap machine phases.
             return {{"ok",Value(true)},{"first_available",number(oldest)},
                     {"last_available",number(last)},{"samples",Value(samples)}};
+        }
+        if(*cmd=="exception_events") {
+            const auto* rings=config.dev_rings;
+            if(!rings || !rings->exceptions)return error("exception ring unavailable");
+            u32 limit=64;bool rare=false;
+            if(!uint_field(r,"limit",GCN_EXCEPTION_RING,limit,false) || !limit)return error("invalid exception window");
+            const auto flag=r.find("rare");
+            if(flag!=r.end()) {
+                if(!flag->second.is<bool>())return error("rare must be boolean");
+                rare=flag->second.get<bool>();
+            }
+            const auto& ring=*rings->exceptions;
+            const u64 total=rare ? ring.rare_count:ring.count;
+            const u64 capacity=rare ? GCN_EXCEPTION_RARE_RING:GCN_EXCEPTION_RING;
+            const GcnExceptionEvent* events=rare ? ring.rare:ring.all;
+            const u64 count=std::min<u64>({total,capacity,limit});
+            picojson::array list,vectors;
+            for(u64 i=total-count;i<total;++i)list.push_back(exception_event(events[i%capacity]));
+            for(unsigned vector=0;vector<GCN_EXCEPTION_VECTORS;++vector) {
+                Object paths;
+                for(unsigned path=0;path<GCN_EXCEPTION_PATH_COUNT;++path)
+                    if(ring.by_vector[vector][path])paths[exception_paths[path]]=number(ring.by_vector[vector][path]);
+                if(!paths.empty())vectors.push_back(Value(Object{{"vector",number(vector<<8)},{"paths",Value(paths)}}));
+            }
+            return {{"ok",Value(true)},{"count",number(ring.count)},{"rare_count",number(ring.rare_count)},
+                    {"by_vector",Value(vectors)},{"events",Value(list)}};
+        }
+        if(*cmd=="miss_sites") {
+            const auto* rings=config.dev_rings;
+            if(!rings || !rings->misses)return error("miss table unavailable");
+            u32 limit=32;
+            if(!uint_field(r,"limit",256,limit,false) || !limit)return error("invalid miss window");
+            const auto& table=*rings->misses;
+            std::vector<const GcnMissSite*> used;
+            u64 events=table.overflow_events,instructions=table.overflow_instructions;
+            for(const auto& slot:table.slots)if(slot.used) {
+                used.push_back(&slot);events+=slot.events;instructions+=slot.instructions;
+            }
+            auto top=[&](auto key) {
+                std::vector<const GcnMissSite*> order=used;
+                std::stable_sort(order.begin(),order.end(),[&](auto* a,auto* b){return key(a)>key(b);});
+                picojson::array list;
+                for(size_t i=0;i<order.size() && i<limit;++i)list.push_back(miss_site(*order[i]));
+                return Value(list);
+            };
+            return {{"ok",Value(true)},{"sites",number(table.used)},{"events",number(events)},
+                    {"instructions",number(instructions)},{"overflow_events",number(table.overflow_events)},
+                    {"overflow_instructions",number(table.overflow_instructions)},
+                    {"by_instructions",top([](auto* s){return s->instructions;})},
+                    {"by_events",top([](auto* s){return s->events;})}};
         }
         if(*cmd=="replay_state")
             return {{"ok",Value(true)},{"active",Value(config.replay_ticks)},

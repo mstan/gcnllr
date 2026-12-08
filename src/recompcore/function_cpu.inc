@@ -274,7 +274,10 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
         return;
     }
     const u32 vector=external ? FUNCTION_EXTERNAL_VECTOR : FUNCTION_DECREMENTER_VECTOR;
-    if(cpu->pc!=vector || !(cpu->srr1&PPC_MSR_RI))function_fallback(native,pc,cpu->pc,DR_NATIVE_MISS_TARGET);
+    if(cpu->pc!=vector || !(cpu->srr1&PPC_MSR_RI)) {
+        GCN_DEV(dev_exception(m,GCN_EXCEPTION_RI_FALLBACK,cpu->pc,native->gpr[1],native->gpr[3],native->lr));
+        function_fallback(native,pc,cpu->pc,DR_NATIVE_MISS_TARGET);
+    }
     function_verify_vector(native,pc,vector,FUNCTION_OS_VECTOR_SIZE,
         external ? 0x7f41ec1c0454b407ull : 0x50dd2883afdb9ef3ull,
         external ? FUNCTION_CHECKED_EXTERNAL : FUNCTION_CHECKED_DECREMENTER);
@@ -306,6 +309,7 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     dr_native_write_be(context+0x1a2u,2,dr_native_read_be(context+0x1a2u,2)|2u);
     for(unsigned i=1;i<8;++i)dr_native_write_be(context+0x1a4u+i*4u,4,native->gqr[i]);
 
+    GCN_DEV(dev_exception(m,GCN_EXCEPTION_NATIVE_DELIVERY,vector,native->gpr[1],native->gpr[3],native->lr));
     GcnNativeInterruptFrame frame={.previous=m->function_interrupt,.pc=pc,.context=context_address};
     DrNativeFloat floating[sizeof(native->fpr)/sizeof(*native->fpr)];
     memcpy(floating,native->fpr,sizeof(floating));
@@ -508,6 +512,7 @@ static u64 function_deadline_after(DrNativeCpu* native,u64 remaining) {
 
 static void function_service(DrNativeCpu* native, u32 pc) {
     GcnNativeMachine* m=native->host;
+    GCN_DEV(++m->dev_function_services);
     m->cpu->pc=pc;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
     if((m->cpu->msr&PPC_MSR_EE) && (m->clock_registers.decrementer_pending ||
@@ -530,6 +535,7 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
     u32 now=(u32)m->cpu->timebase;
     if(!((now-target)&0x80000000u))return;
     ++m->function_waits;
+    GCN_DEV(++m->dev_timebase_waits);
     function_service(native,pc);
     now=(u32)m->cpu->timebase;
     while((now-target)&0x80000000u) {
@@ -544,14 +550,21 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
 /* The caller has proved this is a frame slot wait. Other runnable threads use
  * the original SDK scheduling path. Only an idle main thread advances time
  * straight to the next real device event or the existing abort deadline. */
+#if GCNLLR_DEVELOPMENT
+#define FRAME_WAIT(outcome,value) (++m->dev_frame_wait[GCN_FRAME_WAIT_##outcome],(value))
+#else
+#define FRAME_WAIT(outcome,value) (value)
+#endif
 bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
                               u32 pending_slots,u32 aborted,u64 started) {
     GcnNativeMachine* m=native->host;
-    if(m->function_interrupt || !(m->cpu->msr&PPC_MSR_EE))return false;
+    if(m->function_interrupt)return FRAME_WAIT(BAIL_INTERRUPT,false);
+    if(!(m->cpu->msr&PPC_MSR_EE))return FRAME_WAIT(BAIL_EE_OFF,false);
     const u8* current_context=function_ram(m,0xd4u,4);
     const u8* current_thread=function_ram(m,0xe4u,4);
     if(!current_context || !current_thread || !dr_native_read_be(current_thread,4) ||
-       dr_native_read_be(current_context,4)!=dr_native_read_be(current_thread,4))return false;
+       dr_native_read_be(current_context,4)!=dr_native_read_be(current_thread,4))
+        return FRAME_WAIT(BAIL_NOT_THREAD,false);
     const u8* queue=function_ram(m,ready_queue&0x1fffffffu,4);
     const u8* pending=function_ram(m,pending_slots&0x1fffffffu,4);
     const u8* stop=function_ram(m,aborted&0x1fffffffu,1);
@@ -560,21 +573,24 @@ bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
         function_unsupported(native,pc,pending_slots);
     const u64 abort_ticks=(u64)(dr_native_read_be(bus_clock,4)/4000u)*250u;
     if(!abort_ticks)function_unsupported(native,pc,0xf8u);
-    if(dr_native_read_be(queue,4))return false;
+    if(dr_native_read_be(queue,4))return FRAME_WAIT(BAIL_READY_QUEUE,false);
 
     ++m->function_waits;
+    GCN_DEV(++m->dev_frame_slot_waits);
     function_service(native,pc);
     while(!native->resume && (s32)dr_native_read_be(pending,4)>0 && !*stop) {
         const u64 elapsed=m->cpu->timebase-started;
-        if(elapsed>=abort_ticks)return true;
-        if(!(m->cpu->msr&PPC_MSR_EE) || dr_native_read_be(queue,4))return false;
+        if(elapsed>=abort_ticks)return FRAME_WAIT(DONE_DEADLINE,true);
+        if(!(m->cpu->msr&PPC_MSR_EE))return FRAME_WAIT(LOOP_EE_OFF,false);
+        if(dr_native_read_be(queue,4))return FRAME_WAIT(LOOP_READY_QUEUE,false);
         const u64 deadline=machine_device_deadline(m);
         const u64 until_abort=(abort_ticks-elapsed)*12u-m->clock_registers.remainder;
         function_advance_time(m,deadline<until_abort ? (deadline ? deadline : 1u) : until_abort);
         function_service(native,pc);
     }
-    return true;
+    return native->resume ? FRAME_WAIT(DONE_RESUME,true) : FRAME_WAIT(DONE_SLOTS,true);
 }
+#undef FRAME_WAIT
 
 static void function_limit_deadline(GcnNativeMachine* m, DrNativeCpu* native) {
     if(native->work>=native->deadline)return;
@@ -702,6 +718,7 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
         /* The SDK cache synchronization handler temporarily enables address
          * broadcast and fences. Host memory has no conditional broadcast. */
         ppc_system_call_exception(m->cpu,pc);
+        GCN_DEV(dev_exception(m,GCN_EXCEPTION_SYSTEM_CALL,m->cpu->pc,native->gpr[1],native->gpr[3],native->lr));
         const u32 vector=m->cpu->pc;
         if(vector!=PPC_VECTOR_SYSTEM_CALL)function_fallback(native,pc,vector,DR_NATIVE_MISS_TARGET);
         function_verify_vector(native,pc,vector,28u,0xe50fc2ad9661115aull,FUNCTION_CHECKED_CACHE_SYNC);
@@ -780,6 +797,7 @@ static void function_check_code(DrNativeCpu* native,u32 pc) {
 
 static void function_enter(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
+    GCN_DEV((++m->dev_enters,m->dev_entries[m->dev_entry_cursor++%GCN_DEV_ENTRY_HISTORY]=pc));
     const bool changed=m->function_code_dirty;
     function_refresh_entries(m);
     if(changed)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
@@ -887,6 +905,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         return true;
     }
     m->function_running=true;
+    GCN_DEV(m->dev_miss_active=false);
     begin_title_presentation(m);
 #if !GCNLLR_NATIVE_VIDEO_READS
     gcn_vi_set_si_poll_schedule(&m->video,&m->peripherals.si.next_poll_halfline);

@@ -121,6 +121,18 @@ machine thread. Commands include `get_registers`, `execution_state`,
 stick neutral is 128. Captures are actual current MEM1 XFB bytes decoded to
 PPM; an existing path is never overwritten. Field checkpoints and captures
 are diagnostic operations and must be kept separate from timing benchmarks.
+Development builds also keep always-on rings with nothing to arm. Each
+`frame_costs` row carries `counters`: native and interpreted instructions,
+dispatches, misses, function services, scheduler services/credits, `enter`
+calls, frame-slot and timebase waits, clock commits by origin and frame-slot
+wait outcomes (bails and completions). `exception_events` (`limit`, `rare`)
+returns exception entries with vector, SRR0/SRR1, MSR, r1, r3, LR, current
+thread/context, delivery path and the last native entries; `rare` keeps
+vectors other than external, decrementer and system call. `miss_sites`
+(`limit`) returns native-to-interpreter transitions by site/target/reason,
+ranked by interpreted instructions and by events. Start a free run with
+`--debug-port PORT --hold-for-query --guest-seconds N`: after the bound, a
+quit or a stop, the process keeps answering queries until `quit`.
 Transport tests pass on Clang/MSVC and MinGW, including exclusive capture-file
 creation, strict numeric input and checkpoint control. Their guest counters
 and framebuffer are synthetic fixtures, not BIOS execution evidence.
