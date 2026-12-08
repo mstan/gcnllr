@@ -120,12 +120,15 @@ def native_functions(work,compiler,annotations,**options):
             value=PROFILE
             for part in field.split('.'):value=value[part]
             arguments.append(str(value))
-        subprocess.run([str(compiler),'function-native',str(dol),str(symbols),str(output/'dol'),*arguments],check=True)
+        # Without native_instruction_state the bodies carry no per-instruction
+        # continuation state; misses continue from their published state.
+        state=[] if options.get('native_instruction_state') else ['--no-instruction-state']
+        subprocess.run([str(compiler),'function-native',*state,str(dol),str(symbols),str(output/'dol'),*arguments],check=True)
         with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
         includes=['dol/native_sources.cmake'];canonical=0xc0400000
         for name in sorted(modules):
             rel=rel_root/name;destination='rels/'+rel.stem
-            subprocess.run([str(compiler),'function-native-rel',str(rel),str(config/'rels'/rel.stem/'symbols.txt'),
+            subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(config/'rels'/rel.stem/'symbols.txt'),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
             with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
             includes.append(destination+'/native_rel_sources.cmake')

@@ -19,6 +19,12 @@ static void function_clock_commit(GcnNativeMachine* m,int origin) {
     m->clock.absolute_cycles+=m->function_cpu.work-m->function_work;
     m->function_work=m->function_cpu.work;
 }
+#define GCN_DEV(statement) do { } while(0)
+static unsigned interpreted_entries;
+static void interpreter_entered(GcnNativeMachine* m,u32 site,u32 target,u32 reason) {
+    (void)m;(void)site;(void)reason;
+    if(target==0x00000700u)++interpreted_entries; /* the program vector */
+}
 /* These are the production continuation/preservation functions, not copies. */
 #include "../src/recompcore/function_continuation.inc"
 #include "../src/recompcore/function_floating.inc"
@@ -41,6 +47,7 @@ int main(void) {
         function_exception_fallback(&machine.function_cpu,0x80005008);
     }
     CHECK(machine.function_fallback_requested && machine.native_misses==1);
+    CHECK(interpreted_entries==1);
     CHECK(machine.function_cpu.instructions==4 && machine.function_work==12 && machine.clock.absolute_cycles==112);
     CHECK(cpu.srr0==0x80005008 && cpu.cr==cr && cpu.lr==lr && cpu.ctr==ctr && cpu.xer==xer && cpu.fpscr==fpscr);
     for(unsigned i=0;i<32;++i)CHECK(cpu.gpr[i]==r[i] && cpu.fpr[i]==f[i].lane[0] && cpu.ps1[i]==f[i].lane[1]);

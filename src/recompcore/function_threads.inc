@@ -10,6 +10,7 @@ typedef struct GcnNativeThread {
     DrNativeFrame* frame;
     GcnNativeFloatingState floating;
     jmp_buf exit;
+    jmp_buf restart;
 } GcnNativeThread;
 
 static _Noreturn void function_leave(GcnNativeMachine* m) {
@@ -104,18 +105,39 @@ static void function_threads_reap(GcnNativeMachine* m) {
     m->function_retired=NULL;
 }
 
+/* The guest moved the current thread to `pc` with no suspended native frame
+ * there. Its C frames on this fiber are stale: run native code again from
+ * the fiber's base at `pc`, or interpret when `pc` has no native body. */
+static _Noreturn void function_restart(DrNativeCpu* native,u32 site,u32 pc) {
+    GcnNativeMachine* m=native->host;
+    if(!function_native_at(m,pc,NULL))function_fallback(native,site,pc,DR_NATIVE_MISS_TARGET);
+    GcnNativeThread* current=m->function_thread;
+    if(current) {
+        current->saved=NULL;
+        current->saved_interrupt=0;
+        current->interrupt=NULL;
+    }
+    /* Interrupt frames of this thread lived on the discarded C frames. */
+    m->function_interrupt=NULL;
+    native->frame=NULL;native->resume=NULL;
+    native->continue_pc=0;native->unretired=0;
+    m->cpu->pc=pc;
+    if(++m->function_restarts<=32)
+        fprintf(stderr,"[system-function-native] native restart site=%08X pc=%08X\n",site,pc);
+    longjmp(current && current!=m->function_root ? current->restart : m->function_restart,1);
+}
+
 static void function_thread_entry(void* user) {
     GcnNativeThread* thread=user;
     GcnNativeMachine* m=thread->machine;
     DrNativeCpu* native=&m->function_cpu;
     if(setjmp(thread->exit)!=0)return;
     function_threads_reap(m);
-    const u32 start=m->cpu->pc;
-    const u32 exit=native->lr;
-    dr_native_linked(native,start,start)(native,m->function_memory.base);
-    if(native->resume)function_fallback(native,start,m->cpu->pc,DR_NATIVE_MISS_TARGET);
-    dr_native_linked(native,start,exit)(native,m->function_memory.base);
-    function_fallback(native,start,native->lr&~3u,DR_NATIVE_MISS_TARGET);
+    /* A new context starts at a verified entry or call-return point; a
+     * restart re-enters here with its new PC. Returns climb natively. */
+    (void)setjmp(thread->restart);
+    const u32 end=function_run_native(m,m->cpu->pc);
+    function_fallback(native,end,end,DR_NATIVE_MISS_TARGET);
 }
 
 static void function_thread_resume(GcnNativeThread* thread,bool switched) {
@@ -138,8 +160,8 @@ static void function_thread_resume(GcnNativeThread* thread,bool switched) {
         return;
     }
     /* A valid guest context can name an interior PC with no suspended C
-     * continuation. Leave the native stack and let counted dispatch resume it. */
-    function_fallback(&m->function_cpu,target,target,DR_NATIVE_MISS_TARGET);
+     * continuation. Restart this fiber there natively, or interpret. */
+    function_restart(&m->function_cpu,target,target);
 }
 
 static u32 function_context_address(GcnNativeMachine* m) {
@@ -162,9 +184,10 @@ static void function_thread_switch(DrNativeCpu* native,u32 observer) {
     GcnNativeThread* target=m->function_threads;
     while(target && target->context!=context)target=target->next;
     if(!target) {
-        /* A newly scheduled context enters a complete compiled function.
-         * Interior continuations are only resumed on an existing C stack. */
-        (void)dr_native_linked(native,observer,m->cpu->pc);
+        /* A newly scheduled context enters a verified function or one of its
+         * call-return points; any other interior PC is interpreted. */
+        if(!function_native_at(m,m->cpu->pc,NULL))
+            function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         target=calloc(1,sizeof(*target));
         if(!target)function_fallback(native,observer,m->cpu->pc,DR_NATIVE_MISS_TARGET);
         target->context=context;

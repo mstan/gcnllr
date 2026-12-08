@@ -110,6 +110,13 @@ typedef struct GcnNativeMachine {
     u64 function_resume_serial,function_resume_started;
     u64 function_resume_samples,function_resume_ticks;
     jmp_buf function_exit;
+    /* The root fiber's restart point: run native code again from the published PC. */
+    jmp_buf function_restart;
+    /* Bit per MEM1 word: a call-return continuation point of a catalog body. */
+    u32* function_points;
+    u64 function_continuations,function_restarts,function_fp_deliveries;
+    size_t function_invalid_entries;
+    bool function_rel_code_changed;
     u64 function_work;
     u64 function_debug_field;
     u64 function_waits;
@@ -182,6 +189,14 @@ typedef struct GcnNativeMachine {
     u32 dev_entry_cursor;
     bool dev_miss_active,dev_exception_recorded;
 #endif
+    /* Every build: each newly interpreted address is reported once and
+     * appended to the session's interpreter manifest. */
+    struct {
+        u32* addresses;
+        size_t capacity,count;
+        FILE* file;
+        bool unavailable,interpreting;
+    } interpreted;
 } GcnNativeMachine;
 _Static_assert(offsetof(GcnNativeMachine,ppc_native_instructions)==0,"Generated native retirement counter must be the first host member");
 static GcnNativeMachine machine;
@@ -596,6 +611,68 @@ static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanou
 }
 #endif
 
+static const char* interpreted_reason(u32 reason) {
+    switch(reason) {
+    /* DrNativeMiss values; 255 is a dispatch with no native entry. */
+    case 0:return "instruction";
+    case 1:return "target";
+    case 2:return "code";
+    case 3:return "fp-state";
+    default:return "dispatch";
+    }
+}
+
+static bool interpreted_insert(GcnNativeMachine* m,u32 address) {
+    /* Open addressing over nonzero canonical addresses; grows at half load. */
+    if(m->interpreted.count*2u>=m->interpreted.capacity) {
+        const size_t capacity=m->interpreted.capacity ? m->interpreted.capacity*2u : 256u;
+        u32* table=calloc(capacity,sizeof(*table));
+        if(!table)return false;
+        for(size_t i=0;i<m->interpreted.capacity;++i) {
+            const u32 value=m->interpreted.addresses[i];
+            if(!value)continue;
+            size_t slot=(value*2654435761u)&(capacity-1u);
+            while(table[slot])slot=(slot+1u)&(capacity-1u);
+            table[slot]=value;
+        }
+        free(m->interpreted.addresses);
+        m->interpreted.addresses=table;
+        m->interpreted.capacity=capacity;
+    }
+    size_t slot=(address*2654435761u)&(m->interpreted.capacity-1u);
+    while(m->interpreted.addresses[slot]) {
+        if(m->interpreted.addresses[slot]==address)return false;
+        slot=(slot+1u)&(m->interpreted.capacity-1u);
+    }
+    m->interpreted.addresses[slot]=address;
+    ++m->interpreted.count;
+    return true;
+}
+
+/* Native execution handed the guest to the interpreter at `target`. The
+ * first time an address is interpreted it gets one log line and one manifest
+ * entry, in player builds too; the manifest is a small append-only file. */
+static void interpreter_entered(GcnNativeMachine* m,u32 site,u32 target,u32 reason) {
+    m->interpreted.interpreting=true;
+    if(!interpreted_insert(m,target|1u))return;
+    fprintf(stderr,"[system-interpreter] first interpreted entry pc=%08X site=%08X reason=%s\n",
+            target,site,interpreted_reason(reason));
+    if(!m->interpreted.file && !m->interpreted.unavailable) {
+        const char* path=getenv("GCNLLR_INTERPRETER_MANIFEST");
+        if(!path || !*path)path="interpreter.jsonl";
+        m->interpreted.file=fopen(path,"a");
+        if(!m->interpreted.file) {
+            m->interpreted.unavailable=true;
+            fprintf(stderr,"[system-interpreter] cannot open the interpreter manifest %s; continuing\n",path);
+        }
+    }
+    if(m->interpreted.file) {
+        fprintf(m->interpreted.file,"{\"pc\":\"0x%08X\",\"site\":\"0x%08X\",\"reason\":\"%s\",\"field\":%llu}\n",
+                target,site,interpreted_reason(reason),(unsigned long long)gcn_vi_get_field_count());
+        fflush(m->interpreted.file);
+    }
+}
+
 #if GCNLLR_DEVELOPMENT
 #define GCN_DEV(statement) do { statement; } while(0)
 static u32 dev_word(GcnNativeMachine* m,u32 offset) {
@@ -667,6 +744,10 @@ static void dev_counters_publish(GcnNativeMachine* m,u64 field) {
         .function_services=m->dev_function_services,.enters=m->dev_enters,
         .frame_slot_waits=m->dev_frame_slot_waits,.timebase_waits=m->dev_timebase_waits,
         .exceptions=m->dev_exceptions.count};
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    now.continuations=m->function_continuations;now.restarts=m->function_restarts;
+    now.fp_deliveries=m->function_fp_deliveries;
+#endif
 #if GCNLLR_INDEPENDENT_SERVICES
     now.scheduler_credits=m->domains.credits;
     for(unsigned i=0;i<sizeof(m->domains.services)/sizeof(*m->domains.services);++i)
@@ -1907,6 +1988,7 @@ int main(int argc, char** argv) {
              * another verified function boundary. Never retry the same miss. */
             machine.function_fallback_requested=false;
         } else if(function_can_enter(&machine)) {
+            machine.interpreted.interpreting=false;
 #if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_RECOMP_ROLLBACK)
             /* Firmware does not drive the network input tick. Agree on the
              * profile here so a slow BIOS boot cannot idle out a live peer. */
@@ -1957,6 +2039,7 @@ int main(int argc, char** argv) {
                 }
             }
             machine.native_misses++;
+            if(!machine.interpreted.interpreting)interpreter_entered(&machine,cpu->pc,cpu->pc,255u);
 #if GCNLLR_QA_STOP_ON_MISS
             machine.failed = true;
 #else
@@ -1968,6 +2051,7 @@ int main(int argc, char** argv) {
             GCN_DEV(dev_miss_instructions(&machine,miss_pc,machine.fallback.instructions-interpreted));
 #endif
         } else {
+            machine.interpreted.interpreting=false;
             GCN_DEV(machine.dev_miss_active=false);
         }
 #if GCNLLR_FIRMWARE_SERVICES
@@ -2035,6 +2119,7 @@ int main(int argc, char** argv) {
     /* The rings outlive the run, including a stop, until the queries finish. */
     if(hold_for_query && machine.debug) {
         fprintf(stderr,"[system-native] run ended failed=%u; holding for development queries until quit\n",machine.failed);
+        fflush(stderr); /* A redirected stderr is buffered; the marker must be visible now. */
         gcn_native_debug_set_paused(machine.debug,false);
         while(!gcn_native_debug_quit(machine.debug)) {
             gcn_native_debug_pump(machine.debug);
@@ -2047,12 +2132,12 @@ int main(int argc, char** argv) {
                   (play ? machine.title_entered : !boot && cpu->pc == 0x81300000u);
     printf("{\"route\":\"%s\",\"passed\":%s,\"pc\":%u,"
            "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":%llu,"
-           "\"native_misses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
+           "\"native_misses\":%llu,\"interpreted_addresses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
            "\"exi_dma_bytes\":%llu,\"dma_matches_original\":%s,\"dma_crc32\":%u}\n",
            play ? "native-title-play" : boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
            passed ? "true" : "false", cpu->pc, (unsigned long long)machine.native_dispatches,
            (unsigned long long)machine.clock.absolute_cycles,(unsigned long long)machine.fallback.instructions,
-           (unsigned long long)machine.native_misses,
+           (unsigned long long)machine.native_misses,(unsigned long long)machine.interpreted.count,
            (unsigned long long)machine.unsupported_instructions, (unsigned long long)machine.unsupported_io,
            (unsigned long long)stats.dma_bytes, machine.bs1_transferred ? "true" : "false", machine.bs1_crc);
     fflush(stdout);

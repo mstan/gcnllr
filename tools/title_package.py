@@ -37,6 +37,8 @@ def declared_selections(profile,work,host):
     generation=title_selections.generation(profile)
     if not isinstance(recorded,dict) or recorded.get('declared')!=declared or recorded.get('generation')!=generation:
         raise ValueError('The title build selections differ from this build; rebuild through the title build entry')
+    if recorded.get('overrides'):
+        raise ValueError('This build replaced title selections on the build entry; rebuild with the title declaration')
     honoured=title_selections.verify(declared,host)
     if any(recorded.get('honoured',{}).get(key)!=value for key,value in honoured.items()):
         raise ValueError('The packaged runtime differs from the selections its build honoured')

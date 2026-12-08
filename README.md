@@ -3,9 +3,17 @@
 GameCube engine with a shared native title build, recomp-ui launcher and
 packager. Titles supply their original-image identity, data and hook bodies.
 Missing native CPU instructions, entries or changed live code continue through
-the counted interpreter, then return at a verified native function. Function
-ABI 5 publishes the complete register bank and checks each live function;
-regenerate DOL and REL sources together. Ordinary player builds contain no
+the counted interpreter, then return at the next verified native function entry
+or call-return point. Function ABI 6 publishes the complete register bank at
+calls and system operations, resumes threads, exception returns and frame waits
+natively at call-return points, delivers the SDK's lazy FP-unavailable
+exception natively and checks each live function; regenerate DOL and REL
+sources together. Each newly interpreted address prints one
+`[system-interpreter] first interpreted entry` line and is appended to the
+session's `interpreter.jsonl` in every build. The generated-code selection
+`native_instruction_state` (title `build.selections`, or `build --selection
+native_instruction_state=true` for one build) restores per-instruction
+continuation state; it is off by default because it costs native speed. Ordinary player builds contain no
 localhost control listener, diagnostic histories or cost rings. Only
 `GCNLLR_DEVELOPMENT=ON` compiles TCP controls; selecting coverage QA or private
 review packaging alone does not enable them. Control-driven owner reviews use

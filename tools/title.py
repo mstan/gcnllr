@@ -19,6 +19,8 @@ def main(argv=None):
     build.add_argument('--cache',type=Path)
     build.add_argument('--firmware-native',type=Path,help='Reuse original verified firmware generation')
     build.add_argument('--development',action='store_true')
+    build.add_argument('--selection',action='append',metavar='NAME=VALUE',
+        help='Replace one title build selection for this build (recorded; not releasable)')
     package=sub.add_parser('package')
     package.add_argument('--work-root',type=Path,required=True)
     package.add_argument('--output',type=Path,required=True)
@@ -49,7 +51,10 @@ def main(argv=None):
         from title_build import build
         profile=json.loads(args.title.read_text(encoding='utf-8'))
         if profile.get('input',{}).get('kind','disc')=='disc' and args.disc is None:parser.error('--disc is required by this title')
-        print(build(args.title,args.disc.resolve() if args.disc else None,args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development))
+        from title_selections import overrides
+        try:selections=overrides(args.selection)
+        except ValueError as error:parser.error(str(error))
+        print(build(args.title,args.disc.resolve() if args.disc else None,args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development,selections=selections))
         return 0
     if args.command=='package':
         from title_package import package
