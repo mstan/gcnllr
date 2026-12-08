@@ -13,8 +13,10 @@ come from their pinned repositories. BlueWake is a donor dependency.
 Every player links the counted CPU interpreter. Instruction, target and changed
 code misses continue without the coverage-QA stop policy. DSP AOT likewise keeps
 its counted fallback. History and cost rings are development-build properties and are off in players.
-The existing localhost control transport is opt-in through an explicit port;
-normal player launches use port 0 and create no listener. Mods may write guest RAM and the loaded
+Ordinary player builds link no localhost control transport. Development,
+coverage QA and explicitly selected private-review builds may link it; a nonzero
+port is still required to start it. Private-review builds and listener-bearing
+executables are rejected by release packaging. Mods may write guest RAM and the loaded
 image; the original file remains read-only.
 
 Use `tools/title.py` for consumers. Local iteration is quick; releases are

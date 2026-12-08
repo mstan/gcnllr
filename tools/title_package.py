@@ -10,6 +10,23 @@ import release_policy
 import bundle_python
 import stage_player,shared_tools
 
+LISTENER_MARKERS=(b'[system-native] localhost debug-port=',b'invalid frame cost window')
+
+def require_player_build(configuration,executable,*,purpose='release'):
+    if configuration.get('build_type')!='Release':
+        raise ValueError('Packaging requires an optimized Release build')
+    if configuration.get('execution_profile')!='player' or 'qa' in executable.name.lower() or configuration.get('qa_stop_on_miss'):
+        raise ValueError('QA runtimes cannot be released')
+    if purpose=='release':
+        if configuration.get('development') is not False:
+            raise ValueError('Release packaging requires a player build with development disabled')
+        if configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review':
+            raise ValueError('Private review runtimes cannot be released')
+        # These are the concrete listener's literals, not a game-data scan.
+        payload=executable.read_bytes()
+        if any(marker in payload for marker in LISTENER_MARKERS):
+            raise ValueError('Release executable contains the private debug listener')
+
 def release_paths(title,work,output,receipt):
     cache=receipt.get('build_cache')
     if not isinstance(cache,str) or not cache or not Path(cache).is_absolute():
@@ -29,12 +46,7 @@ def package(title,work,output,*,purpose='release'):
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
     path_policy=release_paths(title,work,output,receipt)
-    if configuration.get('build_type')!='Release':
-        raise ValueError('Packaging requires an optimized Release build')
-    if purpose=='release' and configuration.get('development') is not False:
-        raise ValueError('Release packaging requires a player build with development disabled')
-    if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
-        raise ValueError('QA runtimes cannot be released')
+    require_player_build(configuration,Path(host['executable']),purpose=purpose)
     sources={name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tools.ROOT.parent))}
     compiled={}

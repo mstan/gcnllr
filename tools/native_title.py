@@ -234,6 +234,7 @@ def complete_native_build(a,b,providers,firmware,module_path,compiler,image,resu
     argv += ['--gx-completion',providers['gx_completion']]
     argv+=['--quality',a.quality]
     if a.development:argv+=['--development']
+    if a.review_controls:argv+=['--review-controls']
     if a.title_math:
         argv += ['--title-math']
     if a.dsp_aot_dir:
@@ -374,6 +375,7 @@ def main():
     p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--quality',choices=('quick','release'),default='quick')
     p.add_argument('--development',action='store_true')
+    p.add_argument('--review-controls',action='store_true')
     p.add_argument('--graphics', choices=('aurora', 'software'), default='aurora')
     p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')

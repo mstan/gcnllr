@@ -33,7 +33,7 @@ def build_donor_compiler(cache,jobs):
     run([cmake,'--build',directory,'--target','dolrecomp','--parallel',jobs],env=env,log=cache/'logs/recompcore-compiler-build.log')
     return directory/'bin'/('dolrecomp.exe' if os.name=='nt' else 'dolrecomp')
 
-def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False):
+def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,review_controls=False):
     import title_generation
     title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
@@ -48,6 +48,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
             '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality,
             '--cache',str(cache)]
         if development:command.append('--development')
+        if review_controls:command.append('--review-controls')
         subprocess.run(command,check=True)
     elif recipe=='function-native':
         from recompcore_firmware import prepare as prepare_firmware
@@ -63,7 +64,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
-            build_type='Release' if quality=='release' else 'Debug',development=development,
+            build_type='Release' if quality=='release' else 'Debug',development=development,review_controls=review_controls,
             netplay=bool(profile['application'].get('netplay',False)),
             native_thp_video=bool(profile.get('native_thp_video')))
         host=work/'recompcore-system/native-build.json'
@@ -80,7 +81,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
         build_host(work,firmware,jobs,bios=bios,
-            build_type='Release' if quality=='release' else 'Debug',development=development,
+            build_type='Release' if quality=='release' else 'Debug',development=development,review_controls=review_controls,
             firmware_services=profile['build'].get('firmware_services','original'))
         host=work/'recompcore-system/native-build.json'
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),

@@ -193,9 +193,11 @@ compatibility does not.
 
 ## Diagnostics and qualification
 
-An explicit control port exposes the existing newline-delimited JSON interface
-on localhost in optimized player and development builds. The default port is 0,
-which creates no listener; development cost/history rings remain off in players. The accuracy floor uses `{"id":1,"cmd":"ping"}`.
+The existing newline-delimited localhost JSON interface is compiled only into
+development, coverage QA or explicitly named private-review builds. It starts
+only for an explicit nonzero control port. Ordinary players contain no listener;
+private reviews can include controls while keeping development rings off. Release
+packaging rejects private-review builds and listener-bearing executables. The accuracy floor uses `{"id":1,"cmd":"ping"}`.
 Useful floor commands include `get_registers`, `read_ram`, `screenshot`,
 `set_input`, `execution_state`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
 `mmio_dump`, `event_dump`, `pc_seen`, `checkpoint_arm`, `checkpoint_resume`,
