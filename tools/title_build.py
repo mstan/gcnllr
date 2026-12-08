@@ -41,6 +41,16 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     configure_providers(title)
     title_generation.configure(title)
     recipe=profile['build']['recipe']
+    import title_selections
+    selections=title_selections.declared(profile)
+    generation=title_selections.generation(profile)
+    if recipe in ('function-native','firmware-native'):
+        keywords=title_selections.host_keywords(selections)
+        if keywords['firmware_cpu']=='module':
+            raise ValueError('Title build selection firmware_cpu=module needs a BIOS CPU module, which the '+recipe+' recipe does not build')
+    elif recipe=='block-native':
+        import native_title
+        forwarded=title_selections.block_argv(selections,native_title.parser())
     if recipe!='firmware-native':title_generation.prepare(disc,work,include_rels=True)
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
@@ -48,7 +58,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
             '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality,
             '--cache',str(cache)]
         if development:command.append('--development')
-        subprocess.run(command,check=True)
+        subprocess.run(command+forwarded,check=True)
     elif recipe=='function-native':
         from recompcore_firmware import prepare as prepare_firmware
         from recompcore_apploader import prepare as prepare_apploader
@@ -56,16 +66,14 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         from source_checkout import checkout_exact
         annotations=checkout_exact(cache/'annotations'/profile['annotation_commit'],
             profile['annotation_repository'],profile['annotation_commit'])
-        functions=title_generation.native_functions(work,compiler,annotations,
-            native_frame_wait=bool(profile.get('native_frame_wait')),
-            native_thp_video=bool(profile.get('native_thp_video')))
+        functions=title_generation.native_functions(work,compiler,annotations,**generation)
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
             netplay=bool(profile['application'].get('netplay',False)),
-            native_thp_video=bool(profile.get('native_thp_video')))
+            native_thp_video=generation['native_thp_video'],**keywords)
         host=work/'recompcore-system/native-build.json'
         host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
@@ -80,8 +88,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
         build_host(work,firmware,jobs,bios=bios,
-            build_type='Release' if quality=='release' else 'Debug',development=development,
-            firmware_services=profile['build'].get('firmware_services','original'))
+            build_type='Release' if quality=='release' else 'Debug',development=development,**keywords)
         host=work/'recompcore-system/native-build.json'
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
             'native_module':None,'controller_profiles':True,'efb_supersampling':True})
@@ -91,6 +98,16 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt_path=work/profile['application']['receipt']
     receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
     receipt['build_cache']=str(cache)
+    # Every declared selection must be what the host build actually used.
+    host_receipt=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8'))
+    generated=None
+    if recipe=='function-native':
+        identity=json.loads((functions.parent/'identity.json').read_text(encoding='utf-8'))
+        generated={'declared':generation,'options':identity.get('options',{})}
+    elif any(generation.values()):
+        raise ValueError('Native frame-wait and THP bindings require the function-native recipe')
+    receipt['selections']=title_selections.receipt(selections,
+        title_selections.verify(selections,host_receipt,generated),generation)
     from shared_tools import ROOT as shared_tool_root
     receipt['compiled_sources']={name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tool_root.parent))}

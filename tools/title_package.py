@@ -29,6 +29,22 @@ def require_player_build(configuration,executable,*,purpose='release'):
         if listener:
             raise ValueError('Release executable contains the private debug listener')
 
+def declared_selections(profile,work,host):
+    """The packaged runtime must be the build of the title's current declaration."""
+    import title_selections
+    recorded=json.loads((work/profile['application']['receipt']).read_text(encoding='utf-8')).get('selections')
+    declared=title_selections.declared(profile)
+    generation=title_selections.generation(profile)
+    if not isinstance(recorded,dict) or recorded.get('declared')!=declared or recorded.get('generation')!=generation:
+        raise ValueError('The title build selections differ from this build; rebuild through the title build entry')
+    honoured=title_selections.verify(declared,host)
+    if any(recorded.get('honoured',{}).get(key)!=value for key,value in honoured.items()):
+        raise ValueError('The packaged runtime differs from the selections its build honoured')
+    for name,wanted in generation.items():
+        if recorded.get('honoured',{}).get(name,False)!=wanted:
+            raise ValueError('The packaged runtime was not built with the declared '+name)
+    return title_selections.receipt(declared,recorded['honoured'],generation)
+
 def release_paths(title,work,output,receipt):
     cache=receipt.get('build_cache')
     if not isinstance(cache,str) or not cache or not Path(cache).is_absolute():
@@ -49,6 +65,7 @@ def package(title,work,output,*,purpose='release'):
     configuration=host['configuration']
     path_policy=release_paths(title,work,output,receipt)
     require_player_build(configuration,Path(host['executable']),purpose=purpose)
+    selections=declared_selections(profile,work,host)
     sources={name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tools.ROOT.parent))}
     compiled={}
@@ -62,7 +79,7 @@ def package(title,work,output,*,purpose='release'):
     if provenance_configuration.get('function_native_sources'):
         provenance_configuration['function_native_sources'].pop('manifest',None)
     provenance={'purpose':purpose,'publishable':purpose=='release',
-        'compiled':compiled,'packaging_sources':sources,
+        'compiled':compiled,'packaging_sources':sources,'selections':selections,
         'executable_sha256':host['sha256'],'configuration':provenance_configuration}
     module=Path(receipt['native_module']) if receipt.get('native_module') else None
     closure=workflow.artifact_closure(Path(receipt['native_host']),module)

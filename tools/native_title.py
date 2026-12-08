@@ -363,7 +363,7 @@ def build(a, boundary_type=Boundary):
         raise
 
 
-def main():
+def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--framework', type=Path, required=True)
     p.add_argument('--profile', type=Path, required=True)
@@ -397,6 +397,11 @@ def main():
     p.add_argument('--title-math', action='store_true', help='Optional title-package acceleration')
     p.add_argument('--dsp', choices=('hle', 'aot'), default='hle')
     p.add_argument('--dsp-aot-dir', type=Path)
+    return p
+
+
+def main():
+    p = parser()
     a = p.parse_args()
     if Path(__file__).resolve() != a.framework.resolve() / 'tools/native_title.py':
         p.error('Install this entry in the exact clean pinned framework; no private-source execution bypass')

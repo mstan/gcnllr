@@ -30,6 +30,17 @@ Aurora builds default to the existing GPU-owned display path, independent of
 netplay. Explicit eager/reference builds remain available. A function-native
 title's declared THP video and frame-wait bindings reach both code generation
 and the host build; the title still supplies the checked original call data.
+Function-native builds admit generated stack spans once per span by default.
+
+A title declares its tuned host build selections in `title.json`
+`build.selections`, by the option names of `tools/recompcore_build.py` with
+underscores, for example `{"service_stack": "native-memory", "gx_copies":
+"gpu-owned", "gx_frame_packets": true}`. Every recipe forwards all of them;
+block-native titles use the options of `tools/native_title.py`. The build
+fails on an unknown name, an invalid value or a selection the receipt does not
+show as built, and records `selections` (declared and honoured) in the title
+receipt. Packaging refuses a runtime whose receipt differs from the current
+declaration. Selections never change generated guest code.
 
 The default CMake product is `player`; the maintained LLE floor is explicitly
 `-DGCNLLR_PROFILE=lle` (`tools/gcnllr.py build-lle` for its existing CLI).

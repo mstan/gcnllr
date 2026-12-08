@@ -104,7 +104,10 @@ def native_functions(work,compiler,annotations,**options):
     if not hook_path.resolve().is_relative_to(ROOT):raise ValueError('Hook source escapes the title')
     spec=importlib.util.spec_from_file_location('gcn_title_hooks',hook_path)
     hooks=importlib.util.module_from_spec(spec);spec.loader.exec_module(hooks)
-    identity={'title':PROFILE,'compiler':digest(compiler),'generator':digest(Path(__file__)),
+    # Host build selections never reach generated guest code; changing them
+    # must not regenerate it.
+    title={**PROFILE,'build':{key:value for key,value in build.items() if key!='selections'}}
+    identity={'title':title,'compiler':digest(compiler),'generator':digest(Path(__file__)),
               'hook_codegen':digest(Path(__file__).with_name('native_hook_codegen.py')),
               'hooks':digest(hook_path),'options':options,'rels':modules}
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
