@@ -10,6 +10,7 @@ from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pipeline_cache
+import release_policy
 import title_package
 
 
@@ -108,6 +109,22 @@ class PipelineCache(unittest.TestCase):
         self.assertIsNone(title_package.stage_pipeline_cache(title, {"application": {}}, binary))
         with self.assertRaises(ValueError):
             title_package.stage_pipeline_cache(title, {"application": {"pipeline_cache": "../a.db"}}, binary)
+
+
+    def test_release_policy_admits_only_the_cache_tables(self):
+        cache = self.root / "initial_pipeline_cache.db"
+        pipeline_cache.merge(cache, [make(self.root / "a.db", [(1, 1, 20, config(20, 1), 1)])])
+        paths = release_policy.local_paths()
+        name = "runtime/bin/initial_pipeline_cache.db"
+        with cache.open("rb") as stream:
+            self.assertEqual(release_policy.inspect_member(stream, name, path_policy=paths),
+                             pipeline_cache.digest(cache))
+        with closing(sqlite3.connect(cache)) as db:
+            db.execute("CREATE TABLE extra(value BLOB)")
+            db.commit()
+        for member in (name, "runtime/bin/other.db"):
+            with self.subTest(member), cache.open("rb") as stream, self.assertRaises(ValueError):
+                release_policy.inspect_member(stream, member, path_policy=paths)
 
 
 if __name__ == "__main__":

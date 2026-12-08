@@ -53,6 +53,8 @@ def stage_pipeline_cache(title_root,profile,binary):
     launcher read it, beside the runtime executable. Returns its receipt."""
     declared=profile['application'].get('pipeline_cache')
     if not declared:return None
+    if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<4:
+        raise ValueError('A bundled pipeline cache requires the shared payload policy that admits it')
     source=(title_root/declared).resolve(strict=True)
     if not source.is_relative_to(title_root.resolve()):raise ValueError('The pipeline cache must be inside the title')
     target=binary/title_runtime.PIPELINE_CACHE_SEED
