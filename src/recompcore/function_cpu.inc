@@ -8,6 +8,9 @@ extern const DrNativeCodeSection dr_native_dol_code[];
 extern const size_t dr_native_dol_code_count;
 extern const DrNativeRelCode* const dr_native_rel_codes[];
 extern const size_t dr_native_rel_code_count;
+#ifndef GCNLLR_NATIVE_INSTRUCTION_STATE
+#define GCNLLR_NATIVE_INSTRUCTION_STATE 1
+#endif
 
 bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
                                GcnllrKeyboardMouseInput* output) {
@@ -59,6 +62,9 @@ enum {
     FUNCTION_CHECKED_EXTERNAL = 1u,
     FUNCTION_CHECKED_DECREMENTER = 2u,
     FUNCTION_CHECKED_CACHE_SYNC = 4u,
+    FUNCTION_CHECKED_FP = 8u,
+    FUNCTION_FP_VECTOR = 0x800u,
+    FUNCTION_FP_EXCEPTION = 7u,
 };
 
 typedef struct GcnNativeInterruptFrame {
@@ -69,6 +75,8 @@ typedef struct GcnNativeInterruptFrame {
 static _Noreturn void function_leave(GcnNativeMachine*);
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
 static void function_check_code(DrNativeCpu*,u32);
+static void function_refresh_entries(GcnNativeMachine*);
+static void function_update_enter(GcnNativeMachine*);
 
 static _Noreturn void function_unsupported(DrNativeCpu* native, u32 pc, u32 detail) {
     GcnNativeMachine* m=native->host;
@@ -139,6 +147,95 @@ static void function_resume(GcnNativeMachine* m,void* continuation,GcnNativeResu
     native->resume=continuation;
 }
 
+/* Call-return continuation points. A set bit names a MEM1 word after a guest
+ * call in a catalog body; whether it may be entered is decided by the
+ * containing body's live, verified entry. */
+static void function_points_mark(GcnNativeMachine* m,const DrNativeContinuations* set,u32 bias,bool on) {
+    if(!m->function_points || !set)return;
+    for(size_t i=0;i<set->count;++i) {
+        const u32 offset=set->points[i]+bias-GC_RAM_BASE;
+        if((offset&3u) || offset>=m->cpu->ram_size)continue;
+        u32* word=&m->function_points[offset>>7];
+        const u32 bit=1u<<((offset>>2)&31u);
+        *word=on ? *word|bit : *word&~bit;
+    }
+}
+
+static bool function_has_point(const DrNativeContinuations* set,u32 canonical) {
+    size_t low=0,high=set->count;
+    while(low<high) {
+        const size_t mid=low+(high-low)/2u;
+        if(set->points[mid]<canonical)low=mid+1u;else high=mid;
+    }
+    return low<set->count && set->points[low]==canonical;
+}
+
+static const DrNativeEntry* function_containing(const DrNativeEntry* entries,size_t count,u32 address) {
+    size_t low=0,high=count;
+    while(low<high) {
+        const size_t mid=low+(high-low)/2u;
+        if(entries[mid].address<=address)low=mid+1u;else high=mid;
+    }
+    if(!low)return NULL;
+    const DrNativeEntry* entry=entries+low-1u;
+    return address-entry->address<entry->size ? entry : NULL;
+}
+
+/* The native body for a guest PC: a verified entry, or the continuation of a
+ * verified body at one of its call-return points (*continue_pc nonzero). */
+static DrNativeFunction function_native_at(GcnNativeMachine* m,u32 pc,u32* continue_pc) {
+    if(continue_pc)*continue_pc=0;
+    const u32 offset=(pc&~0x40000000u)-GC_RAM_BASE;
+    if(!m->function_entries || (offset&3u) || offset>=m->cpu->ram_size)return NULL;
+    if(m->function_entries[offset/4u])return m->function_entries[offset/4u];
+    if(!m->function_points || !(m->function_points[offset>>7]&(1u<<((offset>>2)&31u))))return NULL;
+    const u32 address=offset+GC_RAM_BASE;
+    const DrNativeEntry* entry=function_containing(dr_native_dol_entries,dr_native_dol_count,address);
+    if(entry) {
+        if(!m->function_entries[(entry->address-GC_RAM_BASE)/4u] || !entry->continuations ||
+           !entry->continuations->run || !function_has_point(entry->continuations,address))return NULL;
+        if(continue_pc)*continue_pc=address;
+        return entry->continuations->run;
+    }
+    for(size_t i=0;i<dr_native_rel_code_count;++i) {
+        const DrNativeRelCode* code=dr_native_rel_codes[i];
+        const u32 bias=code->bias ? *code->bias : 0u;
+        if(!bias || address-(code->canonical+bias)>=code->size)continue;
+        const u32 canonical=address-bias;
+        entry=function_containing(code->entries,code->entry_count,canonical);
+        if(!entry || m->function_entries[(entry->address+bias-GC_RAM_BASE)/4u]!=entry->run ||
+           !entry->continuations || !entry->continuations->run ||
+           !function_has_point(entry->continuations,canonical))return NULL;
+        if(continue_pc)*continue_pc=address; /* the body maps its live PC to canonical */
+        return entry->continuations->run;
+    }
+    return NULL;
+}
+
+/* Run native code from `pc` until a return target has no native body. A
+ * return into a call-return point of a verified body continues natively
+ * there, so a caller left by an earlier miss, restart or interpreted stretch
+ * is native again from the call that returns into it. */
+static u32 function_run_native(GcnNativeMachine* m,u32 pc) {
+    DrNativeCpu* native=&m->function_cpu;
+    for(;;) {
+        if(m->function_code_dirty) {
+            /* As at a function entry: drop every suspended stack once. */
+            function_refresh_entries(m);
+            function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+        }
+        u32 start;
+        const DrNativeFunction run=function_native_at(m,pc,&start);
+        if(!run)return pc;
+        if(start)++m->function_continuations;
+        ++m->native_dispatches;
+        native->continue_pc=start;
+        run(native,m->function_memory.base);
+        if(native->resume)function_unsupported(native,pc,0);
+        pc=native->lr&~3u;
+    }
+}
+
 #include "function_floating.inc"
 #include "function_threads.inc"
 
@@ -152,13 +249,19 @@ static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64
 
 static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
     if(!size)return;
-    if(gcn_native_rel_invalidate_code(m->function_rels,address,size))m->function_code_dirty=true;
+    if(gcn_native_rel_invalidate_code(m->function_rels,address,size)) {
+        m->function_code_dirty=true;
+        m->function_rel_code_changed=true;
+    }
     const u32 start=address&0x1fffffffu;
     const u64 end=(u64)start+size;
+    /* The FP-unavailable stub is accepted as the verified stub pair's copy. */
     if((u64)start<FUNCTION_EXTERNAL_VECTOR+FUNCTION_OS_VECTOR_SIZE && FUNCTION_EXTERNAL_VECTOR<end)
-        m->function_vectors&=(u8)~FUNCTION_CHECKED_EXTERNAL;
+        m->function_vectors&=(u8)~(FUNCTION_CHECKED_EXTERNAL|FUNCTION_CHECKED_FP);
     if((u64)start<FUNCTION_DECREMENTER_VECTOR+FUNCTION_OS_VECTOR_SIZE && FUNCTION_DECREMENTER_VECTOR<end)
-        m->function_vectors&=(u8)~FUNCTION_CHECKED_DECREMENTER;
+        m->function_vectors&=(u8)~(FUNCTION_CHECKED_DECREMENTER|FUNCTION_CHECKED_FP);
+    if((u64)start<FUNCTION_FP_VECTOR+FUNCTION_OS_VECTOR_SIZE && FUNCTION_FP_VECTOR<end)
+        m->function_vectors&=(u8)~FUNCTION_CHECKED_FP;
     if((u64)start<PPC_VECTOR_SYSTEM_CALL+28u && PPC_VECTOR_SYSTEM_CALL<end)
         m->function_vectors&=(u8)~FUNCTION_CHECKED_CACHE_SYNC;
     for(size_t i=0;i<dr_native_dol_code_count;++i) {
@@ -166,6 +269,7 @@ static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
         const u32 base=s->address&0x1fffffffu;
         if((u64)start<(u64)base+s->size && base<end)m->function_code_dirty=true;
     }
+    if(m->function_code_dirty)function_update_enter(m);
 }
 
 static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch,u32 count,bool loading) {
@@ -209,9 +313,11 @@ static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch
         } else {
             *code->bias=0;
         }
+        const u32 bias=item->address-code->canonical;
         for(size_t j=0;j<code->entry_count;++j) {
             const DrNativeEntry* entry=code->entries+j;
             m->function_entries[(start+entry->address-code->canonical)/4u]=loading ? entry->run : NULL;
+            function_points_mark(m,entry->continuations,bias,loading);
         }
         fprintf(stderr,"[system-function-native-rel] %s id=%u section=%u live=%08X entries=%zu\n",
                 loading ? "linked" : "unlinked",code->module_id,code->section,item->address,code->entry_count);
@@ -261,6 +367,99 @@ static void function_clock_commit(GcnNativeMachine* m,GcnNativeTimeOrigin origin
 
 #include "function_continuation.inc"
 
+/* The SDK exception stub saves the interrupted registers in the current
+ * OSContext before it dispatches through the handler table. */
+static void function_store_context(const DrNativeCpu* native,const CPUState* cpu,u8* context) {
+    for(unsigned i=0;i<32;++i)
+        dr_native_write_be(context+i*4u,4,i<14?native->gpr[i]:native->nonvolatile_gpr[i-14]);
+    dr_native_write_be(context+0x80u,4,native->cr);
+    dr_native_write_be(context+0x84u,4,native->lr);
+    dr_native_write_be(context+0x88u,4,native->ctr);
+    dr_native_write_be(context+0x8cu,4,native->xer);
+    dr_native_write_be(context+0x198u,4,cpu->srr0);
+    dr_native_write_be(context+0x19cu,4,cpu->srr1);
+    dr_native_write_be(context+0x1a2u,2,dr_native_read_be(context+0x1a2u,2)|2u);
+    for(unsigned i=1;i<8;++i)dr_native_write_be(context+0x1a4u+i*4u,4,native->gqr[i]);
+}
+
+/* The SDK installs one exception stub at every vector and patches only its
+ * exception number. Accept the FP-unavailable copy as the verified
+ * external/decrementer stub with exception number 7 and nothing else changed. */
+static bool function_verify_fp_vector(GcnNativeMachine* m) {
+    if(m->function_vectors&FUNCTION_CHECKED_FP)return true;
+    if(!function_code_matches(m,FUNCTION_EXTERNAL_VECTOR,FUNCTION_OS_VECTOR_SIZE,0x7f41ec1c0454b407ull) ||
+       !function_code_matches(m,FUNCTION_DECREMENTER_VECTOR,FUNCTION_OS_VECTOR_SIZE,0x50dd2883afdb9ef3ull))
+        return false;
+    const u8* external=function_ram(m,FUNCTION_EXTERNAL_VECTOR,FUNCTION_OS_VECTOR_SIZE);
+    const u8* decrementer=function_ram(m,FUNCTION_DECREMENTER_VECTOR,FUNCTION_OS_VECTOR_SIZE);
+    const u8* floating=function_ram(m,FUNCTION_FP_VECTOR,FUNCTION_OS_VECTOR_SIZE);
+    if(!external || !decrementer || !floating)return false;
+    unsigned numbers=0;
+    for(u32 i=0;i<FUNCTION_OS_VECTOR_SIZE;i+=4u) {
+        const u32 a=dr_native_read_be(external+i,4),d=dr_native_read_be(decrementer+i,4);
+        const u32 f=dr_native_read_be(floating+i,4);
+        if(a==d) {
+            if(f!=a)return false;
+            continue;
+        }
+        if((a&0xffff0000u)!=(d&0xffff0000u) || (a&0xffffu)!=4u || (d&0xffffu)!=8u ||
+           f!=((a&0xffff0000u)|FUNCTION_FP_EXCEPTION))return false;
+        ++numbers;
+    }
+    if(numbers!=1u)return false;
+    m->function_vectors|=FUNCTION_CHECKED_FP;
+    return true;
+}
+
+/* Deliver the guest's lazy FP-unavailable exception natively. The SDK
+ * handler switches the FPU owner and returns to the faulting instruction,
+ * which the generated body then executes with FP enabled. Any precondition
+ * that does not hold leaves the CPU unchanged and the body continues on the
+ * interpreter, which takes the same trap. */
+static bool function_fp_unavailable(DrNativeCpu* native,u32 pc) {
+    GcnNativeMachine* m=native->host;
+    CPUState* cpu=m->cpu;
+    if(native->resume || !(cpu->msr&PPC_MSR_RI) || !function_verify_fp_vector(m))return false;
+    const u8* low=function_ram(m,0xc0u,0x18u);
+    const u8* slot=function_ram(m,0x3000u+FUNCTION_FP_EXCEPTION*4u,4u);
+    if(!low || !slot)return false;
+    const u32 physical=dr_native_read_be(low,4);
+    const u32 context_address=dr_native_read_be(low+0x14u,4);
+    const u32 handler=dr_native_read_be(slot,4);
+    u32 interior;
+    if(!physical || context_address!=(physical|GC_RAM_BASE) ||
+       !function_native_at(m,handler,&interior) || interior)return false;
+    u8* context=function_ram(m,physical,FUNCTION_OS_CONTEXT_SIZE);
+    if(!context)return false;
+    const u32 old_pc=cpu->pc,old_msr=cpu->msr,old_srr0=cpu->srr0,old_srr1=cpu->srr1,old_exception=cpu->exception;
+    ppc_take_exception(cpu,PPC_EXC_FP_UNAVAILABLE,FUNCTION_FP_VECTOR,pc,0);
+    if(cpu->pc!=FUNCTION_FP_VECTOR || !image_writing(m,physical,FUNCTION_OS_CONTEXT_SIZE) ||
+       !dma_memory_written(m,physical,FUNCTION_OS_CONTEXT_SIZE)) {
+        cpu->pc=old_pc;cpu->msr=old_msr;cpu->srr0=old_srr0;cpu->srr1=old_srr1;cpu->exception=old_exception;
+        return false;
+    }
+    function_store_context(native,cpu,context);
+    ++m->function_fp_deliveries;
+    GCN_DEV(dev_exception(m,GCN_EXCEPTION_NATIVE_DELIVERY,FUNCTION_FP_VECTOR,native->gpr[1],native->gpr[3],native->lr));
+    GcnNativeInterruptFrame frame={.previous=m->function_interrupt,.pc=pc,.context=context_address};
+    m->function_interrupt=&frame;
+    cpu->exception&=~PPC_EXC_FP_UNAVAILABLE;
+    cpu->msr|=PPC_MSR_IR|PPC_MSR_DR;
+    native->gpr[3]=FUNCTION_FP_EXCEPTION;
+    native->gpr[4]=context_address;
+    native->gpr[5]=handler;
+    DrNativeFrame* interrupted_frame=native->frame;
+    native->frame=NULL;
+    dr_native_linked(native,pc,handler)(native,m->function_memory.base);
+    if(native->resume!=&frame)function_unsupported(native,pc,handler);
+    native->resume=NULL;
+    if(native->resume_landed)native->resume_landed(native);
+    m->function_interrupt=frame.previous;
+    /* The handler loaded this context's FP bank; keep it. */
+    native->frame=interrupted_frame;
+    return true;
+}
+
 static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     GcnNativeMachine* m=native->host;
     CPUState* cpu=m->cpu;
@@ -298,16 +497,7 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     if(!context || !image_writing(m,physical,FUNCTION_OS_CONTEXT_SIZE) ||
        !dma_memory_written(m,physical,FUNCTION_OS_CONTEXT_SIZE))
         function_fallback(native,pc,vector,DR_NATIVE_MISS_TARGET);
-    for(unsigned i=0;i<32;++i)
-        dr_native_write_be(context+i*4u,4,i<14?native->gpr[i]:native->nonvolatile_gpr[i-14]);
-    dr_native_write_be(context+0x80u,4,native->cr);
-    dr_native_write_be(context+0x84u,4,native->lr);
-    dr_native_write_be(context+0x88u,4,native->ctr);
-    dr_native_write_be(context+0x8cu,4,native->xer);
-    dr_native_write_be(context+0x198u,4,cpu->srr0);
-    dr_native_write_be(context+0x19cu,4,cpu->srr1);
-    dr_native_write_be(context+0x1a2u,2,dr_native_read_be(context+0x1a2u,2)|2u);
-    for(unsigned i=1;i<8;++i)dr_native_write_be(context+0x1a4u+i*4u,4,native->gqr[i]);
+    function_store_context(native,cpu,context);
 
     GCN_DEV(dev_exception(m,GCN_EXCEPTION_NATIVE_DELIVERY,vector,native->gpr[1],native->gpr[3],native->lr));
     GcnNativeInterruptFrame frame={.previous=m->function_interrupt,.pc=pc,.context=context_address};
@@ -604,18 +794,35 @@ static bool function_memory_ready(GcnNativeMachine* m,u32 address,unsigned size,
         m->cpu->ram,m->cpu->ram_size,cell,size,writing);
 }
 
+/* A host memory access that cannot complete. With per-instruction state the
+ * body's frame publishes the instruction and the interpreter continues it.
+ * Without it no state is published inside an access, so continuing would run
+ * the interpreter from stale registers: stop with the reason instead. */
+static _Noreturn void function_memory_fault(DrNativeCpu* native,u32 address) {
+#if GCNLLR_NATIVE_INSTRUCTION_STATE
+    function_unsupported(native,native->instruction_pc,address);
+#else
+    GcnNativeMachine* m=native->host;
+    fprintf(stderr,"[system-function-native] host memory access failed address=%08X near pc=%08X; "
+                   "build with native_instruction_state to continue such faults on the interpreter\n",
+            address,native->instruction_pc);
+    m->failed=true;
+    function_leave(m);
+#endif
+}
+
 static u32 function_read(DrNativeCpu* native, u32 address, unsigned size) {
     GcnNativeMachine* m=native->host;
     const bool device=canonical_io(address)-0xC8000000u<0x08000000u;
     if(device)function_clock_commit(m,NATIVE_TIME_READ);
     if(!function_memory_ready(m,address,size,false))
-        function_unsupported(native,native->instruction_pc,address);
+        function_memory_fault(native,address);
     u32 result;
     switch(size) {
     case 1: result=mem_read8(m->cpu,address);break;
     case 2: result=mem_read16(m->cpu,address);break;
     case 4: result=mem_read32(m->cpu,address);break;
-    default:function_unsupported(native,native->instruction_pc,address);
+    default:function_memory_fault(native,address);
     }
     if(device)function_limit_deadline(m,native);
     return result;
@@ -635,19 +842,19 @@ static void function_write(DrNativeCpu* native, u32 address, unsigned size, u32 
            gpu->direct_fifo.ready_size==sizeof(gpu->batch)))
             function_clock_commit(m,NATIVE_TIME_GATHER);
         write_io(m->cpu,io,value,(u8)size);
-        if(m->failed)function_unsupported(native,native->instruction_pc,address);
+        if(m->failed)function_memory_fault(native,address);
         if(!pending && gcn_native_graphics_service_needed(gpu))
             function_limit_deadline(m,native);
         return;
     }
     if(io-0xC8000000u<0x08000000u)function_clock_commit(m,NATIVE_TIME_WRITE);
     if(!function_memory_ready(m,address,size,true))
-        function_unsupported(native,native->instruction_pc,address);
+        function_memory_fault(native,address);
     switch(size) {
     case 1:mem_write8(m->cpu,address,(u8)value);break;
     case 2:mem_write16(m->cpu,address,(u16)value);break;
     case 4:mem_write32(m->cpu,address,value);break;
-    default:function_unsupported(native,native->instruction_pc,address);
+    default:function_memory_fault(native,address);
     }
     if(io-0xC8000000u<0x08000000u)function_limit_deadline(m,native);
 }
@@ -691,6 +898,10 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
             m->function_vectors&=(u8)~FUNCTION_CHECKED_DECREMENTER;
         if(offset-PPC_VECTOR_SYSTEM_CALL<28u)
             m->function_vectors&=(u8)~FUNCTION_CHECKED_CACHE_SYNC;
+        if(offset-FUNCTION_EXTERNAL_VECTOR<FUNCTION_OS_VECTOR_SIZE ||
+           offset-FUNCTION_DECREMENTER_VECTOR<FUNCTION_OS_VECTOR_SIZE ||
+           offset-FUNCTION_FP_VECTOR<FUNCTION_OS_VECTOR_SIZE)
+            m->function_vectors&=(u8)~FUNCTION_CHECKED_FP;
         ppc_cache_control(m->cpu,PPC_CACHE_ICBI,value,pc);
         function_check_code(native,pc+4u);
         break;
@@ -748,7 +959,7 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
         if((m->cpu->msr&PPC_MSR_IR)==0 && m->cpu->pc<m->cpu->ram_size)
             result=m->cpu->pc|0x80000000u;
         else
-            function_fallback(native,pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
+            function_restart(native,pc,m->cpu->pc);
         break;
     case DR_NATIVE_WAIT_TB_LOW:function_wait_timebase(native,pc,value);break;
     }
@@ -766,12 +977,17 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
 static void function_refresh_entries(GcnNativeMachine* m) {
     if(!m->function_entries || !m->function_code_dirty)return;
     m->function_code_dirty=false;
+    size_t invalid=0;
     for(size_t i=0;i<dr_native_dol_count;++i) {
         const DrNativeEntry* entry=dr_native_dol_entries+i;
         const u32 offset=entry->address-GC_RAM_BASE;
-        m->function_entries[offset/4u]=function_code_matches(m,offset,entry->size,entry->digest) ? entry->run : NULL;
+        const bool valid=function_code_matches(m,offset,entry->size,entry->digest);
+        m->function_entries[offset/4u]=valid ? entry->run : NULL;
+        invalid+=!valid;
     }
+    m->function_invalid_entries=invalid;
     if(m->function_rels)(void)gcn_native_rel_refresh(m->function_rels,function_publish_rel,m);
+    function_update_enter(m);
 }
 
 static void function_check_code(DrNativeCpu* native,u32 pc) {
@@ -806,11 +1022,22 @@ static void function_enter(DrNativeCpu* native,u32 pc) {
         function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
 }
 
+/* Every call checks its callee while some live code differs from its catalog
+ * body. Bodies without per-instruction state skip the check otherwise. */
+static void function_update_enter(GcnNativeMachine* m) {
+#if GCNLLR_NATIVE_INSTRUCTION_STATE
+    m->function_cpu.enter=function_enter;
+#else
+    m->function_cpu.enter=m->function_code_dirty || m->function_invalid_entries ||
+        m->function_rel_code_changed ? function_enter : NULL;
+#endif
+}
+
+/* The interpreter hands back at a verified entry or call-return point. */
 static bool function_can_enter(GcnNativeMachine* m) {
     if(!m->function_entries)return m->cpu->pc==dr_native_dol_entry;
     function_refresh_entries(m);
-    const u32 offset=(m->cpu->pc&~0x40000000u)-GC_RAM_BASE;
-    return !(offset&3u) && offset<m->cpu->ram_size && m->function_entries[offset/4u];
+    return function_native_at(m,m->cpu->pc,NULL)!=NULL;
 }
 
 static bool function_cpu_run(GcnNativeMachine* m) {
@@ -854,6 +1081,16 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         m->function_rels=gcn_native_rel_create(m->cpu,&catalog);
         if(!m->function_rels) {free(sections);free(linked);return false;}
     }
+    u32* points=calloc((m->cpu->ram_size+127u)/128u,sizeof(*points));
+    if(!points) {
+        gcn_native_rel_destroy(m->function_rels);
+        m->function_rels=NULL;
+        free(sections);free(linked);
+        return false;
+    }
+    m->function_points=points;
+    for(size_t i=0;i<dr_native_dol_count;++i)
+        function_points_mark(m,dr_native_dol_entries[i].continuations,0,true);
     m->function_rel_sections=sections;
     m->function_entries=linked;
     /* Producer-owned ranges stay live until the CPU exits. A sample outside
@@ -871,7 +1108,8 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         .direct_stores=!g_mem_write_journal && !m->cpu->reserve_valid,
         .read=function_read,.write=function_write,.system=function_system,
         .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,
-        .unsupported=function_unsupported,.host=m,.fallback=function_fallback,.enter=function_enter};
+        .unsupported=function_unsupported,.host=m,.fallback=function_fallback,.enter=function_enter,
+        .fp_unavailable=function_fp_unavailable};
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay)m->function_cpu.observe_entry=function_observe_entry;
 #endif
@@ -883,10 +1121,10 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #endif
     m->function_code_dirty=true;
     }
-    const u32 offset=((m->cpu->pc&~0x40000000u)-GC_RAM_BASE)/4u;
     m->function_cpu.work=m->function_work;
     m->function_cpu.deadline=m->function_work;
     m->function_cpu.resume=NULL;m->function_cpu.frame=NULL;
+    m->function_cpu.continue_pc=0;m->function_cpu.unretired=0;
     m->function_cpu.direct_stores=!g_mem_write_journal && !m->cpu->reserve_valid;
     m->function_fallback_requested=false;
     memcpy(m->function_cpu.gpr,m->cpu->gpr,sizeof(m->function_cpu.gpr));
@@ -899,7 +1137,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         f->lane[0]=m->cpu->fpr[i];f->lane[1]=m->cpu->ps1[i];
     }
     function_refresh_entries(m);
-    if(offset>=m->cpu->ram_size/4u || !m->function_entries[offset]) {
+    if(!function_native_at(m,m->cpu->pc,NULL)) {
         ++m->native_misses;m->function_fallback_requested=true;
         begin_title_presentation(m);
         return true;
@@ -918,11 +1156,12 @@ static bool function_cpu_run(GcnNativeMachine* m) {
             m->cpu->pc,(unsigned long long)m->function_entries_run);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_GUEST);
     if(setjmp(m->function_exit)==0) {
-        ++m->native_dispatches;
-        m->function_entries[offset](&m->function_cpu,m->function_memory.base);
-        if(m->function_cpu.resume)function_unsupported(&m->function_cpu,m->cpu->pc,0);
+        /* A restart of the root fiber re-enters here with the guest state
+         * already published in the native bank and m->cpu->pc. */
+        (void)setjmp(m->function_restart);
+        const u32 end=function_run_native(m,m->cpu->pc);
         function_clock_commit(m,NATIVE_TIME_SHUTDOWN);
-        function_publish_state(&m->function_cpu,m->function_cpu.lr&~3u);
+        function_publish_state(&m->function_cpu,end);
     }
     gcn_frame_phase(&m->frame_cost,previous);
     m->function_running=false;
@@ -963,6 +1202,11 @@ static void function_cpu_close(GcnNativeMachine* m) {
     m->function_rels=NULL;
     free((void*)m->function_rel_sections);
     free(m->function_entries);
+    free(m->function_points);
     m->function_rel_sections=NULL;
     m->function_entries=NULL;
+    m->function_points=NULL;
+    fprintf(stderr,"[system-function-native] continuations=%llu restarts=%llu fp-deliveries=%llu instruction-state=%u\n",
+            (unsigned long long)m->function_continuations,(unsigned long long)m->function_restarts,
+            (unsigned long long)m->function_fp_deliveries,(unsigned)GCNLLR_NATIVE_INSTRUCTION_STATE);
 }

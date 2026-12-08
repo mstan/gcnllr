@@ -33,7 +33,7 @@ def build_donor_compiler(cache,jobs):
     run([cmake,'--build',directory,'--target','dolrecomp','--parallel',jobs],env=env,log=cache/'logs/recompcore-compiler-build.log')
     return directory/'bin'/('dolrecomp.exe' if os.name=='nt' else 'dolrecomp')
 
-def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False):
+def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,selections=None):
     import title_generation
     title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
@@ -42,8 +42,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     title_generation.configure(title)
     recipe=profile['build']['recipe']
     import title_selections
-    selections=title_selections.declared(profile)
-    generation=title_selections.generation(profile)
+    # Build-entry selections replace the title declaration for this build;
+    # the receipt records them and release packaging refuses such a build.
+    overridden=dict(selections or {})
+    declared=title_selections.declared(profile)
+    selections={**declared,**overridden}
+    generation=title_selections.generation(profile,selections)
     if recipe in ('function-native','firmware-native'):
         keywords=title_selections.host_keywords(selections)
         if keywords['firmware_cpu']=='module':
@@ -103,11 +107,14 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     generated=None
     if recipe=='function-native':
         identity=json.loads((functions.parent/'identity.json').read_text(encoding='utf-8'))
-        generated={'declared':generation,'options':identity.get('options',{})}
+        state=None
+        for line in (functions.parent/'dol/native_sources.cmake').read_text(encoding='utf-8').splitlines():
+            if line.startswith('set(DR_NATIVE_INSTRUCTION_STATE '):state=line.split()[1].rstrip(')')=='ON'
+        generated={'declared':generation,'options':identity.get('options',{}),'instruction_state':state}
     elif any(generation.values()):
         raise ValueError('Native frame-wait and THP bindings require the function-native recipe')
-    receipt['selections']=title_selections.receipt(selections,
-        title_selections.verify(selections,host_receipt,generated),generation)
+    receipt['selections']=title_selections.receipt(declared,
+        title_selections.verify(selections,host_receipt,generated),generation,overridden)
     from shared_tools import ROOT as shared_tool_root
     receipt['compiled_sources']={name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tool_root.parent))}

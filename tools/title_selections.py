@@ -66,6 +66,14 @@ RULES={
 # presence is the declaration; the receipt must show the result.
 GENERATION=('native_frame_wait','native_thp_video')
 
+# Generated-code selections declared in build.selections, with their default.
+# native_instruction_state keeps the per-instruction continuation state of
+# the generated bodies (instruction_pc, the instruction count, unretired
+# cycles of every instruction, a frame of C locals and a check at every
+# call). It costs native speed, so GameCube titles generate without it unless
+# a build selects it; misses still continue on the counted interpreter.
+GENERATED_SELECTIONS={'native_instruction_state':False}
+
 
 def declared(profile):
     build=profile.get('build',{})
@@ -84,8 +92,27 @@ def declared(profile):
     return value
 
 
-def generation(profile):
-    return {name:bool(profile.get(name)) for name in GENERATION}
+def generation(profile,selections=None):
+    result={name:bool(profile.get(name)) for name in GENERATION}
+    chosen=declared(profile) if selections is None else selections
+    for name,default in GENERATED_SELECTIONS.items():
+        value=chosen.get(name,default)
+        if not isinstance(value,bool):raise ValueError('Title build selection %s is a boolean'%name)
+        result[name]=value
+    return result
+
+
+def overrides(values):
+    """Parse build-entry NAME=VALUE selections that replace the declaration."""
+    result={}
+    for item in values or ():
+        name,separator,text=item.partition('=')
+        if not separator or not name or name!=name.strip():raise ValueError('Write a selection as NAME=VALUE: %r'%item)
+        lowered=text.lower()
+        value=True if lowered=='true' else False if lowered=='false' else int(text) if text.isdigit() else text
+        if name in result:raise ValueError('Selection %s is given twice'%name)
+        result[name]=value
+    return result
 
 
 def argv(selections,vocabulary):
@@ -118,6 +145,7 @@ def vocabulary(parser,excluded=()):
 def host_keywords(selections):
     """Validate declared selections against the host build options."""
     import recompcore_build
+    selections={key:value for key,value in selections.items() if key not in GENERATED_SELECTIONS}
     parser=argparse.ArgumentParser(prog='title.json build.selections',add_help=False,exit_on_error=False)
     recompcore_build.add_selection_arguments(parser)
     names=vocabulary(parser)
@@ -137,6 +165,8 @@ def host_keywords(selections):
 def block_argv(selections,parser):
     """Forward declared selections to the block-native entry's own options."""
     for key in selections:
+        if key in GENERATED_SELECTIONS:
+            raise ValueError('Title build selection %s applies to the function-native recipe'%key)
         if key not in RULES and key!='memory_mode':
             raise ValueError('Unknown title build selection %r for the block-native recipe'%key)
     return argv(selections,vocabulary(parser,('framework','profile','work_root','cache','disc','bios','jobs',
@@ -148,7 +178,7 @@ def verify(selections,host,generated=None):
     honoured={}
     failures=[]
     for key,value in selections.items():
-        if key=='memory_mode':
+        if key=='memory_mode' or key in GENERATED_SELECTIONS:
             continue
         rule=RULES.get(key)
         if rule is None:
@@ -164,6 +194,9 @@ def verify(selections,host,generated=None):
         for name,wanted in generated.get('declared',{}).items():
             built=bool(options.get(name))
             if name=='native_thp_video':built=built and bool(configuration.get('native_thp_video'))
+            # The generated manifest records what the compiler emitted.
+            if name=='native_instruction_state' and generated.get('instruction_state')!=built:
+                failures.append('%s generated %r, manifest %r'%(name,built,generated.get('instruction_state')))
             if built!=wanted:failures.append('%s declared %r, built %r'%(name,wanted,built))
             honoured[name]=built
     if failures:
@@ -171,5 +204,7 @@ def verify(selections,host,generated=None):
     return honoured
 
 
-def receipt(selections,honoured,generation_declared):
-    return {'declared':dict(selections),'generation':dict(generation_declared),'honoured':dict(honoured)}
+def receipt(selections,honoured,generation_declared,overridden=None):
+    result={'declared':dict(selections),'generation':dict(generation_declared),'honoured':dict(honoured)}
+    if overridden:result['overrides']=dict(overridden)
+    return result

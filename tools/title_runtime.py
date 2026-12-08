@@ -159,6 +159,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
     env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
+    # Every build appends each newly interpreted guest address here once.
+    env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
     prefetch=PROFILE["application"].get("prefetch_plan")
     if prefetch:env["GCNLLR_DISC_PREFETCH_PLAN"]=str(ROOT/prefetch)
     if efb_scale is not None:

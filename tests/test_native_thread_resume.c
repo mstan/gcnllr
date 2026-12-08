@@ -3,11 +3,12 @@
 #include "gcnllr/native_fiber.h"
 #include "gcnllr/recompcore_frame_cost.h"
 #include <setjmp.h>
+#include <stdio.h>
 
 /* The fixture runs the real scheduling and fiber switch code with a small
  * guest address space and explicit resume points. */
 typedef struct GcnNativeInterruptFrame {u32 pc,context;} GcnNativeInterruptFrame;
-typedef struct {u32 pc,ram_size;} FixtureCpu;
+typedef struct {u32 pc,ram_size,msr;} FixtureCpu;
 typedef struct GcnNativeMachine {
     FixtureCpu* cpu;
     struct {u8* base;} function_memory;
@@ -16,12 +17,19 @@ typedef struct GcnNativeMachine {
     struct GcnNativeThread *function_thread,*function_root,*function_threads,*function_retired;
     GcnNativeFibers* function_fibers;
     u64 function_switches,function_resume_events[GCN_RESUME_EVENT_COUNT];
-    jmp_buf function_exit;
-    bool failed,quit;
+    u64 function_restarts;
+    jmp_buf function_exit,function_restart;
+    struct { u32 caller,parent; u64 samples; } function_save_callers[32];
+    bool failed,quit,function_fallback_requested;
 } GcnNativeMachine;
 
 static _Noreturn void function_unsupported(DrNativeCpu* native,u32 pc,u32 detail) {
     (void)native;(void)pc;(void)detail;
+    abort();
+}
+
+static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
+    (void)native;(void)site;(void)target;(void)reason;
     abort();
 }
 
@@ -43,12 +51,43 @@ static void function_resume(GcnNativeMachine* m,void* continuation,GcnNativeResu
     m->function_cpu.resume=continuation;
 }
 
-#include "../src/recompcore/function_threads.inc"
-
 #define ROOT_CONTEXT UINT32_C(0x80000100)
 #define CHILD_CONTEXT UINT32_C(0x80000800)
+#define POINT_CONTEXT UINT32_C(0x80000a00)
 #define ROOT_RESUME UINT32_C(0x80000010)
+#define ROOT_POINT UINT32_C(0x80000020)
 #define CHILD_ENTRY UINT32_C(0x80000040)
+#define CHILD_POINT UINT32_C(0x80000060)
+
+static void child_continue(DrNativeCpu*,u8*);
+static unsigned continued;
+
+/* Entries come from the linked table; two call-return points stand in for
+ * catalog continuations of verified bodies. */
+static DrNativeFunction function_native_at(GcnNativeMachine* m,u32 pc,u32* continue_pc) {
+    if(continue_pc)*continue_pc=0;
+    const u32 offset=pc-0x80000000u;
+    if(offset<m->cpu->ram_size && m->function_cpu.linked[offset/4u])return m->function_cpu.linked[offset/4u];
+    if(pc!=CHILD_POINT && pc!=ROOT_POINT)return NULL;
+    if(continue_pc)*continue_pc=pc;
+    return child_continue;
+}
+
+/* The production loop lives in function_cpu.inc; this is its contract. */
+static u32 function_run_native(GcnNativeMachine* m,u32 pc) {
+    for(;;) {
+        u32 start;
+        const DrNativeFunction run=function_native_at(m,pc,&start);
+        if(!run)return pc;
+        m->function_cpu.continue_pc=start;
+        run(&m->function_cpu,m->function_memory.base);
+        if(m->function_cpu.resume)abort();
+        pc=m->function_cpu.lr&~3u;
+    }
+}
+
+#include "../src/recompcore/function_floating.inc"
+#include "../src/recompcore/function_threads.inc"
 
 static void select_thread(GcnNativeMachine* m,u32 context,u32 pc) {
     dr_native_write_be(m->function_memory.base+0xd4u,4,context);
@@ -64,12 +103,22 @@ static void child_entry(DrNativeCpu* native,u8* memory) {
     abort();
 }
 
+/* A new context whose PC is a call-return point starts there on its fiber. */
+static void child_continue(DrNativeCpu* native,u8* memory) {
+    (void)memory;
+    GcnNativeMachine* m=native->host;
+    if(native->continue_pc!=CHILD_POINT || m->function_thread->context!=POINT_CONTEXT || native->resume)abort();
+    ++continued;
+    select_thread(m,ROOT_CONTEXT,ROOT_RESUME);
+    abort();
+}
+
 int main(void) {
     static GcnNativeMachine m;
     static FixtureCpu cpu;
     static u8 ram[0x1000];
     static DrNativeFunction linked[64];
-    unsigned char self_resume,fiber_return;
+    unsigned char self_resume,fiber_return,point_return;
     u32 registers[32]={0};
     m.cpu=&cpu;
     m.cpu->ram_size=sizeof(ram);
@@ -84,9 +133,22 @@ int main(void) {
     m.function_cpu.resume=NULL;
     function_thread_save(&m.function_cpu,ROOT_CONTEXT,ROOT_RESUME,&fiber_return,registers);
     select_thread(&m,CHILD_CONTEXT,CHILD_ENTRY);
-    const bool passed=m.function_cpu.resume==&fiber_return && m.function_thread==m.function_root &&
-        m.function_switches==2 && m.function_resume_events[GCN_RESUME_AFTER_FIBER_SWITCH]==1;
+    if(m.function_cpu.resume!=&fiber_return || m.function_thread!=m.function_root ||
+       m.function_switches!=2 || m.function_resume_events[GCN_RESUME_AFTER_FIBER_SWITCH]!=1)return 3;
     m.function_cpu.resume=NULL;
+    function_thread_save(&m.function_cpu,ROOT_CONTEXT,ROOT_RESUME,&point_return,registers);
+    select_thread(&m,POINT_CONTEXT,CHILD_POINT);
+    if(continued!=1 || m.function_cpu.resume!=&point_return || m.function_switches!=4)return 4;
+    m.function_cpu.resume=NULL;
+    /* Switching back to a context at a PC with no suspended frame restarts the
+     * fiber natively there and drops its stale saved continuation. */
+    function_thread_save(&m.function_cpu,ROOT_CONTEXT,ROOT_RESUME,&self_resume,registers);
+    if(setjmp(m.function_restart)==0) {
+        select_thread(&m,ROOT_CONTEXT,ROOT_POINT);
+        return 5;
+    }
+    const bool passed=m.cpu->pc==ROOT_POINT && m.function_restarts==1 && !m.function_root->saved &&
+        m.function_thread==m.function_root && !m.function_cpu.resume;
     function_threads_close(&m);
     return !passed;
 }

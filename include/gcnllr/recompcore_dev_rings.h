@@ -31,6 +31,9 @@ typedef struct GcnDevCounters {
     uint64_t enters, frame_slot_waits, timebase_waits, exceptions;
     uint64_t clock_commits[8];
     uint64_t frame_wait[GCN_FRAME_WAIT_OUTCOME_COUNT];
+    /* Native call-return continuation entries, native restarts of a fiber at
+     * a new guest PC, and FP-unavailable exceptions delivered natively. */
+    uint64_t continuations, restarts, fp_deliveries;
 } GcnDevCounters;
 
 typedef struct GcnDevCounterSample {

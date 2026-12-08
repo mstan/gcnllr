@@ -81,6 +81,8 @@ Value dev_counters(const GcnDevCounters& c) {
         {"scheduler_services",number(c.scheduler_services)},{"scheduler_credits",number(c.scheduler_credits)},
         {"enters",number(c.enters)},{"frame_slot_waits",number(c.frame_slot_waits)},
         {"timebase_waits",number(c.timebase_waits)},{"exceptions",number(c.exceptions)},
+        {"continuations",number(c.continuations)},{"restarts",number(c.restarts)},
+        {"fp_deliveries",number(c.fp_deliveries)},
         {"clock_commits",Value(clock)},{"frame_wait",Value(wait)}});
 }
 constexpr const char* exception_paths[]={"native-delivery","ri-clear-fallback","native-fallback",
