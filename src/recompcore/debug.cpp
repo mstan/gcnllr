@@ -65,7 +65,7 @@ const std::string* string_field(const Object& o,const char* key) {
     const auto it=o.find(key);return it!=o.end() && it->second.is<std::string>() ? &it->second.get<std::string>() : nullptr;
 }
 Object error(const char* text) {return {{"ok",Value(false)},{"error",Value(std::string(text))}};}
-Value dev_counters(const GcnDevCounters& c) {
+Value dev_counters(const GcnDevCounters& c,bool native_collected) {
     static constexpr const char* clocks[]={"service","read","write","gather","system","replay","shutdown","unused"};
     static_assert(std::size(clocks)==sizeof(GcnDevCounters::clock_commits)/sizeof(uint64_t));
     static constexpr const char* waits[]={"bail_interrupt","bail_ee_off","bail_not_thread","bail_ready_queue",
@@ -74,7 +74,8 @@ Value dev_counters(const GcnDevCounters& c) {
     Object clock,wait;
     for(unsigned i=0;i<std::size(clocks);++i)if(c.clock_commits[i])clock[clocks[i]]=number(c.clock_commits[i]);
     for(unsigned i=0;i<GCN_FRAME_WAIT_OUTCOME_COUNT;++i)wait[waits[i]]=number(c.frame_wait[i]);
-    return Value(Object{{"native_instructions",number(c.native_instructions)},
+    return Value(Object{{"native_instructions",native_collected ? number(c.native_instructions) : Value()},
+        {"native_instructions_collected",Value(native_collected)},
         {"interpreted_instructions",number(c.interpreted_instructions)},
         {"dispatches",number(c.dispatches)},{"native_dispatches",number(c.native_dispatches)},
         {"misses",number(c.misses)},{"function_services",number(c.function_services)},
@@ -222,7 +223,8 @@ struct GcnNativeDebug {
                     row[keys[phase]]=number(sample.phase_ns[phase]);
                 if(config.dev_rings && config.dev_rings->counters) {
                     const auto& counted=config.dev_rings->counters->samples[field%GCN_FRAME_COST_CAPACITY];
-                    if(counted.field==field)row["counters"]=dev_counters(counted.delta);
+                    if(counted.field==field)row["counters"]=dev_counters(counted.delta,
+                        config.dev_rings->native_instructions_collected!=0);
                 }
                 samples.emplace_back(row);
             }
@@ -298,6 +300,7 @@ struct GcnNativeDebug {
             result["native_dispatches"]=number(s.dispatches);result["cycles"]=number(s.cycles);
             result["cpu_interpreter_instructions"]=number(s.cpu_interpreter_instructions);result["native_misses"]=number(s.misses);
             result["cpu_native_instructions"]=number(s.cpu_native_instructions);result["native_entries"]=number(s.native_entries);
+            result["cpu_native_instructions_collected"]=Value(bool(s.cpu_native_instructions_collected));
             result["unsupported_instructions"]=number(s.unsupported_instructions);result["unsupported_io"]=number(s.unsupported_io);
             result["failed"]=Value(bool(s.failed));result["pc"]=number(cpu->pc);result["fields"]=number(s.fields);
             result["paused"]=Value(paused);

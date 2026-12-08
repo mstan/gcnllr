@@ -8,10 +8,6 @@ extern const DrNativeCodeSection dr_native_dol_code[];
 extern const size_t dr_native_dol_code_count;
 extern const DrNativeRelCode* const dr_native_rel_codes[];
 extern const size_t dr_native_rel_code_count;
-#ifndef GCNLLR_NATIVE_INSTRUCTION_STATE
-#define GCNLLR_NATIVE_INSTRUCTION_STATE 1
-#endif
-
 bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
                                GcnllrKeyboardMouseInput* output) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
@@ -249,10 +245,7 @@ static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64
 
 static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
     if(!size)return;
-    if(gcn_native_rel_invalidate_code(m->function_rels,address,size)) {
-        m->function_code_dirty=true;
-        m->function_rel_code_changed=true;
-    }
+    if(gcn_native_rel_invalidate_code(m->function_rels,address,size))m->function_code_dirty=true;
     const u32 start=address&0x1fffffffu;
     const u64 end=(u64)start+size;
     /* The FP-unavailable stub is accepted as the verified stub pair's copy. */
@@ -276,7 +269,9 @@ static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch
     GcnNativeMachine* m=user;
     for(u32 i=0;i<count;++i) {
         const GcnNativeRelPublication* item=batch+i;
-        const DrNativeRelCode* code=dr_native_rel_codes[item->section-m->function_rel_sections];
+        const size_t index=(size_t)(item->section-m->function_rel_sections);
+        const DrNativeRelCode* code=dr_native_rel_codes[index];
+        const bool withdrawn=m->function_rel_withdrawn && m->function_rel_withdrawn[index];
         const u32 start=item->address-GC_RAM_BASE;
         if(!code->bias || !code->entries || !code->entry_count ||
            (start&3u) || start>=m->cpu->ram_size || code->size>m->cpu->ram_size-start ||
@@ -295,7 +290,8 @@ static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch
             if(!entry->run || (offset&3u) || offset>=code->size || (j && offset<=last))return false;
             last=offset;
             const DrNativeFunction current=m->function_entries[(start+offset)/4u];
-            if(loading ? (current && current!=entry->run) : (current!=entry->run))return false;
+            if(loading ? (current && current!=entry->run) :
+                         (current!=entry->run && !(withdrawn && !current)))return false;
         }
         for(size_t j=0;j<code->operand_count;++j) {
             const u32 offset=code->operand_offsets[j];
@@ -304,8 +300,13 @@ static bool function_publish_rel(void* user,const GcnNativeRelPublication* batch
     }
     for(u32 i=0;i<count;++i) {
         const GcnNativeRelPublication* item=batch+i;
-        const DrNativeRelCode* code=dr_native_rel_codes[item->section-m->function_rel_sections];
+        const size_t index=(size_t)(item->section-m->function_rel_sections);
+        const DrNativeRelCode* code=dr_native_rel_codes[index];
         const u32 start=item->address-GC_RAM_BASE;
+        if(m->function_rel_withdrawn && m->function_rel_withdrawn[index]) {
+            m->function_rel_withdrawn[index]=0;
+            --m->function_withdrawn_rel;
+        }
         if(loading) {
             *code->bias=item->address-code->canonical;
             for(size_t j=0;j<code->operand_count;++j)
@@ -794,21 +795,17 @@ static bool function_memory_ready(GcnNativeMachine* m,u32 address,unsigned size,
         m->cpu->ram,m->cpu->ram_size,cell,size,writing);
 }
 
-/* A host memory access that cannot complete. With per-instruction state the
- * body's frame publishes the instruction and the interpreter continues it.
- * Without it no state is published inside an access, so continuing would run
- * the interpreter from stale registers: stop with the reason instead. */
+/* A host memory access that cannot complete: the graphics owner could not
+ * prepare a MEM1 page, or a gather-pipe write failed. Both already set
+ * m->failed, so the session ends here in every build; no guest instruction
+ * is retried on the interpreter. */
 static _Noreturn void function_memory_fault(DrNativeCpu* native,u32 address) {
-#if GCNLLR_NATIVE_INSTRUCTION_STATE
-    function_unsupported(native,native->instruction_pc,address);
-#else
     GcnNativeMachine* m=native->host;
-    fprintf(stderr,"[system-function-native] host memory access failed address=%08X near pc=%08X; "
-                   "build with native_instruction_state to continue such faults on the interpreter\n",
+    fprintf(stderr,"[system-function-native] host memory preparation failed address=%08X near pc=%08X "
+                   "(graphics MEM1 page or gather-pipe write); the session stops\n",
             address,native->instruction_pc);
     m->failed=true;
     function_leave(m);
-#endif
 }
 
 static u32 function_read(DrNativeCpu* native, u32 address, unsigned size) {
@@ -972,21 +969,58 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
     return result;
 }
 
+static void function_enter_page(GcnNativeMachine* m,u32 address) {
+    const u32 page=((address&~0x40000000u)-GC_RAM_BASE)>>12;
+    if(page<m->function_cpu.enter_page_count)m->function_enter_pages[page>>5]|=1u<<(page&31u);
+}
+
+/* A bound REL section whose live code no longer verifies loses its entries
+ * and continuation points; its bias stays, so the module still unlinks and
+ * a later write that restores the code republishes it. */
+static void function_withdraw_rel(GcnNativeMachine* m) {
+    for(size_t i=0;m->function_rels && i<dr_native_rel_code_count;++i) {
+        const DrNativeRelCode* code=dr_native_rel_codes[i];
+        if(!code->bias || !*code->bias || m->function_rel_withdrawn[i] ||
+           gcn_native_rel_current(m->function_rels,(u32)i))continue;
+        const u32 bias=*code->bias;
+        for(size_t j=0;j<code->entry_count;++j) {
+            const DrNativeEntry* entry=code->entries+j;
+            m->function_entries[(entry->address+bias-GC_RAM_BASE)/4u]=NULL;
+            function_points_mark(m,entry->continuations,bias,false);
+        }
+        m->function_rel_withdrawn[i]=1;
+        ++m->function_withdrawn_rel;
+        ++m->function_withdrawals;
+        fprintf(stderr,"[system-function-native-rel] withdrawn id=%u section=%u live=%08X entries=%zu\n",
+                code->module_id,code->section,code->canonical+bias,code->entry_count);
+    }
+}
+
 /* Rebuild only at code-publication boundaries. A changed function loses its
  * entry while unaffected functions remain available, including after fallback. */
 static void function_refresh_entries(GcnNativeMachine* m) {
     if(!m->function_entries || !m->function_code_dirty)return;
     m->function_code_dirty=false;
+    memset(m->function_enter_pages,0,(m->function_cpu.enter_page_count+31u)/32u*sizeof(u32));
     size_t invalid=0;
     for(size_t i=0;i<dr_native_dol_count;++i) {
         const DrNativeEntry* entry=dr_native_dol_entries+i;
         const u32 offset=entry->address-GC_RAM_BASE;
         const bool valid=function_code_matches(m,offset,entry->size,entry->digest);
         m->function_entries[offset/4u]=valid ? entry->run : NULL;
+        if(!valid)function_enter_page(m,entry->address);
         invalid+=!valid;
     }
     m->function_invalid_entries=invalid;
-    if(m->function_rels)(void)gcn_native_rel_refresh(m->function_rels,function_publish_rel,m);
+    if(m->function_rels) {
+        (void)gcn_native_rel_refresh(m->function_rels,function_publish_rel,m);
+        function_withdraw_rel(m);
+        for(size_t i=0;i<dr_native_rel_code_count;++i) {
+            const DrNativeRelCode* code=dr_native_rel_codes[i];
+            if(!m->function_rel_withdrawn[i])continue;
+            for(size_t j=0;j<code->entry_count;++j)function_enter_page(m,code->entries[j].address+*code->bias);
+        }
+    }
     function_update_enter(m);
 }
 
@@ -1022,14 +1056,19 @@ static void function_enter(DrNativeCpu* native,u32 pc) {
         function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
 }
 
-/* Every call checks its callee while some live code differs from its catalog
- * body. Bodies without per-instruction state skip the check otherwise. */
+/* Bodies with per-instruction state check every entry, and development
+ * builds do so to record every entry in their ring. Otherwise a changed-code
+ * notice makes the next entry refresh the catalog; after that only entries on
+ * pages of code that differs from its catalog body (invalid DOL entries,
+ * withdrawn REL sections) are checked, and none once all code matches. */
 static void function_update_enter(GcnNativeMachine* m) {
-#if GCNLLR_NATIVE_INSTRUCTION_STATE
+#if GCNLLR_NATIVE_INSTRUCTION_STATE || GCNLLR_DEVELOPMENT
     m->function_cpu.enter=function_enter;
+    m->function_cpu.enter_pages=NULL;
 #else
-    m->function_cpu.enter=m->function_code_dirty || m->function_invalid_entries ||
-        m->function_rel_code_changed ? function_enter : NULL;
+    const bool differs=m->function_invalid_entries || m->function_withdrawn_rel;
+    m->function_cpu.enter=m->function_code_dirty || differs ? function_enter : NULL;
+    m->function_cpu.enter_pages=!m->function_code_dirty && differs ? m->function_enter_pages : NULL;
 #endif
 }
 
@@ -1082,13 +1121,18 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         if(!m->function_rels) {free(sections);free(linked);return false;}
     }
     u32* points=calloc((m->cpu->ram_size+127u)/128u,sizeof(*points));
-    if(!points) {
+    const u32 enter_page_count=(m->cpu->ram_size+4095u)/4096u;
+    u32* enter_pages=calloc((enter_page_count+31u)/32u,sizeof(*enter_pages));
+    u8* withdrawn=calloc(dr_native_rel_code_count ? dr_native_rel_code_count : 1u,1u);
+    if(!points || !enter_pages || !withdrawn) {
         gcn_native_rel_destroy(m->function_rels);
         m->function_rels=NULL;
-        free(sections);free(linked);
+        free(sections);free(linked);free(points);free(enter_pages);free(withdrawn);
         return false;
     }
     m->function_points=points;
+    m->function_enter_pages=enter_pages;
+    m->function_rel_withdrawn=withdrawn;
     for(size_t i=0;i<dr_native_dol_count;++i)
         function_points_mark(m,dr_native_dol_entries[i].continuations,0,true);
     m->function_rel_sections=sections;
@@ -1109,7 +1153,8 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         .read=function_read,.write=function_write,.system=function_system,
         .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,
         .unsupported=function_unsupported,.host=m,.fallback=function_fallback,.enter=function_enter,
-        .fp_unavailable=function_fp_unavailable,.msr=&m->cpu->msr};
+        .fp_unavailable=function_fp_unavailable,.msr=&m->cpu->msr,
+        .enter_base=GC_RAM_BASE,.enter_page_count=enter_page_count};
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay)m->function_cpu.observe_entry=function_observe_entry;
 #endif
@@ -1203,10 +1248,16 @@ static void function_cpu_close(GcnNativeMachine* m) {
     free((void*)m->function_rel_sections);
     free(m->function_entries);
     free(m->function_points);
+    free(m->function_enter_pages);
+    free(m->function_rel_withdrawn);
     m->function_rel_sections=NULL;
     m->function_entries=NULL;
     m->function_points=NULL;
-    fprintf(stderr,"[system-function-native] continuations=%llu restarts=%llu fp-deliveries=%llu instruction-state=%u\n",
+    m->function_enter_pages=NULL;
+    m->function_rel_withdrawn=NULL;
+    fprintf(stderr,"[system-function-native] continuations=%llu restarts=%llu fp-deliveries=%llu instruction-state=%u "
+                   "invalid-dol-entries=%zu rel-withdrawals=%llu rel-withdrawn=%zu\n",
             (unsigned long long)m->function_continuations,(unsigned long long)m->function_restarts,
-            (unsigned long long)m->function_fp_deliveries,(unsigned)GCNLLR_NATIVE_INSTRUCTION_STATE);
+            (unsigned long long)m->function_fp_deliveries,(unsigned)GCNLLR_NATIVE_INSTRUCTION_STATE,
+            m->function_invalid_entries,(unsigned long long)m->function_withdrawals,m->function_withdrawn_rel);
 }

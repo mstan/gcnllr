@@ -37,6 +37,8 @@ bool gcn_native_rel_resolve(void*,CPUState*,u32,u32*,u32*);
 bool gcn_native_rel_linked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
 bool gcn_native_rel_unlinked(GcnNativeRel*,u32 header,GcnNativeRelPublish,void*);
 bool gcn_native_rel_refresh(GcnNativeRel*,GcnNativeRelPublish,void*);
+/* A bound section whose live code matches its catalog body. */
+bool gcn_native_rel_current(const GcnNativeRel*,u32 section);
 void gcn_native_rel_invalidate(GcnNativeRel*,u32,u32);
 /* Invalidate the same range and report whether a live code binding was hit. */
 bool gcn_native_rel_invalidate_code(GcnNativeRel*,u32,u32);

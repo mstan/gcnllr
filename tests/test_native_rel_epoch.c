@@ -45,11 +45,12 @@ static bool resolve(GcnNativeRel* r,CPUState* cpu,u32 address,u32* canonical,u32
 typedef struct {unsigned loads,unloads;bool allow;} Publication;
 static bool publish(void* user,const GcnNativeRelPublication* batch,u32 count,bool loading) {
     Publication* observation=user;
-    assert(count==2);
+    assert(count==2 || (loading && count==1));
     for(u32 i=0;i<count;++i) {
-        assert(batch[i].section->module_id==3 && batch[i].section->section==i+1);
-        assert(batch[i].address==0x80AB0100u+i*8u);
-        if(loading)assert(read_be32(batch[i].linked_code)==0x3C6080ABu+i);
+        const u32 section=batch[i].section->section;
+        assert(batch[i].section->module_id==3 && (count==1 || section==i+1));
+        assert(batch[i].address==0x80AB0100u+(section-1u)*8u);
+        if(loading)assert(read_be32(batch[i].linked_code)==0x3C6080ABu+section-1u);
         else assert(!batch[i].linked_code);
     }
     if(!observation->allow)return false;
@@ -81,6 +82,18 @@ static void test_publication(CPUState* cpu,const u32* words,const u32* masks) {
     assert(gcn_native_rel_linked(rel,header,publish,&observation));
     assert(gcn_native_rel_linked(rel,header,publish,&observation));
     assert(observation.loads==1 && gcn_native_rel_stats(rel).bindings==2);
+    /* A section whose live code no longer verifies stays bound but is not
+     * current; refresh checks every binding and restoring the code
+     * republishes only that section. */
+    put(cpu,start+8,0x3C8080ACu);
+    assert(gcn_native_rel_invalidate_code(rel,start+8,4));
+    assert(!gcn_native_rel_refresh(rel,publish,&observation));
+    assert(gcn_native_rel_current(rel,0) && !gcn_native_rel_current(rel,1));
+    assert(observation.loads==1 && gcn_native_rel_stats(rel).bindings==2);
+    put(cpu,start+8,0x3C6080ACu);
+    assert(gcn_native_rel_invalidate_code(rel,start+8,4));
+    assert(gcn_native_rel_refresh(rel,publish,&observation));
+    assert(observation.loads==2 && gcn_native_rel_current(rel,1));
     put(cpu,0x800030C8u,0);
     assert(gcn_native_rel_unlinked(rel,header,publish,&observation));
     assert(observation.unloads==1);

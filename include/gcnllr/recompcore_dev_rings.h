@@ -97,5 +97,8 @@ typedef struct GcnDevRings {
     const GcnDevCounterRing* counters;
     const GcnExceptionRing* exceptions;
     const GcnMissTable* misses;
+    /* 0 when native bodies keep no per-instruction count (native_instruction_state
+     * off): counters then carry no native_instructions value. */
+    int native_instructions_collected;
 } GcnDevRings;
 #endif

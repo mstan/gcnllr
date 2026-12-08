@@ -338,7 +338,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
     list(LENGTH DR_NATIVE_REL_MODULES _rel_module_count)
     list(LENGTH DR_NATIVE_REL_ABIS _rel_abi_count)
     list(LENGTH DR_NATIVE_REL_INSTRUCTION_STATES _rel_state_count)
-    if(NOT DR_NATIVE_FUNCTION_ABI STREQUAL "6" OR NOT _rel_module_count EQUAL _rel_abi_count OR
+    if(NOT DR_NATIVE_FUNCTION_ABI STREQUAL "7" OR NOT _rel_module_count EQUAL _rel_abi_count OR
        NOT _rel_module_count EQUAL _rel_state_count OR NOT DR_NATIVE_INSTRUCTION_STATE MATCHES "^(ON|OFF)$")
       message(FATAL_ERROR "Regenerate DOL and REL sources with the native continuation ABI")
     endif()
