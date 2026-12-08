@@ -9,8 +9,13 @@ or a whole runtime. Substantial upstream forks and API changes are authorized.
 Keep a runnable LLE floor for the exercised contract; it need not be exhaustive,
 fast, linked into HLE, or internally identical. No fabricated completion.
 Player native CPU execution always links the counted interpreter fallback;
-stop-on-miss is a separately named QA build. Development rings/listeners are
-off in player builds. Runtime mod writes to RAM and the loaded image remain
+stop-on-miss is a separately named QA build. Ordinary player builds link no
+localhost control transport or development cost/history rings. Only
+GCNLLR_DEVELOPMENT=ON compiles and links TCP controls; QA selection and review
+packaging do not enable them. An explicit nonzero port starts the development
+listener. A control-driven owner review uses an optimized development build
+and is never publishable. Release packaging rejects development builds and
+executables containing the listener. Runtime mod writes to RAM and the loaded image remain
 supported with their guards and invalidation.
 
 Preserve imported licenses and attribution. New original code is MIT; this

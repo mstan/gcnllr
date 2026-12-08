@@ -56,13 +56,16 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         from source_checkout import checkout_exact
         annotations=checkout_exact(cache/'annotations'/profile['annotation_commit'],
             profile['annotation_repository'],profile['annotation_commit'])
-        functions=title_generation.native_functions(work,compiler,annotations)
+        functions=title_generation.native_functions(work,compiler,annotations,
+            native_frame_wait=bool(profile.get('native_frame_wait')),
+            native_thp_video=bool(profile.get('native_thp_video')))
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
-            netplay=bool(profile['application'].get('netplay',False)))
+            netplay=bool(profile['application'].get('netplay',False)),
+            native_thp_video=bool(profile.get('native_thp_video')))
         host=work/'recompcore-system/native-build.json'
         host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
@@ -88,6 +91,9 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt_path=work/profile['application']['receipt']
     receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
     receipt['build_cache']=str(cache)
+    from shared_tools import ROOT as shared_tool_root
+    receipt['compiled_sources']={name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
+        for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tool_root.parent))}
     write_json(receipt_path,receipt)
     env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'

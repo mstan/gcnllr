@@ -10,6 +10,25 @@ import release_policy
 import bundle_python
 import stage_player,shared_tools
 
+LISTENER_MARKERS=(b'[system-native] localhost debug-port=',b'invalid frame cost window')
+
+def require_player_build(configuration,executable,*,purpose='release'):
+    if configuration.get('build_type')!='Release':
+        raise ValueError('Packaging requires an optimized Release build')
+    if configuration.get('execution_profile')!='player' or 'qa' in executable.name.lower() or configuration.get('qa_stop_on_miss'):
+        raise ValueError('QA runtimes cannot be released')
+    # Inspect only the concrete listener's literals, never original game bytes.
+    payload=executable.read_bytes()
+    listener=any(marker in payload for marker in LISTENER_MARKERS)
+    legacy_controls=configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review'
+    if (listener or legacy_controls) and configuration.get('development') is not True:
+        raise ValueError('TCP controls require a development build, including private reviews')
+    if purpose=='release':
+        if configuration.get('development') is not False:
+            raise ValueError('Release packaging requires a player build with development disabled')
+        if listener:
+            raise ValueError('Release executable contains the private debug listener')
+
 def release_paths(title,work,output,receipt):
     cache=receipt.get('build_cache')
     if not isinstance(cache,str) or not cache or not Path(cache).is_absolute():
@@ -18,7 +37,7 @@ def release_paths(title,work,output,receipt):
         source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
         build_roots=[work,output,Path(cache).resolve()])
 
-def package(title,work,output):
+def package(title,work,output,*,purpose='release'):
     if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<3:
         raise ValueError('Release packaging requires the shared local-path payload policy')
     if os.name!='nt':
@@ -29,13 +48,22 @@ def package(title,work,output):
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']
     path_policy=release_paths(title,work,output,receipt)
-    if configuration.get('build_type')!='Release' or configuration.get('development') is not False:
-        raise ValueError('Release packaging requires a Release player build with development and QA disabled')
-    if configuration.get('execution_profile')!='player' or 'qa' in Path(host['executable']).name.lower() or configuration.get('qa_stop_on_miss'):
-        raise ValueError('QA runtimes cannot be released')
-    release_policy.default_source(title.parent)
-    release_policy.default_source(ROOT,detached=True)
-    release_policy.default_source(shared_tools.ROOT.parent,detached=True)
+    require_player_build(configuration,Path(host['executable']),purpose=purpose)
+    sources={name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
+        for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tools.ROOT.parent))}
+    compiled={}
+    import subprocess
+    for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tools.ROOT.parent)):
+        commit=receipt.get('compiled_sources',{}).get(name)
+        on_default=bool(commit) and subprocess.run(['git','-C',str(path),'merge-base','--is-ancestor',commit,
+            sources[name]['default_revision']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+        compiled[name]={'commit':commit,'on_default_history':on_default}
+    provenance_configuration=json.loads(json.dumps(configuration))
+    if provenance_configuration.get('function_native_sources'):
+        provenance_configuration['function_native_sources'].pop('manifest',None)
+    provenance={'purpose':purpose,'publishable':purpose=='release',
+        'compiled':compiled,'packaging_sources':sources,
+        'executable_sha256':host['sha256'],'configuration':provenance_configuration}
     module=Path(receipt['native_module']) if receipt.get('native_module') else None
     closure=workflow.artifact_closure(Path(receipt['native_host']),module)
     stage=output/'stage'/profile['application']['executable']
@@ -47,7 +75,7 @@ def package(title,work,output):
     shutil.copy2(app,stage/app.name)
     if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
     stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine')
-    shutil.copytree(launcher/'engine/python',stage/'engine/python')
+    bundle_python.copy_runtime(launcher/'engine/python',stage/'engine/python')
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)
     original=Path(closure['executable']['path']);shutil.copy2(original,binary/original.name)
@@ -72,18 +100,22 @@ def package(title,work,output):
         target=stage/prefetch;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(title.parent/prefetch,target)
     libraries=[Path(value) for value in os.environ.get('PATH','').split(os.pathsep) if value]
     for file in launcher.glob('*.dll'):shutil.copy2(file,stage/file.name)
+    closures={}
     if os.name=='nt':
-        artifact_closure.windows_closure([stage/app.name],stage,[launcher,*libraries],'x86_64')
-        artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
+        closures['launcher']=artifact_closure.windows_closure([stage/app.name],stage,[launcher,*libraries],'x86_64')
+        closures['runtime']=artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
     notices=stage/'LICENSES';notices.mkdir()
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
+    write_json(stage/'PACKAGE-RECEIPT.json',provenance)
     expected=release_policy.payload(stage,path_policy=path_policy)
-    archive=output/(profile['application']['executable']+'.zip')
+    archive=output/(profile['application']['executable']+('.review' if purpose=='review' else '')+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
     with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as target:
         for file in stage.rglob('*'):
             if file.is_file():target.write(file,file.relative_to(stage.parent))
     release_policy.verify_zip(archive,stage,expected,path_policy=path_policy)
+    write_json(archive.with_suffix('.manifest.json'),{'archive':archive.name,'sha256':digest(archive),
+        'bytes':archive.stat().st_size,'files':expected,'source_identity':provenance,'dependency_closure':closures})
     return archive

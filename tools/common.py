@@ -10,6 +10,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def default_gx_copy_mode(graphics, choice='auto'):
+    """One native display default, independent of a title's netplay data."""
+    return ('gpu-owned-display' if graphics=='aurora' else 'eager') if choice=='auto' else choice
+
 
 def work_root(value: str | Path) -> Path:
     path = Path(value).expanduser().resolve()

@@ -1934,6 +1934,8 @@ int main(int argc, char** argv) {
     gcn_native_share_report("GameCube-PowerPC",ppc_native,machine.fallback.instructions,0);
     gcn_native_share_report("GameCube-sound-DSP",audio_stats.dsp.native_instructions,
         audio_stats.dsp.interpreter_instructions,audio_stats.dsp.provider==1);
+    fprintf(stderr,"[system-dsp-requests] unsupported-hle-tasks=%llu action=stopped original-hle-handover=not-linked\n",
+        (unsigned long long)gcn_dsp_engine_unsupported_hle_tasks());
     fprintf(stderr,"[system-native-audio] provider=%u failed=%u updates=%llu dsp-cycles=%llu native=%llu interpreter=%llu misses=%llu bindings=%llu pc=%04X pcm-frames=%llu mail-reads=%llu mail-writes=%llu aram-transfers=%llu\n",
         audio_stats.dsp.provider,audio_stats.failed,(unsigned long long)audio_stats.engine_updates,
         (unsigned long long)audio_stats.dsp_cycle_budget,(unsigned long long)audio_stats.dsp.native_instructions,

@@ -46,6 +46,52 @@ def identity(path):
     return {'path': str(Path(path).resolve()), 'sha256': sha(path)}
 
 
+def resume_dol_adaptation(composite, out, producer):
+    """Replay recorded adaptations after the donor regenerated original chunks."""
+    import native_dol
+    import native_module_system
+    path=out/'module-system.json'
+    if not path.is_file():return
+    receipt=read(path)
+    if receipt.get('schema')!=1 or Path(receipt['source']).resolve()!=(composite/'chunks_dol').resolve():
+        raise ValueError('Different retained DOL preparation')
+    expected={Path(native_dol.__file__):receipt['generator'],
+              Path(native_module_system.__file__):receipt['system_adapter'],
+              Path(native_dol.__file__).with_name('native_system.py'):receipt['system_codegen'],
+              producer:receipt['input_producer']['sha256']}
+    if Path(receipt['input_producer']['path']).resolve()!=producer.resolve() or any(sha(p)!=v for p,v in expected.items()):
+        raise ValueError('Retained DOL producer changed')
+    incoming=receipt['incoming_composite'];names={r['name'] for r in receipt['files']}
+    if (native_dol.tree_digest(incoming)!=receipt['incoming_digest'] or
+        read(producer).get('final_digest')!=receipt['incoming_digest'] or
+        names!=set(native_dol.original_dol(incoming)) or len(names)!=len(receipt['files'])):
+        raise ValueError('Retained DOL provenance changed')
+    for directory in (composite/'chunks_dol',out/'original'):
+        if native_dol.linked(directory) or {p.name for p in directory.iterdir()}!=names:
+            raise ValueError('Retained DOL source set changed')
+    pending=[]
+    for row in receipt['files']:
+        if Path(row['name']).name!=row['name']:raise ValueError('Invalid retained DOL basename')
+        source=composite/'chunks_dol'/row['name'];backup=out/'original'/row['name']
+        if native_dol.linked(source) or native_dol.linked(backup) or sha(backup)!=row['before']:
+            raise ValueError('Retained DOL original changed: '+row['name'])
+        current=sha(source)
+        if current not in (row['before'],row['after']):
+            raise ValueError('Unexpected regenerated DOL source: '+row['name'])
+        original=backup.read_bytes();body=original.decode('utf-8').replace('\r\n','\n').replace('\r','\n')
+        adapted,counts=native_module_system.resolve(body)
+        output=original if adapted==body else adapted.encode('utf-8')
+        if (hashlib.sha256(output).hexdigest()!=row['after'] or counts!=row['operations'] or
+            adapted.count('ppc_fallback_instruction(')!=row['unresolved_sites']):
+            raise ValueError('Retained DOL adaptation changed: '+row['name'])
+        if current!=row['after']:pending.append((source,current,output))
+    # Validate every body before restoring any; the strict verifier stays intact.
+    for source,current,output in pending:
+        if sha(source)!=current:raise ValueError('Regenerated DOL changed during resume')
+        source.write_bytes(output)
+    native_dol.verify(receipt,out)
+
+
 from device_cache import seed_graphics_device_cache
 
 
@@ -96,6 +142,9 @@ class Boundary:
 
 
 def provider_selection(a):
+    from common import default_gx_copy_mode
+    a.gx_copies=default_gx_copy_mode(a.graphics,a.gx_copies)
+    gpu_display=a.gx_copies=='gpu-owned-display'
     selection = dict(cpu_memory=a.memory_mode, graphics=a.graphics,
                      gpu_copies=a.gx_copies, scheduler=a.scheduler, dsp=a.dsp,
                      memory_cache=a.memory_cache, sdk=a.sdk, title_math=a.title_math,
@@ -127,17 +176,17 @@ def provider_selection(a):
     owner=getattr(a,'copy_owner','auto')
     submission=getattr(a,'gx_submission','segmented')
     if submission not in ('segmented','batched','queued'):raise ValueError('Unknown graphics submission provider')
-    if submission!='segmented' and a.gx_copies!='composed':raise ValueError('Batched/queued submission requires composed graphics')
-    selection['gx_submission']=submission
+    if submission!='segmented' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Batched/queued submission requires composed or GPU-owned graphics')
+    selection['gx_submission']='queued' if gpu_display else submission
     selection['gx_completion']=getattr(a,'gx_completion','physical')
     if selection['gx_completion'] not in ('physical','owned'):raise ValueError('Unknown graphics completion provider')
-    if selection['gx_completion']=='owned' and a.gx_copies!='composed':raise ValueError('Owned completion requires composed graphics')
+    if selection['gx_completion']=='owned' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Owned completion requires GPU-owned graphics')
     if owner not in ('auto','whole','sliced'):raise ValueError('Unknown copy ownership provider')
-    selection['copy_owner']=('sliced' if a.gx_copies=='composed' else 'whole') if owner=='auto' else owner
-    if selection['copy_owner']=='sliced' and a.gx_copies!='composed':raise ValueError('Sliced ownership requires composed graphics')
-    if a.gx_copies=='composed':selection['gx_worker']='synchronous'
+    selection['copy_owner']=('sliced' if a.gx_copies=='composed' or gpu_display else 'whole') if owner=='auto' else owner
+    if selection['copy_owner']=='sliced' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Sliced ownership requires GPU-owned graphics')
+    if a.gx_copies=='composed' or gpu_display:selection['gx_worker']='synchronous'
     if a.graphics=='software':selection['gx_worker']='synchronous'
-    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident','streamed','composed') or \
+    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident','streamed','composed','gpu-owned-display') or \
             a.scheduler not in ('immediate', 'lagged') or a.memory_cache not in ('hash', 'visible') or \
             a.sdk not in ('hle', 'lle') or type(a.title_math) is not bool or \
             selection['native_rel'] not in ('checked','observed') or selection['service_stack'] not in ('coupled','independent','native-video','native-memory') or \
@@ -146,7 +195,7 @@ def provider_selection(a):
         raise ValueError('Unknown build-time provider selection')
     if selection['firmware_blocks'] in ('lean','lean-memory','behaviour','behaviour-memory') and selection['firmware_cpu']!='module':
         raise ValueError('Lean blocks require the native CPU module')
-    if a.gx_copies in ('resident','streamed','composed') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
+    if a.gx_copies in ('resident','streamed','composed','gpu-owned-display') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
         raise ValueError('Resident graphics requires guarded CPU memory and Aurora; no unobserved deferred copies')
     return selection
 
@@ -264,6 +313,7 @@ def build(a, boundary_type=Boundary):
         compiler = Path(compiler_row['path'])
         step('prepared-source', base / 'gcnllr-build.json')
         dol_out, rel_out = work / 'recompcore-system/dol', work / 'recompcore-system/rels'
+        resume_dol_adaptation(composite,dol_out,Path(producer['path']))
         b.tool('native_dol.py', ['--composite', composite, '--out', dol_out,
                                '--producer-receipt', producer['path']], 'adapt-dol')
         step('adapted-dol', dol_out / 'module-system.json')
@@ -328,7 +378,7 @@ def main():
     p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')
     p.add_argument('--memory-mode', choices=('guarded', 'eager'), default='guarded')
-    p.add_argument('--gx-copies', choices=('eager', 'resident','streamed','composed'), default='eager')
+    p.add_argument('--gx-copies', choices=('auto','eager', 'resident','streamed','composed','gpu-owned-display'), default='auto')
     p.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto')
     p.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented')
     p.add_argument('--gx-completion',choices=('physical','owned'),default='physical')
