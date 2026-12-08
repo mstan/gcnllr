@@ -9,6 +9,7 @@ import artifact_closure
 import release_policy
 import bundle_python
 import stage_player,shared_tools
+import pipeline_cache
 
 LISTENER_MARKERS=(b'[system-native] localhost debug-port=',b'invalid frame cost window')
 
@@ -46,6 +47,17 @@ def declared_selections(profile,work,host):
         if recorded.get('honoured',{}).get(name,False)!=wanted:
             raise ValueError('The packaged runtime was not built with the declared '+name)
     return title_selections.receipt(declared,recorded['honoured'],generation)
+
+def stage_pipeline_cache(title_root,profile,binary):
+    """Ship the title's declared initial pipeline cache where Aurora and the
+    launcher read it, beside the runtime executable. Returns its receipt."""
+    declared=profile['application'].get('pipeline_cache')
+    if not declared:return None
+    source=(title_root/declared).resolve(strict=True)
+    if not source.is_relative_to(title_root.resolve()):raise ValueError('The pipeline cache must be inside the title')
+    target=binary/title_runtime.PIPELINE_CACHE_SEED
+    shutil.copyfile(source,target)
+    return {'path':'runtime/bin/'+target.name,**pipeline_cache.describe(target)}
 
 def release_paths(title,work,output,receipt):
     cache=receipt.get('build_cache')
@@ -114,6 +126,8 @@ def package(title,work,output,*,purpose='release'):
         write_json(runtime/'module.json',{'module':'bin/'+source.name,'sha256':closure['module']['sha256']})
         flat['native_module']='module.json'
     write_json(runtime/profile['application']['receipt'],flat)
+    cache=stage_pipeline_cache(title.parent,profile,binary)
+    if cache:provenance['pipeline_cache']=cache
     prefetch=profile['application'].get('prefetch_plan')
     if prefetch:
         target=stage/prefetch;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(title.parent/prefetch,target)

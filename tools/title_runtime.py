@@ -60,6 +60,17 @@ def retain_legacy_device_cache(directory: Path) -> None:
         from device_cache import seed_graphics_device_cache
         seed_graphics_device_cache(directory, source)
 
+PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
+
+def pipeline_cache_seed(executable: Path) -> Path | None:
+    """A package ships the seed beside its executable; a source checkout
+    uses the cache its title declares."""
+    seed = executable.with_name(PIPELINE_CACHE_SEED)
+    if seed.is_file():
+        return seed
+    declared = PROFILE["application"].get("pipeline_cache")
+    return ROOT / declared if declared and (ROOT / declared).is_file() else None
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
@@ -107,8 +118,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     retain_legacy_device_cache(device_cache)
     display = device_cache
     executable = Path(inputs["executable"]["path"])
-    seed = executable.with_name("initial_pipeline_cache.db")
-    if seed.is_file():
+    seed = pipeline_cache_seed(executable)
+    if seed is not None:
         with seed.open("rb") as cached:
             seed_id = hashlib.file_digest(cached, "sha256").hexdigest()
         # Keep the cache learned from each seed, including across downgrades.

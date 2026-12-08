@@ -32,3 +32,20 @@ The synthetic contracts in `tests/test_workflow_support.py` and
 fragmented and malformed replies, pending-request timeout behavior, artifact
 mutation and dependency closure, disc bounds, card preservation and pinned
 dependency acquisition/reuse.
+
+`tools/pipeline_cache.py` builds a title's bundled initial pipeline cache. A
+title declares it as `application.pipeline_cache` (a path in the title
+repository). The packager validates it, ships it as
+`runtime/bin/initial_pipeline_cache.db` and records its SHA-256, size and row
+counts under `pipeline_cache` in `PACKAGE-RECEIPT.json`. Play copies the
+shipped seed into a profile cache named for its hash (in a source checkout
+it uses the declared file), so Aurora compiles the listed pipelines in the
+background at start. `merge OUTPUT INPUT...` unions session
+`display-cache/.../pipeline_cache.db` files by key. It keeps the earliest first
+frame and writes a rollback-journal database in a fixed row order. It refuses
+another cache schema, malformed rows, conflicting keys and mixed
+configuration versions unless `--drop-older-config-versions` is given.
+`inspect` validates one cache and prints its counts. Rows hold render-state
+and shader-selection records only: no driver binaries, paths or game data.
+The Dawn `dawn_cache.db` beside it holds compiled driver code for one GPU and
+driver, and is never shipped.
