@@ -20,6 +20,8 @@ typedef struct GcnNativeDebugState {
     u64 audio_cpu_cycles,dsp_cycle_budget,dsp_native_instructions,dsp_interpreter_instructions;
     u64 dsp_misses,dsp_bindings,dsp_mailbox_reads,dsp_mailbox_writes,aram_transfers;
     u32 failed,dsp_provider,dsp_failed,dsp_pc; /* 1 HLE, 2 strict AOT, 3 development interpreter */
+    /* 0 when native bodies keep no per-instruction count (native_instruction_state off). */
+    u32 cpu_native_instructions_collected;
     u32 pi_cause,pi_mask,dsp_control,dsp_mail_to_high,dsp_mail_from_high;
     u32 cp_status,cp_control,cp_distance,pe_control,pe_finish,vi_di0;
     u64 vi_interrupts,external_interrupts;

@@ -264,14 +264,22 @@ bool gcn_native_rel_unlinked(GcnNativeRel* r,u32 header,GcnNativeRelPublish publ
     return true;
 }
 
+/* Re-verify every changed binding. A module whose live code no longer
+ * verifies stays bound and dirty (gcn_native_rel_current is false) while the
+ * others are republished; the result is false if any did not verify. */
 bool gcn_native_rel_refresh(GcnNativeRel* r,GcnNativeRelPublish publish,void* user) {
     if(!r || r->failed || !publish)return false;
+    bool verified=true;
     for(u32 i=0;i<r->catalog->count;++i) {
         const Binding* item=r->bindings+i;
         if(item->bound && item->dirty && !gcn_native_rel_linked(r,item->header,publish,user))
-            return false;
+            verified=false;
     }
-    return true;
+    return verified;
+}
+
+bool gcn_native_rel_current(const GcnNativeRel* r,u32 section) {
+    return r && section<r->catalog->count && r->bindings[section].bound && !r->bindings[section].dirty;
 }
 
 void gcn_native_rel_set_operand_binder(GcnNativeRel* r,GcnNativeRelOperandBinder binder) {

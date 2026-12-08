@@ -40,6 +40,11 @@
 #include <string.h>
 #include "mmio_profile.h"
 #include "frame_cost.h"
+/* Function-native builds define this from their generation selection. Other
+ * native paths count every retired instruction. */
+#ifndef GCNLLR_NATIVE_INSTRUCTION_STATE
+#define GCNLLR_NATIVE_INSTRUCTION_STATE 1
+#endif
 #if GCNLLR_DEVELOPMENT
 #include "gcnllr/recompcore_dev_rings.h"
 #endif
@@ -115,8 +120,14 @@ typedef struct GcnNativeMachine {
     /* Bit per MEM1 word: a call-return continuation point of a catalog body. */
     u32* function_points;
     u64 function_continuations,function_restarts,function_fp_deliveries;
-    size_t function_invalid_entries;
-    bool function_rel_code_changed;
+    /* DOL entries whose live code differs from the catalog, and bound REL
+     * sections withdrawn because their live code no longer verifies. */
+    size_t function_invalid_entries,function_withdrawn_rel;
+    u64 function_withdrawals;
+    u8* function_rel_withdrawn;
+    /* Bit per 4 KiB MEM1 page holding an entry of such code: only those
+     * entries call the entry check (ABI 7 filter). */
+    u32* function_enter_pages;
     u64 function_work;
     u64 function_debug_field;
     u64 function_waits;
@@ -886,6 +897,7 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
     s->dispatches=m->native_dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
     s->misses=m->native_misses;s->cpu_interpreter_instructions=m->fallback.instructions;
     s->cpu_native_instructions=m->ppc_native_instructions;
+    s->cpu_native_instructions_collected=GCNLLR_NATIVE_INSTRUCTION_STATE;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     s->cpu_native_instructions+=m->function_cpu.instructions;s->native_entries=m->function_entries_run;
 #endif
@@ -1883,7 +1895,8 @@ int main(int argc, char** argv) {
         dc.request_present=debug_request_present;dc.take_present=debug_take_present;dc.fullscreen=debug_fullscreen;
 #endif
         static GcnDevRings dev_rings;
-        dev_rings=(GcnDevRings){&machine.dev_counters,&machine.dev_exceptions,&machine.dev_misses};
+        dev_rings=(GcnDevRings){&machine.dev_counters,&machine.dev_exceptions,&machine.dev_misses,
+            .native_instructions_collected=GCNLLR_NATIVE_INSTRUCTION_STATE};
         dc.dev_rings=&dev_rings;
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
@@ -2153,10 +2166,20 @@ int main(int argc, char** argv) {
 #endif
     GcnNativeAudioStats audio_stats=gcn_native_audio_stats(machine.native_audio);
     u64 ppc_native=machine.ppc_native_instructions;
+#if !GCNLLR_NATIVE_INSTRUCTION_STATE
+    /* Bodies without per-instruction state count no native instructions, so
+     * no instruction share exists. Report what this build does count. */
+    fprintf(stderr,"[native-share] processor=GameCube-PowerPC native=not-collected interpreted_instructions=%llu "
+                   "native_dispatches=%llu interpreted_addresses=%llu native_misses=%llu "
+                   "basis=native-instructions-not-collected\n",
+            (unsigned long long)machine.fallback.instructions,(unsigned long long)machine.native_dispatches,
+            (unsigned long long)machine.interpreted.count,(unsigned long long)machine.native_misses);
+#else
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     ppc_native+=machine.function_cpu.instructions;
 #endif
     gcn_native_share_report("GameCube-PowerPC",ppc_native,machine.fallback.instructions,0);
+#endif
     gcn_native_share_report("GameCube-sound-DSP",audio_stats.dsp.native_instructions,
         audio_stats.dsp.interpreter_instructions,audio_stats.dsp.provider==1);
     fprintf(stderr,"[system-dsp-requests] unsupported-hle-tasks=%llu action=stopped original-hle-handover=not-linked\n",
