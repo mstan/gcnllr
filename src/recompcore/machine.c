@@ -40,6 +40,9 @@
 #include <string.h>
 #include "mmio_profile.h"
 #include "frame_cost.h"
+#if GCNLLR_DEVELOPMENT
+#include "gcnllr/recompcore_dev_rings.h"
+#endif
 #ifdef GCNLLR_GAME_STATE
 #include "save_state.h"
 enum {GCN_CHECKPOINT_BUILD_ID_SIZE=32};
@@ -166,6 +169,18 @@ typedef struct GcnNativeMachine {
     u32 bs1_crc;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     struct { u32 caller,parent; u64 samples; } function_save_callers[32];
+#endif
+#if GCNLLR_DEVELOPMENT
+    /* Always-on development rings; see recompcore_dev_rings.h. */
+    GcnDevCounterRing dev_counters;
+    GcnExceptionRing dev_exceptions;
+    GcnMissTable dev_misses;
+    GcnMissSite* dev_miss_current;
+    u64 dev_enters,dev_function_services,dev_frame_slot_waits,dev_timebase_waits;
+    u64 dev_frame_wait[GCN_FRAME_WAIT_OUTCOME_COUNT];
+    u32 dev_entries[GCN_DEV_ENTRY_HISTORY];
+    u32 dev_entry_cursor;
+    bool dev_miss_active,dev_exception_recorded;
 #endif
 } GcnNativeMachine;
 _Static_assert(offsetof(GcnNativeMachine,ppc_native_instructions)==0,"Generated native retirement counter must be the first host member");
@@ -581,6 +596,104 @@ static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanou
 }
 #endif
 
+#if GCNLLR_DEVELOPMENT
+#define GCN_DEV(statement) do { statement; } while(0)
+static u32 dev_word(GcnNativeMachine* m,u32 offset) {
+    CPUState* cpu=m->cpu;
+    if(!cpu || offset>cpu->ram_size || cpu->ram_size-offset<4u)return 0;
+    const u8* p=cpu->ram+offset;
+    if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,p,4,false))return 0;
+    return (u32)p[0]<<24|(u32)p[1]<<16|(u32)p[2]<<8|p[3];
+}
+
+/* Record one exception entry with the registers it was taken from. */
+static void dev_exception(GcnNativeMachine* m,GcnExceptionPath path,u32 address,u32 r1,u32 r3,u32 lr) {
+    CPUState* cpu=m->cpu;
+    GcnExceptionRing* ring=&m->dev_exceptions;
+    GcnExceptionEvent event={.serial=++ring->count,.cycles=m->clock.absolute_cycles,
+        .field=gcn_vi_get_field_count(),.vector=address&0x1fffu,.pc=address,.srr0=cpu->srr0,
+        .srr1=cpu->srr1,.msr=cpu->msr,.r1=r1,.r3=r3,.lr=lr,.thread=dev_word(m,0xe4u),
+        .context=dev_word(m,0xd4u),.exception=cpu->exception,.path=(u32)path};
+    const u32 count=m->dev_entry_cursor<GCN_DEV_ENTRY_HISTORY ? m->dev_entry_cursor:GCN_DEV_ENTRY_HISTORY;
+    for(u32 i=0;i<count;++i)
+        event.entries[i]=m->dev_entries[(m->dev_entry_cursor-count+i)%GCN_DEV_ENTRY_HISTORY];
+    event.entry_count=count;
+    ring->all[(event.serial-1u)%GCN_EXCEPTION_RING]=event;
+    const u32 vector=(event.vector>>8)%GCN_EXCEPTION_VECTORS;
+    ++ring->by_vector[vector][path];
+    if(vector!=0x5u && vector!=0x9u && vector!=0xcu)
+        ring->rare[ring->rare_count++%GCN_EXCEPTION_RARE_RING]=event;
+    /* These paths leave the exception pending for the machine loop, which
+     * must not record it a second time as an interpreter entry. */
+    if(path==GCN_EXCEPTION_RI_FALLBACK || path==GCN_EXCEPTION_NATIVE_FALLBACK)
+        m->dev_exception_recorded=true;
+}
+
+static GcnMissSite* dev_miss_site(GcnMissTable* table,u32 site,u32 target,u32 reason) {
+    u32 hash=target*0x9e3779b1u^site*0x85ebca77u^reason*0xc2b2ae3du;
+    hash^=hash>>15;
+    for(u32 probe=0;probe<32u;++probe) {
+        GcnMissSite* slot=&table->slots[(hash+probe)&(GCN_MISS_TABLE-1u)];
+        if(slot->used) {
+            if(slot->site==site && slot->target==target && slot->reason==reason)return slot;
+            continue;
+        }
+        if(table->used>=GCN_MISS_TABLE*3u/4u)return NULL;
+        *slot=(GcnMissSite){.site=site,.target=target,.reason=reason,.used=1};
+        ++table->used;
+        return slot;
+    }
+    return NULL;
+}
+
+/* A native-to-interpreter transition; reason 255 is a dispatch with no entry. */
+static void dev_miss_begin(GcnNativeMachine* m,u32 site,u32 target,u32 reason) {
+    GcnMissSite* slot=dev_miss_site(&m->dev_misses,site,target,reason);
+    if(slot)++slot->events;else ++m->dev_misses.overflow_events;
+    m->dev_miss_current=slot;
+    m->dev_miss_active=true;
+}
+
+static void dev_miss_instructions(GcnNativeMachine* m,u32 pc,u64 count) {
+    if(!m->dev_miss_active)dev_miss_begin(m,pc,pc,255u);
+    if(m->dev_miss_current)m->dev_miss_current->instructions+=count;
+    else m->dev_misses.overflow_instructions+=count;
+}
+
+static void dev_counters_publish(GcnNativeMachine* m,u64 field) {
+    GcnDevCounters now={.native_instructions=m->ppc_native_instructions,
+        .interpreted_instructions=m->fallback.instructions,.dispatches=m->dispatches,
+        .native_dispatches=m->native_dispatches,.misses=m->native_misses,
+        .function_services=m->dev_function_services,.enters=m->dev_enters,
+        .frame_slot_waits=m->dev_frame_slot_waits,.timebase_waits=m->dev_timebase_waits,
+        .exceptions=m->dev_exceptions.count};
+#if GCNLLR_INDEPENDENT_SERVICES
+    now.scheduler_credits=m->domains.credits;
+    for(unsigned i=0;i<sizeof(m->domains.services)/sizeof(*m->domains.services);++i)
+        now.scheduler_services+=m->domains.services[i];
+#else
+    now.scheduler_credits=m->scheduler.credits;now.scheduler_services=m->scheduler.services;
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    now.native_instructions+=m->function_cpu.instructions;
+    _Static_assert(NATIVE_TIME_COUNT<=sizeof(now.clock_commits)/sizeof(*now.clock_commits),"clock origins");
+    for(unsigned i=0;i<NATIVE_TIME_COUNT;++i)now.clock_commits[i]=m->function_clock_commits[i];
+#endif
+    memcpy(now.frame_wait,m->dev_frame_wait,sizeof(now.frame_wait));
+    GcnDevCounterRing* ring=&m->dev_counters;
+    GcnDevCounterSample* sample=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
+    const u64* after=(const u64*)&now;const u64* before=(const u64*)&ring->cursor;
+    u64* delta=(u64*)&sample->delta;
+    _Static_assert(sizeof(GcnDevCounters)%sizeof(u64)==0,"counter layout");
+    for(size_t i=0;i<sizeof(GcnDevCounters)/sizeof(u64);++i)delta[i]=after[i]-before[i];
+    sample->field=field;
+    ring->cursor=now;
+    ring->last_field=field;
+}
+#else
+#define GCN_DEV(statement) do { } while(0)
+#endif
+
 static void present_field(GcnNativeMachine* m,u64 native_ns) {
     if (!m->graphics.renderer) return;
 #if GCNLLR_INDEPENDENT_SERVICES
@@ -674,6 +787,7 @@ static void field_present(void* user,double seconds) {
     work.resume_sample_ns=gcn_frame_ns(&m->frame_cost,m->function_resume_ticks);
 #endif
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
+    GCN_DEV(dev_counters_publish(m,gcn_vi_get_field_count()));
 }
 
 #ifdef GCNLLR_NATIVE_DEBUG
@@ -1305,6 +1419,7 @@ int main(int argc, char** argv) {
      * never a full memory-region dump for every interpreted instruction. */
     const bool capture_misses = GCNLLR_QA_STOP_ON_MISS && (!capture || strcmp(capture,"0"));
     bool boot=false,play=false,menu=false,hidden=false,muted=false,unpaced=false,start_paused=false;
+    bool hold_for_query=false;
     const char* show_bios_env=getenv("GCNLLR_SHOW_BIOS");
     bool show_bios=show_bios_env && !strcmp(show_bios_env,"1");
     u16 debug_port=0;
@@ -1336,6 +1451,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i],"--mute")) muted=true;
         else if (!strcmp(argv[i],"--unpaced")) unpaced=true;
         else if (!strcmp(argv[i],"--start-paused")) start_paused=true;
+        else if (!strcmp(argv[i],"--hold-for-query")) hold_for_query=true;
         else if ((!strcmp(argv[i],"--dispatch-limit") || !strcmp(argv[i],"--guest-seconds")) && i+1<argc) {
             const bool seconds=!strcmp(argv[i],"--guest-seconds");
             char* end;const char* text=argv[++i];unsigned long long value=strtoull(text,&end,10);
@@ -1383,9 +1499,9 @@ int main(int argc, char** argv) {
             const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
         }
         else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
-        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--hold-for-query] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
     }
-    if (start_paused && !debug_port) return 2;
+    if ((start_paused || hold_for_query) && !debug_port) return 2;
     if (menu && (play || disc || !data || !cache)) {
         fprintf(stderr,"[system-native] --menu requires firmware-only input and graphics paths\n");
         return 2;
@@ -1685,6 +1801,9 @@ int main(int argc, char** argv) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
         dc.request_present=debug_request_present;dc.take_present=debug_take_present;dc.fullscreen=debug_fullscreen;
 #endif
+        static GcnDevRings dev_rings;
+        dev_rings=(GcnDevRings){&machine.dev_counters,&machine.dev_exceptions,&machine.dev_misses};
+        dc.dev_rings=&dev_rings;
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
@@ -1776,6 +1895,11 @@ int main(int argc, char** argv) {
         /* Exception helpers have already installed SRR/MSR/vector state.
          * This flag only unwinds the emitting native body; carrying it into
          * the vector would repeatedly abort otherwise valid guest handlers. */
+#if GCNLLR_DEVELOPMENT
+        if(cpu->exception && !machine.dev_exception_recorded)
+            dev_exception(&machine,GCN_EXCEPTION_INTERPRETER,cpu->pc,cpu->gpr[1],cpu->gpr[3],cpu->lr);
+        machine.dev_exception_recorded=false;
+#endif
         cpu->exception=0;cpu->program_exception=0;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
         if(machine.function_fallback_requested) {
@@ -1836,8 +1960,15 @@ int main(int argc, char** argv) {
 #if GCNLLR_QA_STOP_ON_MISS
             machine.failed = true;
 #else
-            if(!gcn_native_fallback_step(cpu,&machine.fallback))machine.failed=true;
+#if GCNLLR_DEVELOPMENT
+            const u32 miss_pc=cpu->pc;
+            const u64 interpreted=machine.fallback.instructions;
 #endif
+            if(!gcn_native_fallback_step(cpu,&machine.fallback))machine.failed=true;
+            GCN_DEV(dev_miss_instructions(&machine,miss_pc,machine.fallback.instructions-interpreted));
+#endif
+        } else {
+            GCN_DEV(machine.dev_miss_active=false);
         }
 #if GCNLLR_FIRMWARE_SERVICES
 #if GCNLLR_LOCAL_FIRMWARE_SERVICES
@@ -1901,6 +2032,15 @@ int main(int argc, char** argv) {
         (unsigned long long)stats.card_transactions,(unsigned long long)stats.card_flushes,stats.persistence_failed,
         card_paths[0]!=NULL || config.volatile_card_a,card_paths[1]!=NULL);
 #ifdef GCNLLR_NATIVE_DEBUG
+    /* The rings outlive the run, including a stop, until the queries finish. */
+    if(hold_for_query && machine.debug) {
+        fprintf(stderr,"[system-native] run ended failed=%u; holding for development queries until quit\n",machine.failed);
+        gcn_native_debug_set_paused(machine.debug,false);
+        while(!gcn_native_debug_quit(machine.debug)) {
+            gcn_native_debug_pump(machine.debug);
+            gcn_native_debug_idle();
+        }
+    }
     gcn_native_debug_stop(machine.debug);machine.debug=NULL;
 #endif
     bool passed = !machine.failed && machine.bs1_transferred &&

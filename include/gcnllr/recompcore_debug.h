@@ -6,6 +6,7 @@
 #include "gcnllr/native_audio_host.h"
 #include "gcnllr/native_gx.h"
 #include "gcnllr/recompcore_frame_cost.h"
+#include "gcnllr/recompcore_dev_rings.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -51,6 +52,7 @@ typedef struct GcnNativeDebugConfig {
     bool (*state_file)(void*,const char* path,bool load);
     bool (*rollback_hold)(void*,u32 tick);
     bool (*keyboard_mouse)(void*,u32 port,const GcnllrKeyboardMouseInput* input);
+    const GcnDevRings* dev_rings;
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

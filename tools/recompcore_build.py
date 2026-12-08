@@ -254,7 +254,7 @@ def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,f
     return result
 
 
-def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')->dict:
+def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled',firmware_services:str='original')->dict:
     """Current host rebuild inputs; never original guest-generation provenance."""
     if selection not in ('immediate','lagged'):raise ValueError('Unknown scheduler provider')
     files=[ROOT/name for name in ('src/recompcore/scheduler.c','include/gcnllr/recompcore_scheduler.h',
@@ -264,7 +264,11 @@ def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled')-
     if service_stack in ('independent','native-video','native-memory'):
         files += [ROOT/'third_party/lle/runtime/src/device_domains.c',ROOT/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
     elif service_stack!='coupled':raise ValueError('Unknown cooperating service stack')
-    if service_stack=='native-memory':files += [ROOT/'src/recompcore/guest_memory_dirty.c',provider_source('src/firmware_services/bridge.c')]
+    if service_stack=='native-memory':
+        files.append(ROOT/'src/recompcore/guest_memory_dirty.c')
+        # The title-owned SDK bridge publishes dirty memory only when those
+        # firmware services are compiled; otherwise it is not a build input.
+        if firmware_services!='original':files.append(provider_source('src/firmware_services/bridge.c'))
     return {'selection':selection,'service_stack':service_stack,'identity':('owner-published-native-memory-v1' if service_stack=='native-memory' else 'native-video-register-view-v1' if service_stack=='native-video' else 'bluewake-independent-device-domains-v1' if service_stack=='independent' else
             'hle-lagged-device-cursor-v1' if selection=='lagged' else 'immediate-device-advance-v1'),
         'build_selected':True,'current_rebuild_inputs':{'scope':'Current scheduler host inputs, not original guest-generation provenance',
@@ -284,7 +288,7 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
@@ -295,6 +299,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         gpu_owned_display=default_gx_copy_mode(graphics)=='gpu-owned-display' and not (
             resident_xfb or streamed_copies or composed_scanout or direct_display_copy)
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
+    # One RAM admission per generated stack span is a pure engine optimization:
+    # every span falls back to the checked access path when admission fails.
+    if function_stack_spans is None:function_stack_spans=function_manifest is not None
     if function_stack_spans and not function_manifest:
         raise ValueError('Function stack spans require a function-native source manifest')
     if firmware_sampler not in ('reference','native'):raise ValueError('Unknown firmware sampler')
@@ -394,7 +401,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     from workflow_support import prepare_dependency
     dependency = prepare_dependency(ROOT, work, 'recompcore')
     audio=audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)
-    scheduler_before=scheduler_inputs(dependency,scheduler,service_stack)
+    scheduler_before=scheduler_inputs(dependency,scheduler,service_stack,firmware_services)
     memory=prepare_memory_ownership(dependency/'GXRuntime/include/core/cpu.h',
         donor/'cmake/composite',work/'recompcore-system/memory-ownership')
     head = subprocess.check_output(['git','-C',dependency,'rev-parse','HEAD'],text=True).strip()
@@ -486,7 +493,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise RuntimeError('Machine sources changed during compilation; rerun the build to verify the current candidate')
     if function_manifest and function_source_identity(directory, function_manifest)!=function_identity:
         raise RuntimeError('Function-native compile inputs changed during compilation')
-    if scheduler_inputs(dependency,scheduler,service_stack)!=scheduler_before:
+    if scheduler_inputs(dependency,scheduler,service_stack,firmware_services)!=scheduler_before:
         raise RuntimeError('Scheduler source inputs changed during compilation')
     if audio_inputs(dependency,dsp,bios,dsp_aot_dir,before)!=audio or any(digest(Path(path))!=sha for path,sha in derived_audio.items()):
         raise RuntimeError('Audio engine/catalog/input identity changed during compilation')
@@ -530,6 +537,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',
+            'gx_sync':'cooperative' if cooperative_vi else 'barrier',
             'firmware_blocks':firmware_blocks,
             'firmware_services':firmware_services,
             'firmware_gx_group':firmware_gx_group,
@@ -577,29 +585,27 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     return executable
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work-root', required=True)
-    parser.add_argument('--firmware-native', type=Path, required=True)
-    parser.add_argument('--apploader-native', type=Path)
-    parser.add_argument('--function-native-sources', type=Path,
-                        help='Build the host-function DOL and REL manifest produced by the title')
-    parser.add_argument('--jobs', type=int, default=2)
-    parser.add_argument('--quality',choices=('quick','release'),default='quick')
-    parser.add_argument('--development',action='store_true')
+# Title manifests declare these selections by the option names below, with
+# underscores (title.json build.selections). Paths, parallelism, quality and
+# the development profile belong to the build entry, never to a title.
+SELECTION_EXCLUDED=('work_root','firmware_native','apploader_native','function_native_sources','jobs',
+    'quality','development','dsp_aot_dir','bios','netplay','recomp_net_root','native_thp_video','title')
+
+
+def add_selection_arguments(parser):
     parser.add_argument('--cycle-cap',type=int,default=16384)
     parser.add_argument('--scheduler',choices=('immediate','lagged'),default='immediate',help='Build-time device scheduler; lagged is the unqualified HLE candidate')
     parser.add_argument('--xfb-memory',choices=('checked','protected'),default='checked',
         help='Observe retained XFB through checked CPU access or protected raw Windows views')
     parser.add_argument('--native-rel',choices=('checked','observed'),default='checked',help='Build-time REL validation/dispatch provider; observed requires a compatible native module')
     parser.add_argument('--sdk',choices=('hle','lle'),default='hle')
-    parser.add_argument('--title-math',action='store_true',help='Test the title module optional geometry/math provider')
+    parser.add_argument('--title-math',action=argparse.BooleanOptionalAction,default=False,help='Test the title module optional geometry/math provider')
     parser.add_argument('--memory-cache',choices=('watch','hash','visible'),default='hash')
     parser.add_argument('--gx-worker',choices=('threaded','synchronous'),default='threaded')
     parser.add_argument('--gx-sync',choices=('barrier','cooperative'),default='barrier')
-    parser.add_argument('--gx-one-copy',action='store_true',
+    parser.add_argument('--gx-one-copy',action=argparse.BooleanOptionalAction,default=False,
         help='Feed gather writes directly into guarded host-native command storage')
-    parser.add_argument('--gx-frame-packets',action='store_true',
+    parser.add_argument('--gx-frame-packets',action=argparse.BooleanOptionalAction,default=False,
         help='Queue GPU-owned display and texture copies together until the consuming frame or a real byte observer')
     parser.add_argument('--gx-copies',choices=('auto','eager','resident','streamed','composed','gpu-owned-display','gpu-owned'),default='auto')
     parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
@@ -612,36 +618,72 @@ def main():
     parser.add_argument('--firmware-access',choices=('checked','spans'),default='checked')
     parser.add_argument('--firmware-sampler',choices=('reference','native'),default='reference')
     parser.add_argument('--firmware-timing',choices=('strict','bounded'),default='strict',help='Experimental bounded native operations, with full guest-cycle charge and deferred interior events')
-    parser.add_argument('--persistent-geometry',action='store_true',
+    parser.add_argument('--persistent-geometry',action=argparse.BooleanOptionalAction,default=False,
         help='Retain GX geometry across frames using visible memory epochs')
-    parser.add_argument('--function-stack-spans',action='store_true',
-        help='Use one ordinary RAM admission check for each generated stack access span')
-    parser.add_argument('--compiled-surfaces',action='store_true',help='Compile geometry-only display lists into reusable host surfaces')
-    parser.add_argument('--direct-display-copy',action='store_true',
+    parser.add_argument('--function-stack-spans',action=argparse.BooleanOptionalAction,default=None,
+        help='One ordinary RAM admission check for each generated stack access span (default: on for function-native builds)')
+    parser.add_argument('--compiled-surfaces',action=argparse.BooleanOptionalAction,default=False,help='Compile geometry-only display lists into reusable host surfaces')
+    parser.add_argument('--direct-display-copy',action=argparse.BooleanOptionalAction,default=False,
                         help='Encode eager display copies directly from the resolved Aurora EFB')
     parser.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     parser.add_argument('--render-pipeline',choices=('auto','retail','packet'),default='auto',help='Native Aurora command/batch owner by default; packet is a legacy comparison')
     parser.add_argument('--firmware-cpu',choices=('reference','module'),default='reference')
     parser.add_argument('--graphics',choices=('aurora','software'),default='aurora',help='Build-selected graphics provider; software selects its synchronous eager group')
     parser.add_argument('--dsp',choices=('hle','aot','interpreter-development'),default='hle')
+    parser.add_argument('--native-pipeline',action=argparse.BooleanOptionalAction,default=False,help='Experimental consolidated draw and FIFO ingress provider')
+    parser.add_argument('--game-state',action=argparse.BooleanOptionalAction,default=False,help='Build current-build block-native checkpoints')
+    return parser
+
+
+def selection_keywords(args) -> dict:
+    """Map parsed selections onto build() keywords; one mapping for CLI and titles."""
+    copies=default_gx_copy_mode(args.graphics,args.gx_copies)
+    return dict(cycle_cap=args.cycle_cap,sdk_hle=args.sdk=='hle',title_math=args.title_math,
+        memory_watch=args.memory_cache=='watch',fifo_worker=args.gx_worker=='threaded',
+        gpu_visible_cache=args.memory_cache=='visible',cooperative_vi=args.gx_sync=='cooperative',
+        resident_xfb=copies in ('resident','streamed','composed'),graphics=args.graphics,dsp=args.dsp,
+        scheduler=args.scheduler,native_rel=args.native_rel,service_stack=args.service_stack,
+        streamed_copies=copies in ('streamed','composed'),firmware_blocks=args.firmware_blocks,
+        firmware_services=args.firmware_services,firmware_cpu=args.firmware_cpu,
+        composed_scanout=copies=='composed',copy_owner=args.copy_owner,gx_submission=args.gx_submission,
+        firmware_access=args.firmware_access,gx_completion=args.gx_completion,native_pipeline=args.native_pipeline,
+        firmware_gx_group=args.firmware_gx_group,firmware_timing=args.firmware_timing,
+        render_pipeline=args.render_pipeline,vertex_preparation=args.vertex_preparation,
+        firmware_sampler=args.firmware_sampler,compiled_surfaces=args.compiled_surfaces,
+        direct_display_copy=args.direct_display_copy,gpu_owned_display=copies=='gpu-owned-display',
+        protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=copies=='gpu-owned',
+        gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,
+        persistent_geometry=args.persistent_geometry,function_stack_spans=args.function_stack_spans,
+        game_state=args.game_state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--work-root', required=True)
+    parser.add_argument('--firmware-native', type=Path, required=True)
+    parser.add_argument('--apploader-native', type=Path)
+    parser.add_argument('--function-native-sources', type=Path,
+                        help='Build the host-function DOL and REL manifest produced by the title')
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--quality',choices=('quick','release'),default='quick')
+    parser.add_argument('--development',action='store_true')
     parser.add_argument('--dsp-aot-dir',type=Path,help='Private catalog with original parent preparation.json; required for AOT')
     parser.add_argument('--bios',type=Path,help='Original BIOS directory; required by floor DSP engines')
-    parser.add_argument('--native-pipeline',action='store_true',help='Experimental consolidated draw and FIFO ingress provider')
     parser.add_argument('--netplay',action='store_true',help='Build the shared Recomp Net delay-sync provider')
     parser.add_argument('--recomp-net-root',type=Path,help='Use a local Recomp Net checkout with startup profile negotiation')
     parser.add_argument('--native-thp-video', action='store_true', help='Use the host THP decoder at verified title call sites')
-    parser.add_argument('--game-state', action='store_true', help='Build current-build block-native checkpoints')
     parser.add_argument('--title',type=Path,help='Optional title-owned firmware provider manifest')
+    add_selection_arguments(parser)
     args = parser.parse_args()
-    args.gx_copies=default_gx_copy_mode(args.graphics,args.gx_copies)
     if args.title:
         from title_providers import configure
         configure(args.title)
     if args.jobs < 1: parser.error('jobs must be positive')
-    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
-        direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
+    print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,
+        dsp_aot_dir=args.dsp_aot_dir,bios=args.bios,function_native_sources=args.function_native_sources,
         build_type='Release' if args.quality=='release' else 'Debug',development=args.development,
-        function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,game_state=args.game_state))
+        netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,
+        **selection_keywords(args)))
 
 
 if __name__ == '__main__': main()

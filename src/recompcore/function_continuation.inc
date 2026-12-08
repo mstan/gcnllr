@@ -15,6 +15,7 @@ static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,
     dr_native_publish_frame(native);
     GcnNativeMachine* m=native->host;
     ++m->native_misses;
+    GCN_DEV(dev_miss_begin(m,site,target,(u32)reason));
     if(reason==DR_NATIVE_MISS_INSTRUCTION)++m->unsupported_instructions;
     if(m->native_misses<=32)fprintf(stderr,"[system-function-native] interpreter-continuation site=%08X target=%08X reason=%u\n",site,target,(unsigned)reason);
 #if GCNLLR_QA_STOP_ON_MISS
@@ -32,6 +33,10 @@ static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,
 
 static _Noreturn void function_exception_fallback(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
+#if GCNLLR_DEVELOPMENT
+    dr_native_publish_frame(native);
+    dev_exception(m,GCN_EXCEPTION_NATIVE_FALLBACK,m->cpu->pc,native->gpr[1],native->gpr[3],native->lr);
+#endif
     if(pc==native->instruction_pc && native->instructions)--native->instructions;
     function_fallback(native,pc,m->cpu->pc,DR_NATIVE_MISS_TARGET);
 }
