@@ -193,11 +193,12 @@ compatibility does not.
 
 ## Diagnostics and qualification
 
-The existing newline-delimited localhost JSON interface is compiled only into
-development, coverage QA or explicitly named private-review builds. It starts
-only for an explicit nonzero control port. Ordinary players contain no listener;
-private reviews can include controls while keeping development rings off. Release
-packaging rejects private-review builds and listener-bearing executables. The accuracy floor uses `{"id":1,"cmd":"ping"}`.
+The existing newline-delimited localhost TCP interface is compiled and linked
+only when `GCNLLR_DEVELOPMENT=ON`. It starts only for an explicit nonzero control
+port. Ordinary players and owner reviews without development enabled contain
+no listener; QA selection and review packaging alone do not enable it. Reviews
+that need controls use optimized development builds and are never publishable.
+Release packaging rejects development builds and listener-bearing executables. The accuracy floor uses `{"id":1,"cmd":"ping"}`.
 Useful floor commands include `get_registers`, `read_ram`, `screenshot`,
 `set_input`, `execution_state`, `rtc_state`, `audio_state`, `present_state`, `xfb_pub_count`,
 `mmio_dump`, `event_dump`, `pc_seen`, `checkpoint_arm`, `checkpoint_resume`,

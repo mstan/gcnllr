@@ -6,9 +6,10 @@ Missing native CPU instructions, entries or changed live code continue through
 the counted interpreter, then return at a verified native function. Function
 ABI 5 publishes the complete register bank and checks each live function;
 regenerate DOL and REL sources together. Ordinary player builds contain no
-localhost control listener, diagnostic histories or cost rings. Development
-and coverage QA builds may include the listener. An explicitly selected private
-review build can include controls without development rings; it cannot be released.
+localhost control listener, diagnostic histories or cost rings. Only
+`GCNLLR_DEVELOPMENT=ON` compiles TCP controls; selecting coverage QA or private
+review packaging alone does not enable them. Control-driven owner reviews use
+optimized development builds and cannot be released.
 Windows launchers include everything needed to start a prepared title.
 The [GameCube Menu title](https://github.com/mstan/gamecube-menu-recomp) owns
 the IPL-specific provider hooks and development routes. It uses the same
@@ -20,10 +21,10 @@ FIRMWARE --work-root WORK --cache SHARED_CACHE`. The engine owns preparation,
 source fetching and compilation. Add `--quality release` for optimized output;
 `package --work-root WORK --output OUTPUT` stages the title. `add --output NEW`
 creates a title from supplied profile data and the engine template. Developer
-reviews add `build --quality release --review-controls` and use
-`package --purpose review`; the native runtime is named
-`gcnllr-native-reset-review.exe`. Release packaging rejects this build kind and
-listener-bearing executables, including older receipts that omit its flag.
+reviews that need TCP controls add `build --quality release --development` and
+use `package --purpose review`. Release packaging rejects development builds
+and listener-bearing executables. Review packaging also rejects a legacy TCP
+review binary that was not compiled as a development build.
 
 Aurora builds default to the existing GPU-owned display path, independent of
 netplay. Explicit eager/reference builds remain available. A function-native

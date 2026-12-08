@@ -17,14 +17,16 @@ def require_player_build(configuration,executable,*,purpose='release'):
         raise ValueError('Packaging requires an optimized Release build')
     if configuration.get('execution_profile')!='player' or 'qa' in executable.name.lower() or configuration.get('qa_stop_on_miss'):
         raise ValueError('QA runtimes cannot be released')
+    # Inspect only the concrete listener's literals, never original game bytes.
+    payload=executable.read_bytes()
+    listener=any(marker in payload for marker in LISTENER_MARKERS)
+    legacy_controls=configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review'
+    if (listener or legacy_controls) and configuration.get('development') is not True:
+        raise ValueError('TCP controls require a development build, including private reviews')
     if purpose=='release':
         if configuration.get('development') is not False:
             raise ValueError('Release packaging requires a player build with development disabled')
-        if configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review':
-            raise ValueError('Private review runtimes cannot be released')
-        # These are the concrete listener's literals, not a game-data scan.
-        payload=executable.read_bytes()
-        if any(marker in payload for marker in LISTENER_MARKERS):
+        if listener:
             raise ValueError('Release executable contains the private debug listener')
 
 def release_paths(title,work,output,receipt):

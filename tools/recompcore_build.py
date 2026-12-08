@@ -284,7 +284,7 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,review_controls:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool=False,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
@@ -460,8 +460,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
     configure.append('-DGCNLLR_NATIVE_THP_VIDEO='+('ON' if native_thp_video else 'OFF'))
     configure.append('-DGCNLLR_GAME_STATE='+('ON' if game_state else 'OFF'))
-    configure += ['-DCMAKE_BUILD_TYPE='+build_type,'-DGCNLLR_DEVELOPMENT='+('ON' if development else 'OFF'),
-                  '-DGCNLLR_REVIEW_CONTROLS='+('ON' if review_controls else 'OFF')]
+    configure += ['-DCMAKE_BUILD_TYPE='+build_type,'-DGCNLLR_DEVELOPMENT='+('ON' if development else 'OFF')]
     configure.extend(('-DGCNLLR_RECOMP_NETPLAY='+('ON' if netplay else 'OFF'),
                       '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
     if function_manifest:
@@ -495,8 +494,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         for name,sha in {**native_gx_before['inputs'],**native_gx_before['outputs']}.items():
             if digest(Path(name))!=sha:raise RuntimeError('Native GX source changed during compilation: '+name)
     execution_profile=next((line.split('=',1)[1] for line in (directory/'CMakeCache.txt').read_text().splitlines() if line.startswith('GCNLLR_EXECUTION_PROFILE:')),'unknown')
-    build_kind='qa' if execution_profile=='qa-stop-on-miss' else 'development' if development else 'private-review' if review_controls else 'player'
-    executable = directory/('gcnllr-system/gcnllr-native-reset'+('-qa' if execution_profile=='qa-stop-on-miss' else '-review' if review_controls else '')+'.exe')
+    build_kind='qa' if execution_profile=='qa-stop-on-miss' else 'development' if development else 'player'
+    executable = directory/('gcnllr-system/gcnllr-native-reset'+('-qa' if execution_profile=='qa-stop-on-miss' else '')+'.exe')
     if not executable.is_file(): raise FileNotFoundError(executable)
     runtime = copy_runtime(directory,executable.parent,graphics)
     write_json(work/'recompcore-system/native-build.json',{
@@ -513,7 +512,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
-            'build_type':build_type,'development':development,'review_controls':review_controls,
+            'build_type':build_type,'development':development,
             'build_kind':build_kind,'execution_profile':execution_profile,
             'function_stack_spans':function_stack_spans,
             'native_thp_video':native_thp_video,
@@ -588,7 +587,6 @@ def main():
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--quality',choices=('quick','release'),default='quick')
     parser.add_argument('--development',action='store_true')
-    parser.add_argument('--review-controls',action='store_true',help='Build a private review runtime with localhost controls')
     parser.add_argument('--cycle-cap',type=int,default=16384)
     parser.add_argument('--scheduler',choices=('immediate','lagged'),default='immediate',help='Build-time device scheduler; lagged is the unqualified HLE candidate')
     parser.add_argument('--xfb-memory',choices=('checked','protected'),default='checked',
@@ -642,7 +640,7 @@ def main():
     if args.jobs < 1: parser.error('jobs must be positive')
     print(build(work_root(args.work_root), args.firmware_native, args.jobs,args.apploader_native,args.cycle_cap,args.sdk=='hle',args.title_math,args.memory_cache=='watch',args.gx_worker=='threaded',args.memory_cache=='visible',args.gx_sync=='cooperative',args.gx_copies in ('resident','streamed','composed'),args.graphics,args.dsp,args.dsp_aot_dir,args.bios,args.scheduler,args.native_rel,args.service_stack,args.gx_copies in ('streamed','composed'),args.firmware_blocks,args.firmware_services,args.firmware_cpu,args.gx_copies=='composed',args.copy_owner,args.gx_submission,args.firmware_access,args.gx_completion,args.native_pipeline,args.firmware_gx_group,args.firmware_timing,args.render_pipeline,args.vertex_preparation,args.firmware_sampler,args.compiled_surfaces,
         direct_display_copy=args.direct_display_copy,gpu_owned_display=args.gx_copies=='gpu-owned-display',protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=args.gx_copies=='gpu-owned',gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,function_native_sources=args.function_native_sources,persistent_geometry=args.persistent_geometry,
-        build_type='Release' if args.quality=='release' else 'Debug',development=args.development,review_controls=args.review_controls,
+        build_type='Release' if args.quality=='release' else 'Debug',development=args.development,
         function_stack_spans=args.function_stack_spans,netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,game_state=args.game_state))
 
 

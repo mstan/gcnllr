@@ -39,10 +39,12 @@ the actual native and interpreted work; zero fallback is not a player gate.
 `GCNLLR_EXECUTION_PROFILE=qa-stop-on-miss` builds the separately named
 `gcnllr-native-reset-qa` coverage product. Player products have no runtime
 stop-on-miss control. `GCNLLR_DEVELOPMENT=ON` builds diagnostic and cost/history rings; they are off
-in player builds. The localhost control transport is linked only in development,
-coverage QA or explicitly selected private-review products, and starts only for
-an explicitly selected port. Ordinary players link none of it; release
-packaging rejects private-review builds and listener-bearing executables. The current emitter is salvaged DolRecomp code,
+in player builds. The TCP transport is compiled and linked only when
+`GCNLLR_DEVELOPMENT=ON`, and starts only for an explicitly selected port. QA
+selection and review packaging do not enable it. Control-driven owner reviews
+use optimized development builds and are never publishable. Ordinary players
+link none of it; release packaging rejects development builds and
+listener-bearing executables. The current emitter is salvaged DolRecomp code,
 including its disclosed ancestry; it is a replaceable CPU compiler component,
 not adoption of a ModernGekko runtime architecture. Aurora supplies native
 graphics/host services and does not supply a PowerPC CPU compiler.
