@@ -42,11 +42,21 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_VERSION VERSION_GRE
 endif()
 if(WIN32)
   target_compile_definitions(gGCNIPL_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
-  foreach(_symbol ppc_set_mem_write_journal ppc_guest_alias_clear ppc_guest_alias_add ppc_guest_alias_add_shared
+  set(_core_exports ppc_set_mem_write_journal ppc_guest_alias_clear ppc_guest_alias_add ppc_guest_alias_add_shared
       ppc_guest_alias_get_storage ppc_guest_alias_remove ppc_guest_alias_resolve)
-    target_link_options(gGCNIPL_recomp PRIVATE "LINKER:/EXPORT:${_symbol}")
-  endforeach()
-  target_link_options(gGCNIPL_recomp PRIVATE "LINKER:/MAP:${CMAKE_BINARY_DIR}/native.map")
+  if(MINGW)
+    # GNU ld exports the dllexport entries plus this definition file; the
+    # module carries its own libgcc so it adds no runtime library to the host.
+    list(JOIN _core_exports "\n  " _export_lines)
+    file(WRITE "${CMAKE_BINARY_DIR}/core-exports.def" "EXPORTS\n  ${_export_lines}\n")
+    target_sources(gGCNIPL_recomp PRIVATE "${CMAKE_BINARY_DIR}/core-exports.def")
+    target_link_options(gGCNIPL_recomp PRIVATE -static-libgcc "LINKER:-Map=${CMAKE_BINARY_DIR}/native.map")
+  else()
+    foreach(_symbol IN LISTS _core_exports)
+      target_link_options(gGCNIPL_recomp PRIVATE "LINKER:/EXPORT:${_symbol}")
+    endforeach()
+    target_link_options(gGCNIPL_recomp PRIVATE "LINKER:/MAP:${CMAKE_BINARY_DIR}/native.map")
+  endif()
   file(GLOB _core_sources "${_runtime}/src/core/cpu*.c")
   set_property(SOURCE ${_core_sources} APPEND PROPERTY COMPILE_OPTIONS
     -include "${_donor}/../../windows/compat/bw_getenv_cache.h")

@@ -50,6 +50,24 @@ show as built, and records `selections` (declared and honoured) in the title
 receipt. Packaging refuses a runtime whose receipt differs from the current
 declaration. Selections never change generated guest code.
 
+`firmware_cpu: "module"` also builds the BIOS CPU module
+(`tools/firmware_cpu_build.py`) with the same native toolchain as the host,
+MinGW-w64 GCC on Windows. `firmware_blocks` selects its block provider;
+`firmware_services: "module-native"` adds the local SDK/GX service group and
+`"native-gx-inline"` the inline GX callers. The receipt names the module, the
+package ships it, and the build fails if the module differs from those
+selections. A module is reused only while all of its recorded inputs match.
+The module compiles the complete firmware generation: stage two and exception
+vectors from a real reset boot. The title build derives it from the player's
+own IPL. The reference machine (`tools/reference_build.py`) runs that reset
+headlessly, with no window, audio device, controller or network. It runs once
+to the BS1-to-BS2 handoff and once until the firmware installs its system-call
+vector. Each run ends on that condition and fails if the condition is not met
+within its guest-block ceiling. The capture needs `dsp_rom.bin` and
+`dsp_coef.bin` beside `ipl.bin`, because the reference machine runs the real
+DSP. It is cached by IPL hash, recorded under `firmware_capture` in the title
+receipt and never committed.
+
 The default CMake product is `player`; the maintained LLE floor is explicitly
 `-DGCNLLR_PROFILE=lle` (`tools/gcnllr.py build-lle` for its existing CLI).
 Native services, compiled guest code and interpreted fallback have distinct

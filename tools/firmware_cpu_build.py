@@ -35,9 +35,12 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
     expected=next(row['sha'] for row in lock['dependencies'] if row['id']=='recompcore')
     if subprocess.check_output(['git','-C',str(dependency),'rev-parse','HEAD'],text=True).strip()!=expected:
         raise ValueError('RecompCore differs from its pin')
+    # The shared native toolchain (MinGW-w64 GCC on Windows) builds the module,
+    # as it builds the host that loads it; CC may name another GNU/Clang C compiler.
     env=compiler_environment(work);cmake=shutil.which('cmake',path=env['PATH'])
-    cc=shutil.which('clang',path=env['PATH']);ninja=shutil.which('ninja',path=env['PATH'])
-    if not all((cmake,cc,ninja)):raise ValueError('The supported CMake/Clang/Ninja tools are required')
+    cc=shutil.which(env.get('CC','cc'),path=env['PATH']);ninja=shutil.which('ninja',path=env['PATH'])
+    if not all((cmake,cc,ninja)):raise ValueError('The supported CMake, GNU/Clang C compiler and Ninja tools are required')
+    clang=Path(cc).stem.lower().startswith('clang')
     out.mkdir(parents=True);generated=out/'generated'
     memory=prepare_memory(runtime/'include/core/cpu.h',donor/'cmake/composite',out/'memory')
     proof=prepare(firmware,generated,sorted(p.name for p in (firmware/'chunks').glob('*.c')),runtime,
@@ -69,7 +72,8 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
              '-DGCNLLR_NATIVE_MEMORY_INCLUDE='+str(out/'memory/include')]
     command+=['-DGCNLLR_LOCAL_FIRMWARE_SERVICES='+('ON' if local_services else 'OFF')]
     if local_services:command+=['-DGCNLLR_FIRMWARE_PROVIDER_DIR='+str(__import__('title_providers').root()),'-DGCNLLR_LOCAL_SERVICES_DIR='+str(out/'local-services'),'-DGCNLLR_FIRMWARE_GENERATED='+str(generated)]
-    if env.get('OS')=='Windows_NT':command+=['-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
+    # Clang's Windows driver links with lld-link; MinGW GCC uses its own linker.
+    if env.get('OS')=='Windows_NT' and clang:command+=['-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
     run(command,env=env,log=out/'configure.log')
     if local_services:
         run([cmake,'--build',directory,'--target','gcnllr_local_firmware_services','--parallel',str(jobs)],env=env,log=out/'local-services-build.log')
