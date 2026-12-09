@@ -18,6 +18,31 @@ def validate_lowmem(data: bytes) -> None:
         raise ValueError("IPL did not install a valid low-memory syscall vector")
 
 
+# The reset capture's guest-progress ceiling: the number of executed guest
+# blocks (not time) after which a run that has not met its completion
+# condition is reported as a failure. Both capture runs stop on their own
+# condition long before it; the earlier recipe ran to this ceiling.
+CAPTURE_BLOCK_CEILING = 5000000
+HANDOFF_STOP = "gcn dispatch: stopped at BS1->BS2 handoff by GCN_STOP_AT_BS1_HANDOFF"
+VECTORS_STOP = "gcn dispatch: stopped after the system-call vector was installed by GCN_STOP_AT_VECTORS"
+
+
+def headless_capture_environment(base: dict) -> dict:
+    """No window, audio device, controller, debugger, snapshot or pacing."""
+    env = {name: value for name, value in base.items()
+           if not name.startswith(("GCN_DEBUG", "GCN_SNAPSHOT", "GCN_COSIM", "GCN_THROTTLE", "GCN_TRIGGER",
+                                   "GCN_GL", "GCN_VULKAN", "GCN_SRAM", "GCN_CARD", "SDL_"))}
+    env.update(GCN_WINDOW="0", GCN_AUDIO="0", GCN_GX_BACKEND="software")
+    return env
+
+
+def require_stop(log: Path, line: str, condition: str) -> None:
+    text = log.read_text(encoding="utf-8", errors="replace")
+    if line not in text:
+        raise ValueError(f"The reset capture did not reach {condition} within {CAPTURE_BLOCK_CEILING} guest blocks; "
+                         f"see {log}")
+
+
 def validate_handoff(data: bytes, descrambled: bytes) -> None:
     length = 0x16FFE0
     if len(data) < length or data[:length] != descrambled[0x820:0x820 + length]:
@@ -185,12 +210,15 @@ class ReferenceBuild:
                 raise ValueError(f"Expected {name}: {size} bytes in {bios}")
         inputs = {name: digest(bios / name) for name in ("ipl.bin", "dsp_rom.bin", "dsp_coef.bin")}
         compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
-        identity = {"firmware": inputs, "compiler": digest(compiler), "bootstrap_version": 1}
+        identity = {"firmware": inputs, "compiler": digest(compiler), "bootstrap_version": 2,
+                    "capture": {"ceiling_blocks": CAPTURE_BLOCK_CEILING, "stops": [HANDOFF_STOP, VECTORS_STOP]}}
         stamp = self.base / "ipl.json"
         if stamp.is_file():
             previous = json.loads(stamp.read_text())
             generated = Path(previous["generated"])
-            if previous.get("identity") == identity and (generated / "generated.h").is_file():
+            captures = previous.get("captures", {})
+            if (previous.get("identity") == identity and (generated / "generated.h").is_file() and captures and
+                    all(Path(name).is_file() and digest(Path(name)) == sha for name, sha in captures.items())):
                 from prepare_vectors import prepare
                 compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
                 prepare(self.work, compiler, generated.parents[1] / "lowmem.bin", self.jobs,bios_only=True)
@@ -213,21 +241,25 @@ class ReferenceBuild:
         self.configure(bootstrap, bootstrap=True)
         self.compile("gcn_boot")
         handoff = generation / "handoff.bin"
-        env = dict(self.env, GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(descrambled),
-                   GCN_STOP_AT_BS1_HANDOFF="1", GCN_WINDOW="0", GCN_AUDIO="0",
+        env = dict(headless_capture_environment(self.env), GCN_BOOT_BS1="1", GCN_BS1_REFERENCE=str(descrambled),
+                   GCN_STOP_AT_BS1_HANDOFF="1",
                    GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
-                   GCN_MEM_DUMP=f"0x81300000:0x1B0000:{handoff}", GCN_GX_BACKEND="software",
+                   GCN_MEM_DUMP=f"0x81300000:0x1B0000:{handoff}",
                    GCN_INTERP_JOURNAL=str(generation / "bootstrap-misses.jsonl"))
-        self.command("true-reset-handoff", [self.runner, bios / "ipl.bin", "5000000"], env)
+        self.command("true-reset-handoff", [self.runner, bios / "ipl.bin", str(CAPTURE_BLOCK_CEILING)], env)
+        require_stop(self.logs / "true-reset-handoff.log", HANDOFF_STOP, "the BS1 to BS2 handoff")
         validate_handoff(handoff.read_bytes(), descrambled.read_bytes())
         # The real reset boot installed stage two. Run it until it has installed
         # the exception vectors; never supply synthetic low-memory handlers.
         postdma, lowmem = generation / "postdma.bin", generation / "lowmem.bin"
         env.pop("GCN_STOP_AT_BS1_HANDOFF")
+        env["GCN_STOP_AT_VECTORS"] = "1"
         env["GCN_MEM_DUMP"] = f"0x81200000:0x270000:{postdma};0x80000000:0x3000:{lowmem}"
-        # A bounded bootstrap may stop at the first exception; validate actual
-        # captured code and vectors rather than treating its status as success.
-        self.command("true-reset-vectors", [self.runner, bios / "ipl.bin", "5000000"], env, allow_failure=True)
+        # The run ends when the firmware has installed its system-call vector,
+        # its last exception vector; then the code and vectors are captured.
+        self.command("true-reset-vectors", [self.runner, bios / "ipl.bin", str(CAPTURE_BLOCK_CEILING)], env,
+                     allow_failure=True)
+        require_stop(self.logs / "true-reset-vectors.log", VECTORS_STOP, "system-call vector installation")
         validate_lowmem(lowmem.read_bytes())
         actual_stage2 = postdma.read_bytes()[0x100000:0x100004]
         if actual_stage2 != handoff.read_bytes()[:4]:
@@ -235,7 +267,11 @@ class ReferenceBuild:
         generated = self.generate(postdma, generation / "complete", "0x81200000", "0x81200150",
                                   [("0x80000000", lowmem), ("0xFFF00100", bs1)])
         write_json(stamp, {"identity": identity, "generated": str(generated),
-                           "real_bs1_dma": "passed", "installed_syscall_vector": "passed"})
+                           "real_bs1_dma": "passed", "installed_syscall_vector": "passed",
+                           "runner": {"path": str(self.runner), "sha256": digest(self.runner)},
+                           "captures": {str(path): digest(path) for path in (handoff, postdma, lowmem)},
+                           "logs": {str(self.logs / name): digest(self.logs / name)
+                                    for name in ("true-reset-handoff.log", "true-reset-vectors.log")}})
         from prepare_vectors import prepare
         compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
         prepare(self.work, compiler, lowmem, self.jobs,bios_only=True)

@@ -59,16 +59,51 @@ def _module_current(built,options):
     except (OSError,KeyError,TypeError,ValueError):
         return False
 
+def complete_firmware(cache,bios,jobs,donor_compiler,descrambler):
+    """Derive the complete firmware generation from the player's own IPL.
+
+    The reference machine runs a real reset of that IPL headlessly (no window,
+    audio device, controller or network): once to the BS1-to-BS2 handoff and
+    once until the firmware installs its system-call vector. Each run ends on
+    that completion condition and fails if it is not reached within the
+    capture's guest-block ceiling. The stage two and vectors it captured are
+    then compiled with the ROM sections. Everything stays in the build cache,
+    keyed by the IPL; nothing derived from it is committed."""
+    from reference_build import ReferenceBuild
+    from recompcore_firmware import prepare as prepare_firmware
+    directory=bios if bios.is_dir() else bios.parent
+    missing=[name for name in ('ipl.bin','dsp_rom.bin','dsp_coef.bin') if not (directory/name).is_file()]
+    if missing:
+        raise ValueError('firmware_cpu=module captures a real reset boot on the reference machine, which needs '+
+            ', '.join(missing)+' in '+str(directory))
+    ipl=directory/'ipl.bin'
+    root=cache/'firmware-capture'/('ipl-'+digest(ipl)[:16])
+    reference=ReferenceBuild(root,jobs,vulkan=False,coverage=True)
+    reference.configure()
+    reference.command('capture-tools',[reference.cmake,'--build',reference.build,'--parallel',jobs,
+        '--target','dolrecomp','ipl_descramble'])
+    reference.firmware(directory,link=False)
+    proof=root/'reference/ipl.json'
+    stamp=json.loads(proof.read_text(encoding='utf-8'))
+    captured=Path(stamp['generated']).resolve().parents[1]
+    generated=prepare_firmware(cache,ipl,donor_compiler,descrambler,post_dma=captured/'postdma.bin',
+        vectors=captured/'lowmem.bin',bootstrap_receipt=proof,jobs=jobs)
+    record={'inputs':stamp['identity']['firmware'],'receipt':{'path':str(proof),'sha256':digest(proof)},
+        'runner':stamp['runner'],'captures':stamp['captures'],'logs':stamp['logs'],
+        'bound':stamp['identity']['capture'],
+        'generation':{'path':str(generated),'stamp_sha256':digest(generated.parents[1]/'firmware-native.json')}}
+    return generated,record
+
 def require_complete_firmware(firmware):
     """The BIOS CPU module compiles the complete firmware: ROM sections plus the
     stage two and exception vectors a real reset boot installs. Fail before any
-    host build when only the ROM-section generation is available."""
+    host build if a supplied --firmware-native generation lacks them."""
     from recompcore_build import firmware_identity
     stage=firmware_identity(firmware).get('stage')
     if stage!='complete':
         raise ValueError('Title build selection firmware_cpu=module needs the complete firmware generation '
             '(post-DMA stage two and exception vectors captured from a real reset boot); this build has the '+
-            str(stage)+' generation. Pass a complete generation with --firmware-native.')
+            str(stage)+' generation.')
 
 def build_firmware_module(work,firmware,jobs,options):
     """Build the BIOS CPU module with the shared native toolchain; return its receipt."""
@@ -80,7 +115,33 @@ def build_firmware_module(work,firmware,jobs,options):
     return firmware_cpu_build.build(work,firmware,root/'module-src',root/'module-build',jobs,
         options['blocks'],options['native_gx_inline'],options['local_services'])
 
-def verify_firmware_module(built,options,host):
+# Exports the host's module loader requires of a BIOS CPU module
+# (src/recompcore/module.c); local services add their service table.
+MODULE_EXPORTS=('staticrecomp_get_module','gcnllr_firmware_module_v2','bluewake_set_edge_service',
+    'bluewake_composite_guest_cpu','bluewake_composite_guest_mem1','bluewake_composite_set_gather_pipe',
+    'bluewake_composite_set_gather_pipe_bytes','gcnllr_module_memory_v1','gcnllr_module_memory_mode_v1')
+
+def module_exports(binary):
+    """Names the native module exports, read with the shared toolchain's binutils."""
+    env,_=select(environment(Path(binary).parent))
+    if os.name=='nt':
+        tool=shutil.which('objdump',path=env['PATH'])
+        if not tool:raise RuntimeError('The shared toolchain has no objdump to verify module exports')
+        text=subprocess.run([tool,'-p',str(binary)],capture_output=True,text=True,check=True).stdout
+        table=text.split('[Ordinal/Name Pointer] Table',1)
+        if len(table)!=2:raise ValueError('The native module has no export table')
+        names=set()
+        for line in table[1].splitlines()[1:]:
+            parts=line.split()
+            if parts and parts[0].startswith('['):names.add(parts[-1])
+            elif names:break
+        return names
+    tool=shutil.which('nm',path=env['PATH'])
+    if not tool:raise RuntimeError('The shared toolchain has no nm to verify module exports')
+    text=subprocess.run([tool,'-D','--defined-only',str(binary)],capture_output=True,text=True,check=True).stdout
+    return {line.split()[-1] for line in text.splitlines() if line.strip()}
+
+def verify_firmware_module(built,options,host,firmware=None):
     """The module must be the provider the declared selections and host require."""
     value=json.loads(Path(built).read_text(encoding='utf-8'))
     configuration=value['configuration']
@@ -91,7 +152,18 @@ def verify_firmware_module(built,options,host):
         raise ValueError('The BIOS CPU module differs from the declared firmware selections: %r'%actual)
     if host['configuration'].get('firmware_cpu')!='module' or host['configuration'].get('firmware_blocks')!=options['blocks']:
         raise ValueError('The native host was not built for the BIOS CPU module')
-    return {'receipt':str(built),'sha256':value['sha256'],**expected}
+    if firmware is not None:
+        from recompcore_build import firmware_identity
+        source=firmware_identity(firmware)
+        hosted=host.get('firmware',{})
+        keys=('ipl','post_dma','vectors')
+        if (source.get('stage')!='complete' or hosted.get('stage')!='complete' or
+            any(source['identity'].get(key)!=hosted.get('identity',{}).get(key) for key in keys)):
+            raise ValueError('The native host and BIOS CPU module were built from different firmware generations')
+    required=set(MODULE_EXPORTS)|({'gcnllr_firmware_services_v1'} if options['local_services'] else set())
+    missing=sorted(required-module_exports(value['module']))
+    if missing:raise ValueError('The BIOS CPU module lacks required exports: '+', '.join(missing))
+    return {'receipt':str(built),'sha256':value['sha256'],'exports_checked':sorted(required),**expected}
 
 def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,selections=None):
     import title_generation
@@ -108,7 +180,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     declared=title_selections.declared(profile)
     selections={**declared,**overridden}
     generation=title_selections.generation(profile,selections)
-    module_options=None
+    module_options=None;capture=None
     if recipe in ('function-native','firmware-native'):
         keywords=title_selections.host_keywords(selections)
         # firmware_cpu=module: this script builds the BIOS CPU module too.
@@ -133,6 +205,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
             profile['annotation_repository'],profile['annotation_commit'])
         functions=title_generation.native_functions(work,compiler,annotations,**generation)
         donor_compiler=build_donor_compiler(cache,jobs)
+        if module_options and not firmware:
+            firmware,capture=complete_firmware(cache,bios,jobs,donor_compiler,descrambler)
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
@@ -154,6 +228,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         if digest(original)!=profile['input']['sha256'] or original.stat().st_size!=profile['input']['size']:
             raise ValueError('Choose the supported original GameCube IPL')
         donor_compiler=build_donor_compiler(cache,jobs)
+        if module_options and not firmware:
+            firmware,capture=complete_firmware(cache,bios,jobs,donor_compiler,descrambler)
         firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         build_host(work,firmware,jobs,bios=bios,
@@ -182,7 +258,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt['selections']=title_selections.receipt(declared,
         title_selections.verify(selections,host_receipt,generated),generation,overridden)
     if module_options:
-        receipt['selections']['firmware_module']=verify_firmware_module(receipt['native_module'],module_options,host_receipt)
+        receipt['selections']['firmware_module']=verify_firmware_module(receipt['native_module'],module_options,host_receipt,firmware)
+        if capture:receipt['firmware_capture']=capture
     elif receipt.get('native_module'):
         raise ValueError('A BIOS CPU module was produced without firmware_cpu=module')
     from shared_tools import ROOT as shared_tool_root

@@ -69,9 +69,17 @@ class FirmwareModuleSelection(unittest.TestCase):
         configuration = {'firmware_cpu': 'module', 'firmware_blocks': 'behaviour',
                          'native_gx_inline': True, 'local_services': True}
         host = {'configuration': {'firmware_cpu': 'module', 'firmware_blocks': 'behaviour'}}
+        exports = set(title_build.MODULE_EXPORTS) | {'gcnllr_firmware_services_v1'}
+        original = title_build.module_exports
+        self.addCleanup(setattr, title_build, 'module_exports', original)
+        title_build.module_exports = lambda binary: exports
         with tempfile.TemporaryDirectory() as directory:
             built, _ = self._module(Path(directory), configuration)
             result = title_build.verify_firmware_module(built, options, host)
+            title_build.module_exports = lambda binary: exports - {'gcnllr_firmware_services_v1'}
+            with self.assertRaisesRegex(ValueError, 'gcnllr_firmware_services_v1'):
+                title_build.verify_firmware_module(built, options, host)
+            title_build.module_exports = lambda binary: exports
             self.assertEqual(result['firmware_blocks'], 'behaviour')
             self.assertTrue(result['local_services'])
             with self.assertRaises(ValueError):
@@ -81,6 +89,24 @@ class FirmwareModuleSelection(unittest.TestCase):
             Path(json.loads(built.read_text())['module']).write_bytes(b'changed')
             with self.assertRaises(ValueError):
                 title_build.verify_firmware_module(built, options, host)
+
+
+class ResetCapture(unittest.TestCase):
+    def test_headless_environment(self):
+        import reference_build
+        env = reference_build.headless_capture_environment({'PATH': 'p', 'GCN_DEBUG_PORT': '9000', 'GCN_WINDOW': '1',
+            'GCN_AUDIO': '1', 'GCN_SNAPSHOT_SAVE': 'x', 'SDL_AUDIODRIVER': 'wasapi', 'GCN_THROTTLE': '1'})
+        self.assertEqual(env, {'PATH': 'p', 'GCN_WINDOW': '0', 'GCN_AUDIO': '0', 'GCN_GX_BACKEND': 'software'})
+
+    def test_capture_requires_its_completion_line(self):
+        import reference_build
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'run.log'
+            log.write_text('--- stopped ---\n  reason      : block budget reached\n')
+            with self.assertRaisesRegex(ValueError, 'system-call vector installation'):
+                reference_build.require_stop(log, reference_build.VECTORS_STOP, 'system-call vector installation')
+            log.write_text(reference_build.VECTORS_STOP + ' (blocks=12288)\n')
+            reference_build.require_stop(log, reference_build.VECTORS_STOP, 'system-call vector installation')
 
 
 if __name__ == '__main__':
