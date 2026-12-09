@@ -26,6 +26,18 @@ class FirmwareModuleSelection(unittest.TestCase):
         self.assertEqual(title_build.firmware_module_options(keywords(firmware_services='sdk', firmware_blocks='reference')),
                          {'blocks': 'reference', 'native_gx_inline': False, 'local_services': False})
 
+    def test_module_needs_the_complete_firmware_generation(self):
+        import recompcore_build
+        original = recompcore_build.firmware_identity
+        try:
+            recompcore_build.firmware_identity = lambda path: {'stage': 'rom-sections'}
+            with self.assertRaisesRegex(ValueError, 'complete firmware generation'):
+                title_build.require_complete_firmware(Path('generated'))
+            recompcore_build.firmware_identity = lambda path: {'stage': 'complete'}
+            title_build.require_complete_firmware(Path('generated'))
+        finally:
+            recompcore_build.firmware_identity = original
+
     def _module(self, root, configuration):
         binary = root / 'gcnllr-bios-cpu.dll'
         binary.write_bytes(b'module')

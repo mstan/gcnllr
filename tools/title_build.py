@@ -59,6 +59,17 @@ def _module_current(built,options):
     except (OSError,KeyError,TypeError,ValueError):
         return False
 
+def require_complete_firmware(firmware):
+    """The BIOS CPU module compiles the complete firmware: ROM sections plus the
+    stage two and exception vectors a real reset boot installs. Fail before any
+    host build when only the ROM-section generation is available."""
+    from recompcore_build import firmware_identity
+    stage=firmware_identity(firmware).get('stage')
+    if stage!='complete':
+        raise ValueError('Title build selection firmware_cpu=module needs the complete firmware generation '
+            '(post-DMA stage two and exception vectors captured from a real reset boot); this build has the '+
+            str(stage)+' generation. Pass a complete generation with --firmware-native.')
+
 def build_firmware_module(work,firmware,jobs,options):
     """Build the BIOS CPU module with the shared native toolchain; return its receipt."""
     import firmware_cpu_build
@@ -123,6 +134,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         functions=title_generation.native_functions(work,compiler,annotations,**generation)
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
+        if module_options:require_complete_firmware(firmware)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
@@ -143,6 +155,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
             raise ValueError('Choose the supported original GameCube IPL')
         donor_compiler=build_donor_compiler(cache,jobs)
         firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
+        if module_options:require_complete_firmware(firmware)
         build_host(work,firmware,jobs,bios=bios,
             build_type='Release' if quality=='release' else 'Debug',development=development,**keywords)
         host=work/'recompcore-system/native-build.json'

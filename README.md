@@ -57,6 +57,9 @@ MinGW-w64 GCC on Windows. `firmware_blocks` selects its block provider;
 `"native-gx-inline"` the inline GX callers. The receipt names the module, the
 package ships it, and the build fails if the module differs from those
 selections. A module is reused only while all of its recorded inputs match.
+The module compiles the complete firmware generation (stage two and exception
+vectors from a real reset boot). The title build does not derive that from the
+IPL yet, so it fails early unless `--firmware-native` names one.
 
 The default CMake product is `player`; the maintained LLE floor is explicitly
 `-DGCNLLR_PROFILE=lle` (`tools/gcnllr.py build-lle` for its existing CLI).
