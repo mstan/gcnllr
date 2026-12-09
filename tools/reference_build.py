@@ -13,9 +13,14 @@ from service_selection import add_service_options, selection, variant_suffix
 from native_identity import native_identity
 
 
+# The SDK system-call handler. It replaces the generic exception handler the
+# OS first copies to 0xC00 (which also ends in rfi) once every vector is set.
+SYSCALL_HANDLER = bytes.fromhex("7d30faa6612a00087d50fba64c00012c7c0004ac7d30fba64c000064")
+
+
 def validate_lowmem(data: bytes) -> None:
-    if len(data) != 0x3000 or bytes.fromhex("4c000064") not in data[0xC00:0xD00]:
-        raise ValueError("IPL did not install a valid low-memory syscall vector")
+    if len(data) != 0x3000 or data[0xC00:0xC00 + len(SYSCALL_HANDLER)] != SYSCALL_HANDLER:
+        raise ValueError("IPL did not install the low-memory system-call handler")
 
 
 # The reset capture's guest-progress ceiling: the number of executed guest
@@ -210,7 +215,7 @@ class ReferenceBuild:
                 raise ValueError(f"Expected {name}: {size} bytes in {bios}")
         inputs = {name: digest(bios / name) for name in ("ipl.bin", "dsp_rom.bin", "dsp_coef.bin")}
         compiler = self.build / "reference/compiler" / ("dolrecomp" + self.suffix)
-        identity = {"firmware": inputs, "compiler": digest(compiler), "bootstrap_version": 2,
+        identity = {"firmware": inputs, "compiler": digest(compiler), "bootstrap_version": 3,
                     "capture": {"ceiling_blocks": CAPTURE_BLOCK_CEILING, "stops": [HANDOFF_STOP, VECTORS_STOP]}}
         stamp = self.base / "ipl.json"
         if stamp.is_file():
