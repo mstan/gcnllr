@@ -72,6 +72,7 @@ typedef struct GcnNativeInterruptFrame {
 static _Noreturn void function_leave(GcnNativeMachine*);
 static void function_ui_view(DrNativeCpu*,float,float);
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
+static _Noreturn void function_restart(DrNativeCpu*,u32,u32);
 static void function_check_code(DrNativeCpu*,u32);
 static void function_refresh_entries(GcnNativeMachine*);
 static void function_update_enter(GcnNativeMachine*);
