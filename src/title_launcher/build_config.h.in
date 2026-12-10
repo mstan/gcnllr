@@ -12,6 +12,12 @@ inline constexpr char ipl_sha256[]="@GCN_TITLE_ipl_sha256@";
 inline constexpr bool firmware_only=@GCN_TITLE_firmware_only@;
 inline constexpr int title_players=@GCN_TITLE_players@;
 inline constexpr bool widescreen_supported=@GCN_TITLE_widescreen@;
+inline constexpr int title_native_fps=@GCN_TITLE_native_fps@;
+inline constexpr int title_default_scale=@GCN_TITLE_internal_scale@;
+inline constexpr int title_default_interpolation_fps=@GCN_TITLE_interpolation_fps@;
+#define GCNLLR_TITLE_NATIVE_FPS @GCN_TITLE_native_fps@
+inline constexpr char title_native_fps_token[]="@GCN_TITLE_native_fps@";
+inline constexpr char title_native_fps_label[]="@GCN_TITLE_native_fps@ fps (native)";
 inline constexpr bool controller_profiles=@GCN_TITLE_controller_profiles@;
 inline constexpr bool efb_supersampling=@GCN_TITLE_efb_supersampling@;
 inline constexpr bool scanout_interpolation=@GCN_TITLE_scanout_interpolation@;

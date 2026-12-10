@@ -118,20 +118,22 @@ def native_functions(work,compiler,annotations,**options):
     if rels['disc_sha256']!=PROFILE['disc_sha256']:raise ValueError('Original REL identity changed')
     for name,checksum in modules.items():
         if not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name) or digest(rel_root/name)!=checksum:raise ValueError('Original REL changed')
-    build=PROFILE['build'];hook_path=ROOT/build['hooks']
+    build=PROFILE['build'];hook_path=ROOT/build['hooks'] if build.get('hooks') else None
     overlay=None
     if PROFILE.get('annotation_overlay'):
         from decomp_overlay import load
         overlay=load(PROFILE,work,annotations)
-    if not hook_path.resolve().is_relative_to(ROOT):raise ValueError('Hook source escapes the title')
-    spec=importlib.util.spec_from_file_location('gcn_title_hooks',hook_path)
-    hooks=importlib.util.module_from_spec(spec);spec.loader.exec_module(hooks)
+    hooks=None
+    if hook_path is not None:
+        if not hook_path.resolve().is_relative_to(ROOT):raise ValueError('Hook source escapes the title')
+        spec=importlib.util.spec_from_file_location('gcn_title_hooks',hook_path)
+        hooks=importlib.util.module_from_spec(spec);spec.loader.exec_module(hooks)
     # Host build selections never reach generated guest code; changing them
     # must not regenerate it.
     title={**PROFILE,'build':{key:value for key,value in build.items() if key!='selections'}}
     identity={'title':title,'compiler':digest(compiler),'generator':digest(Path(__file__)),
               'hook_codegen':digest(Path(__file__).with_name('native_hook_codegen.py')),
-              'hooks':digest(hook_path),'options':options,'rels':modules}
+              'hooks':digest(hook_path) if hook_path else None,'options':options,'rels':modules}
     if overlay is not None:
         identity['annotation_overlay']=digest(Path(__file__).with_name('decomp_overlay.py'))
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
@@ -148,7 +150,8 @@ def native_functions(work,compiler,annotations,**options):
         # continuation state; misses continue from their published state.
         state=[] if options.get('native_instruction_state') else ['--no-instruction-state']
         subprocess.run([str(compiler),'function-native',*state,str(dol),str(symbols),str(output/'dol'),*arguments],check=True)
-        with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
+        if hooks is not None:
+            with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
         if overlay is not None:
             from decomp_overlay import annotate,export
             export(PROFILE,overlay,output/'annotations')
@@ -158,7 +161,8 @@ def native_functions(work,compiler,annotations,**options):
             rel=rel_root/name;destination='rels/'+rel.stem
             subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(config/'rels'/rel.stem/'symbols.txt'),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
-            with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
+            if hooks is not None:
+                with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
             if overlay is not None:annotate(output/destination,overlay[name],canonical)
             includes.append(destination+'/native_rel_sources.cmake')
             canonical+=(rel.stat().st_size+0x1ffff)&~0xffff
