@@ -6,6 +6,10 @@ typedef struct DrNativeCpu DrNativeCpu;
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Display width expansion relative to the title's native scanout extent.
+ * Zero means the native display is not ready. Non-native graphics providers
+ * return the identity ratio. This query never writes guest memory. */
+float dr_native_ui_view_pixel_aspect(uint32_t scanout_width,uint32_t scanout_height);
 /* Keep UI proportions at a display pixel-aspect ratio; anchor -1/0/1 is
  * left/center/right in the whole EFB. Scissors follow the same transform.
  * Every returned token must be ended, including identity UINT32_MAX. */

@@ -15,6 +15,7 @@
 #include "gcnllr/recompcore_peripherals.h"
 #include "gcnllr/recompcore_graphics.h"
 #include "gcnllr/recompcore_clock.h"
+#include "gcnllr/native_ui_view.h"
 #include "gcnllr/recompcore_scheduler.h"
 #include "gcnllr/device_domains.h"
 #include "gcnllr/recompcore_video_read.h"
@@ -483,7 +484,6 @@ extern const GcnllrNativeGxApi* gcnllr_native_gx_get_api(u32 abi);
 #ifndef GCNLLR_SOFTWARE_GRAPHICS
 extern int gcnllr_native_gx_gamecube_input(u32 abi,GcnllrGameCubeInput* output);
 extern int gcnllr_native_gx_keyboard_mouse(u32 port,u32 consume,GcnllrKeyboardMouseInput* output);
-extern int gcnllr_native_gx_output_size(u32* width,u32* height);
 extern int gcnllr_native_gx_resize_window(u32 width,u32 height);
 extern void gcnllr_native_gx_scanout_timing(u64 native_ns);
 #ifdef GCNLLR_NATIVE_DEBUG
@@ -611,9 +611,8 @@ static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanou
     if(gcn_netplay_active(&m->netplay))return true;
 #endif
     if(!m->pixel_aspect_address || !m->title_entered || !scanout_width || !scanout_height)return true;
-    u32 width,height;
-    if(!gcnllr_native_gx_output_size(&width,&height))return true;
-    const float ratio=((float)width*scanout_height)/((float)height*scanout_width);
+    const float ratio=dr_native_ui_view_pixel_aspect(scanout_width,scanout_height);
+    if(ratio<=0.f)return true;
     u32 word;
     memcpy(&word,&ratio,sizeof(word));
     const u8 data[]={(u8)(word>>24),(u8)(word>>16),(u8)(word>>8),(u8)word};
