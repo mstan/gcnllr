@@ -25,6 +25,10 @@ def main(argv=None):
     package.add_argument('--work-root',type=Path,required=True)
     package.add_argument('--output',type=Path,required=True)
     package.add_argument('--purpose',choices=('release','review'),default='release')
+    annotations=sub.add_parser('annotations',help='Export pinned decomp structure without a game build')
+    annotations.add_argument('--work-root',type=Path,required=True,help='Prepared original DOL/REL inputs')
+    annotations.add_argument('--checkout',type=Path,required=True,help='Clean pinned decomp checkout')
+    annotations.add_argument('--output',type=Path,required=True)
     play=sub.add_parser('play')
     for name in ('work-root','bios','profile'):
         play.add_argument('--'+name,type=Path,required=True)
@@ -59,6 +63,10 @@ def main(argv=None):
     if args.command=='package':
         from title_package import package
         print(package(args.title,args.work_root,args.output,purpose=args.purpose));return 0
+    if args.command=='annotations':
+        from decomp_overlay import load,export
+        profile=json.loads(args.title.read_text(encoding='utf-8'))
+        print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
     return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,

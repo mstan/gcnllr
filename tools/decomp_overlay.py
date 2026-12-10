@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: MIT
+"""Pinned DTK structural annotations, independent of guest code generation.
+
+Imports names, declared extents and compilation units, never C implementations
+or original bytes. REL coordinates remain module/section-relative in the export.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+from common import digest, write_json
+
+
+def contained(root, relative):
+    path = (root / relative).resolve(strict=True)
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError('Annotation path escapes its checkout: ' + relative)
+    return path
+
+
+def config_objects(root, relative):
+    """Read the DTK object's hash/symbol/split declarations, not general YAML."""
+    records = []
+    current = None
+    for line in contained(root, relative).read_text(encoding='utf-8').splitlines():
+        match = re.fullmatch(r'(?:- )?object: (\S+)', line)
+        if match:
+            current = {'object': match[1]}
+            records.append(current)
+        match = re.fullmatch(r'\s*(hash|symbols|splits): (\S+)', line)
+        if match and current is not None:
+            current[match[1]] = match[2]
+    if not records or any(set(row) != {'object', 'hash', 'symbols', 'splits'} for row in records):
+        raise ValueError('Incomplete DTK object identity declarations')
+    return records
+
+
+def splits(path):
+    sections = {}
+    units = []
+    owner = None
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        line = line.split('#', 1)[0].rstrip()
+        if not line:
+            continue
+        header = re.fullmatch(r'([^\s].*?):(?:\s+\w+:\S+)*', line)
+        if header:
+            owner = header[1]
+            continue
+        fields = line.split()
+        props = dict(re.findall(r'(\w+):([^\s]+)', line))
+        if owner == 'Sections' and 'type' in props:
+            sections[fields[0]] = {'kind': props['type'], 'alignment': int(props.get('align', '1'), 0)}
+        elif owner and 'start' in props and 'end' in props:
+            units.append({'source': owner, 'section': fields[0],
+                          'start': int(props['start'], 0), 'end': int(props['end'], 0)})
+        else:
+            raise ValueError(f'Unsupported split declaration: {path.name}:{number}')
+    if not sections:
+        raise ValueError('No section declarations: ' + str(path))
+    return sections, units
+
+
+def binary_sections(data, declarations, rel):
+    if rel:
+        count, table = struct.unpack_from('>II', data, 12)
+        rows = [struct.unpack_from('>II', data, table + index * 8) for index in range(count)]
+        # DTK omits the reserved null and unused trailing table slots.
+        active = [(index, row) for index, row in enumerate(rows) if row[1]]
+        if len(declarations) != len(active):
+            raise ValueError('DTK/REL section count differs')
+        result = {}
+        for (name, declared), (index, (offset, size)) in zip(declarations.items(), active):
+            code = bool(offset & 1)
+            if size and code != (declared['kind'] == 'code'):
+                raise ValueError('DTK/REL executable section differs: ' + name)
+            if (offset == 0) != (declared['kind'] == 'bss'):
+                raise ValueError('DTK/REL BSS section differs: ' + name)
+            if offset and (offset & ~3) + size > len(data):
+                raise ValueError('REL section outside input')
+            result[name] = {'index': index, 'start': 0, 'end': size,
+                            'file_offset': offset & ~3, **declared}
+        return result
+    ranges = []
+    for first, count, kind in ((0, 7, 'code'), (7, 11, 'data')):
+        for index in range(count):
+            slot = first + index
+            offset, start, size = (struct.unpack_from('>I', data, base + slot * 4)[0]
+                                   for base in (0, 0x48, 0x90))
+            if size:
+                if offset + size > len(data):
+                    raise ValueError('DOL section outside input')
+                ranges.append({'index': slot, 'start': start, 'end': start + size,
+                               'kind': kind, 'file_offset': offset})
+    start, size = struct.unpack_from('>II', data, 0xD8)
+    ranges.append({'index': None, 'start': start, 'end': start + size, 'kind': 'bss'})
+    return ranges
+
+
+def check_extent(section, start, end, declarations, binary, rel):
+    if section not in declarations or end < start:
+        raise ValueError('Unknown section or reversed annotation extent: ' + section)
+    kind = declarations[section]['kind']
+    candidates = [binary[section]] if rel else [row for row in binary
+        if row['kind'] == ('data' if kind == 'rodata' else kind)]
+    if not any(row['start'] <= start <= end <= row['end'] for row in candidates):
+        raise ValueError(f'Annotation outside original {section}: {start:#x}..{end:#x}')
+
+
+def module_overlay(root, record, original, *, rel):
+    data = original.read_bytes()
+    if hashlib.sha1(data).hexdigest() != record['hash']:
+        raise ValueError('Decomp identity does not match original: ' + original.name)
+    split_path = contained(root, record['splits'])
+    symbol_path = contained(root, record['symbols'])
+    declarations, units = splits(split_path)
+    binary = binary_sections(data, declarations, rel)
+    for unit in units:
+        check_extent(unit['section'], unit['start'], unit['end'], declarations, binary, rel)
+    symbols = []
+    pattern = re.compile(r'(.+?) = ([.\w]+):(0x[0-9a-fA-F]+);\s*//\s*(.*)')
+    for line in symbol_path.read_text(encoding='utf-8').splitlines():
+        match = pattern.fullmatch(line.strip())
+        if not match:
+            if line.strip() and not line.lstrip().startswith(('#', '//')):
+                raise ValueError('Unsupported symbol declaration: ' + line[:100])
+            continue
+        name, section, address, attributes = match.groups()
+        props = dict(re.findall(r'(\w+):([^\s]+)', attributes))
+        start = int(address, 0)
+        size = int(props.get('size', '0'), 0)
+        check_extent(section, start, start + size, declarations, binary, rel)
+        owners = sorted({unit['source'] for unit in units if unit['section'] == section
+                         and unit['start'] <= start < unit['end'] and start + size <= unit['end']})
+        symbols.append({'name': name, 'section': section, 'start': start, 'size': size,
+                        'type': props.get('type', 'unknown'), 'sources': owners})
+    return {'module': original.name, 'module_id': struct.unpack_from('>I', data)[0] if rel else 0,
+            'coordinates': 'section-relative' if rel else 'absolute',
+            'sha256': hashlib.sha256(data).hexdigest(), 'decomp_sha1': record['hash'],
+            'metadata': {record['splits']: digest(split_path), record['symbols']: digest(symbol_path)},
+            'sections': declarations, 'units': units, 'symbols': symbols,
+            'binary_sections': binary}
+
+
+def load(profile, work, checkout):
+    from native_title import checked_checkout
+    checked_checkout(checkout, profile['annotation_commit'])
+    if digest(work / 'main.dol') != profile['dol_sha256']:
+        raise ValueError('Original DOL identity differs')
+    identity = json.loads((work / 'retail-rels/identity.json').read_text())
+    if identity['disc_sha256'] != profile['disc_sha256']:
+        raise ValueError('Original disc provenance differs')
+    objects = config_objects(checkout, profile['annotation_config'])
+    retail_names = {name.casefold(): name for name in identity['modules']}
+    if len(retail_names) != len(identity['modules']):
+        raise ValueError('Ambiguous retail module names')
+    result = {}
+    for index, record in enumerate(objects):
+        name = record['object'].split('/')[-1]
+        if index:
+            name = retail_names.get(name.casefold(), name)
+        if name in result or not re.fullmatch(r'[A-Za-z0-9_]+\.(dol|rel)', name):
+            raise ValueError('Invalid or duplicate decomp module: ' + name)
+        original = work / ('retail-rels/' + name if index else 'main.dol')
+        if index and digest(original) != identity['modules'].get(name):
+            raise ValueError('Original REL identity differs: ' + name)
+        result[name] = module_overlay(checkout, record, original, rel=bool(index))
+    if set(result) != {'main.dol', *identity['modules']}:
+        raise ValueError('Decomp and retail module inventories differ')
+    return result
+
+
+def export(profile, modules, output):
+    for name, module in modules.items():
+        write_json(output / (name + '.json'), module)
+    summary = {'schema': 1, 'repository': profile['annotation_repository'],
+               'commit': profile['annotation_commit'], 'disc_sha256': profile['disc_sha256'],
+               'authority': 'Structural metadata only; C implementation matching is not asserted.',
+               'modules': {name: {'symbols': len(row['symbols']), 'source_ranges': len(row['units']),
+                                  'sha256': row['sha256']} for name, row in modules.items()}}
+    write_json(output / 'index.json', summary)
+    return output / 'index.json'
+
+
+def annotate(directory, module, canonical=None):
+    """Overlay readable provenance on generated native bodies, not instructions."""
+    symbols = {}
+    for symbol in module['symbols']:
+        if symbol['type'] not in ('function', 'label'):
+            continue
+        address = symbol['start']
+        if canonical is not None:
+            section = module['binary_sections'][symbol['section']]
+            if section['kind'] != 'code':
+                continue
+            address += canonical + section['file_offset']
+        symbols.setdefault(address, []).append(symbol)
+    pattern = re.compile(r'^static void dr_native_body_([A-F0-9]{8})\(DrNativeCpu\* cpu, u8\* mem\) \{', re.M)
+    count = 0
+    for path in directory.glob('native_*.c'):
+        text = path.read_text(encoding='utf-8')
+        def insert(match):
+            nonlocal count
+            rows = symbols.get(int(match[1], 16), [])
+            if not rows:
+                return match[0]
+            count += 1
+            comments = []
+            for row in rows:
+                # JSON escapes line breaks; comment terminators remain inert.
+                description = json.dumps({'module': module['module'], **row}, ensure_ascii=True).replace('*/', '* /')
+                comments.append('/* decomp-overlay ' + description + ' */\n')
+            return ''.join(comments) + match[0]
+        revised = pattern.sub(insert, text)
+        if revised != text:
+            path.write_text(revised, encoding='utf-8', newline='\n')
+    write_json(directory / 'decomp-overlay.json', {**module, 'annotated_bodies': count})
+    return count
