@@ -38,8 +38,8 @@ constexpr char widescreen_id[] = "gcn.widescreen";
 constexpr char supersampling_id[] = "gcn.supersampling";
 constexpr char interpolation_id[] = "gcn.frame-interpolation";
 constexpr char keyboard_mouse_id[] = "gcn.mouse-keyboard";
-constexpr int default_presentation_rate = 60;
-constexpr int default_supersampling = 2;
+constexpr int default_presentation_rate = title_default_interpolation_fps;
+constexpr int default_supersampling = title_default_scale;
 
 struct Choice {
     int value;
@@ -53,8 +53,16 @@ constexpr Choice multiplayer_aspect_choices[]{
     {4, "4:3", "4:3"}, {16, "16:9", "16:9"}, {21, "21:9", "21:9"}, {32, "32:9", "32:9"},
 };
 constexpr int default_multiplayer_aspect = 16;
-constexpr Choice supersampling_choices[]{{2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
-constexpr Choice rate_choices[]{{30, "30", "30 fps"}, {60, "60", "60 fps"}, {120, "120", "120 fps"}};
+constexpr Choice supersampling_choices[]{{1, "1", "1× (native)"}, {2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
+constexpr Choice rate_choices[]{
+    {title_native_fps, title_native_fps_token, title_native_fps_label},
+#if GCNLLR_TITLE_NATIVE_FPS < 60
+    {60, "60", "60 fps"},
+#endif
+#if GCNLLR_TITLE_NATIVE_FPS < 120
+    {120, "120", "120 fps"},
+#endif
+};
 
 void load_choice(std::istream& file, int& value, const Choice* begin, const Choice* end) {
     int saved;
@@ -249,10 +257,10 @@ constexpr ModOption multiplayer_aspect_option{
     &Profile::multiplayer_aspect, default_multiplayer_aspect,
     multiplayer_aspect_choices, std::size(multiplayer_aspect_choices)};
 constexpr ModOption supersampling_option{
-    "scale", "Resolution scale", "Choose 2×, 3× or 4× the game's original internal resolution.",
+    "scale", "Resolution scale", "Choose native resolution or a higher internal rendering scale.",
     &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
-    "target-fps", "Presentation rate", "30 fps uses native frames. 60 and 120 fps add generated frames.",
+    "target-fps", "Presentation rate", "The native rate uses game frames. Higher rates add generated frames.",
     &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};
 
 struct Mod {
@@ -275,7 +283,7 @@ const auto mods_catalog = [] {
             &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
         mods.push_back({interpolation_id, "Frame interpolation",
-            "Choose native 30 fps or generate in-between frames for 60 or 120 fps.",
+            "Choose the native frame rate or generate in-between frames at a higher presentation rate.",
             &Profile::interpolation, &interpolation_option});
     if (keyboard_mouse_supported)
         mods.push_back({keyboard_mouse_id, "Mouse + Keyboard",
@@ -473,7 +481,8 @@ int set_feature(void* context, const char* package, const char* feature, int ena
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
     const std::string bios = firmware_only ? profile.disc : profile.bios;
-    const std::string interpolation_rate = std::to_string(profile.interpolation ? profile.interpolation_rate : 30);
+    const std::string interpolation_rate = std::to_string(profile.interpolation &&
+        profile.interpolation_rate > title_native_fps ? profile.interpolation_rate : 0);
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
