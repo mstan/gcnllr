@@ -12,6 +12,12 @@ static void function_publish_state(DrNativeCpu* native,u32 pc) {
 }
 
 static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
+    if(reason==DR_NATIVE_MISS_RETURN) {
+        /* A nonlocal guest return already restored this bank. The suspended
+         * caller's C locals and precharged block are no longer relevant. */
+        native->frame=NULL;
+        native->unretired=0;
+    }
     dr_native_publish_frame(native);
     GcnNativeMachine* m=native->host;
     /* A fallback abandons the native C stack, including its draw scopes.
@@ -20,6 +26,8 @@ static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,
         m->ui_view_depth=0;
         function_ui_view(native,1.f,0.f);
     }
+    if(reason==DR_NATIVE_MISS_RETURN)
+        function_restart(native,site,target);
     ++m->native_misses;
     GCN_DEV(dev_miss_begin(m,site,target,(u32)reason));
     interpreter_entered(m,site,target,(u32)reason);
