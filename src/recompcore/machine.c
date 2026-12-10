@@ -1220,6 +1220,28 @@ static void io_failure(CPUState* cpu, const char* operation, u32 address, u8 siz
     GcnNativeMachine* m = cpu->external_user_data;
     fprintf(stderr, "[system-native] unsupported-%s pc=%08X address=%08X size=%u\n",
             operation, cpu->pc, address, size);
+    if (!m->unsupported_io) {
+        fprintf(stderr,"[system-memory-fault] field=%llu msr=%08X lr=%08X r1=%08X r3=%08X\n",
+                (unsigned long long)gcn_vi_get_field_count(),cpu->msr,cpu->lr,cpu->gpr[1],cpu->gpr[3]);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+        if (m->function_running) {
+            const DrNativeCpu* native=&m->function_cpu;
+            /* Lean bodies publish at call/service boundaries, so this bank is
+             * context for the fault, not a per-instruction register snapshot. */
+            fprintf(stderr,"[system-memory-fault] native-boundary pc=%08X lr=%08X r1=%08X r3=%08X nonvolatile=",
+                    native->instruction_pc,native->lr,native->gpr[1],native->gpr[3]);
+            for(unsigned i=0;i<18;++i)fprintf(stderr,"%s%08X",i ? ",":"",native->nonvolatile_gpr[i]);
+            fputc('\n',stderr);
+        }
+#endif
+#if GCNLLR_DEVELOPMENT
+        const u32 count=m->dev_entry_cursor<GCN_DEV_ENTRY_HISTORY ? m->dev_entry_cursor:GCN_DEV_ENTRY_HISTORY;
+        fprintf(stderr,"[system-memory-fault] recent-native-entries=");
+        for(u32 i=0;i<count;++i)
+            fprintf(stderr,"%s%08X",i ? ",":"",m->dev_entries[(m->dev_entry_cursor-count+i)%GCN_DEV_ENTRY_HISTORY]);
+        fputc('\n',stderr);
+#endif
+    }
     m->unsupported_io++;
     m->failed = true;
     cpu->exception |= PPC_EXC_PROGRAM;
