@@ -14,7 +14,7 @@ def configure(title):
     PROFILE=json.loads(path.read_text(encoding='utf-8'))
 
 def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
-    from rel_format import decompress, executable_sections
+    from rel_format import archive_files, decompress, executable_sections
 
     fst_start, fst_size = struct.unpack_from(">II", header, 0x424)
     if not (0 < fst_size <= 1 << 20 and 0x440 <= fst_start <= disc_size - fst_size):
@@ -29,6 +29,22 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
     names = table[12 * count:]
     modules = {}
     ids = set()
+    archives=set(PROFILE.get('build',{}).get('rel_archives',[]))
+    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.arc',name) for name in archives):
+        raise ValueError('REL archives must be declared disc filenames')
+    found_archives=set()
+    def add(name,payload):
+        if not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name):
+            raise ValueError('Invalid archived REL filename')
+        payload=decompress(payload)
+        if name in modules:
+            if modules[name]!=payload:raise ValueError('Conflicting retail REL: '+name)
+            return
+        module_id,sections=executable_sections(payload)
+        if not sections or module_id in ids:
+            raise ValueError('Invalid executable REL catalog entry: '+name)
+        ids.add(module_id)
+        modules[name]=payload
     for index in range(1, count):
         flags, offset, size = struct.unpack_from(">III", table, 12 * index)
         name_start = flags & 0xffffff
@@ -36,24 +52,26 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
         if name_end < 0:
             raise ValueError("Invalid GameCube filename")
         name = names[name_start:name_end].decode("ascii")
-        if flags >> 24 or not name.endswith(".rel"):
+        if flags >> 24 or not (name.endswith(".rel") or name in archives):
             continue
-        if (not re.fullmatch(r"[A-Za-z0-9_]+\.rel", name) or name in modules or
-                not 0 < size <= 1 << 20 or not 0x440 <= offset <= disc_size - size):
+        limit=32<<20 if name in archives else 1<<20
+        if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc)", name) or
+                not 0 < size <= limit or not 0x440 <= offset <= disc_size - size):
             raise ValueError(f"Invalid REL file table entry: {name}")
         image.seek(offset)
         payload = image.read(size)
         if len(payload) != size:
             raise ValueError(f"Incomplete retail REL: {name}")
         try:
-            payload = decompress(payload)
-            module_id, sections = executable_sections(payload)
+            if name in archives:
+                if name in found_archives:raise ValueError('Ambiguous REL archive: '+name)
+                found_archives.add(name)
+                for member,data in archive_files(payload):
+                    if member.endswith('.rel'):add(member,data)
+            else:add(name,payload)
         except ValueError as error:
             raise ValueError(f"Invalid retail REL {name}: {error}") from error
-        if not sections or module_id in ids:
-            raise ValueError(f"Invalid executable REL catalog entry: {name}")
-        ids.add(module_id)
-        modules[name] = payload
+    if found_archives!=archives:raise ValueError('Missing declared retail REL archive')
     if PROFILE.get("rel_count") is not None and ids != set(range(1, PROFILE["rel_count"] + 1)):
         raise ValueError("Expected the complete original REL module inventory")
     return modules
