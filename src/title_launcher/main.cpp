@@ -41,6 +41,17 @@ constexpr char keyboard_mouse_id[] = "gcn.mouse-keyboard";
 constexpr int default_presentation_rate = title_default_interpolation_fps;
 constexpr int default_supersampling = title_default_scale;
 
+std::string absolute_host_path(const std::string& value) {
+#ifdef _WIN32
+    const auto separator = [](char c) { return c == '/' || c == '\\'; };
+    // MinGW's filesystem::absolute can replace a UNC server root with the
+    // current drive. A network path is already absolute; retain its spelling.
+    if (value.size() >= 2 && separator(value[0]) && separator(value[1]))
+        return value;
+#endif
+    return fs::absolute(fs::u8path(value)).u8string();
+}
+
 struct Choice {
     int value;
     const char* token;
@@ -594,7 +605,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         if (i + 1 >= argc)
             throw std::runtime_error("Missing launcher option value.");
         const char* value = argv[++i];
-        if (arg == "--work-root") runtime_directory=fs::absolute(fs::u8path(value)).u8string();
+        if (arg == "--work-root") runtime_directory=absolute_host_path(value);
         else if (arg == "--profile") profile_directory = value;
         else if (arg == "--disc") initial_disc = value;
         else if (arg == "--bios") initial_bios = value;
@@ -609,12 +620,12 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         SDL_free(pref);
     }
     Profile profile;
-    profile_directory = fs::absolute(fs::u8path(profile_directory)).u8string();
+    profile_directory = absolute_host_path(profile_directory);
     profile.directory = profile_directory;
     fs::create_directories(fs::u8path(profile.directory));
     profile.load();
-    if (!initial_disc.empty()) profile.disc = fs::absolute(fs::u8path(initial_disc)).u8string();
-    if (!initial_bios.empty()) profile.bios = fs::absolute(fs::u8path(initial_bios)).u8string();
+    if (!initial_disc.empty()) profile.disc = absolute_host_path(initial_disc);
+    if (!initial_bios.empty()) profile.bios = absolute_host_path(initial_bios);
     if (firmware_only && initial_disc.empty() && !initial_bios.empty()) profile.disc=profile.bios;
     if (profile.bios.size() >= sizeof(RecompLauncherCSettings{}.bios_path))
         throw std::runtime_error("The firmware path is too long.");
