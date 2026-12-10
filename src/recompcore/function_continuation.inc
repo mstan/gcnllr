@@ -14,6 +14,12 @@ static void function_publish_state(DrNativeCpu* native,u32 pc) {
 static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
     dr_native_publish_frame(native);
     GcnNativeMachine* m=native->host;
+    /* A fallback abandons the native C stack, including its draw scopes.
+     * Restore the full view before any interpreter or fresh native entry. */
+    if(m->ui_view_depth) {
+        m->ui_view_depth=0;
+        function_ui_view(native,1.f,0.f);
+    }
     ++m->native_misses;
     GCN_DEV(dev_miss_begin(m,site,target,(u32)reason));
     interpreter_entered(m,site,target,(u32)reason);

@@ -129,6 +129,9 @@ typedef struct GcnNativeMachine {
      * entries call the entry check (ABI 7 filter). */
     u32* function_enter_pages;
     u64 function_work;
+    float ui_view_scale,ui_view_anchor,ui_view_stack[64][2];
+    u32 ui_view_depth;
+    bool ui_view_ready;
     u64 function_debug_field;
     u64 function_waits;
     u64 function_clock_commits[NATIVE_TIME_COUNT];
@@ -495,6 +498,7 @@ extern int gcnllr_native_gx_overlay_layout(u32 columns,u32 rows,u32 slots,u32 wi
 extern int gcnllr_native_gx_overlay_split(float split,float shift);
 extern int gcnllr_native_gx_view_framing(float scale,float anchor_x,float anchor_y);
 #endif
+extern int gcnllr_native_gx_ui_transform(float sx,float sy,float ax,float ay);
 #endif
 #endif
 #ifdef GCNLLR_SOFTWARE_GRAPHICS

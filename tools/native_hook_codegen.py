@@ -6,6 +6,41 @@ import re
 
 PREFIX=re.compile(r'^    (?:/\* native-fpu \*/.*|cpu->instruction_pc=DR_NATIVE_GUEST_PC\(0x[0-9A-F]+u\);.*|active\.remaining_cycles=[0-9]+u;|\+\+cpu->instructions;)\n$')
 
+def wrap_bodies(directory, hooks):
+    """Add title-owned entry/exit bodies without bypassing a generated return.
+
+    Hooks map original addresses to (entry, exit) C statements. Validate the
+    complete set before writing. Compound return statements preserve one-line
+    conditionals and tail exits as well as ordinary returns.
+    """
+    pending=[];remaining={f'{int(address,0):08X}':value for address,value in hooks.items()}
+    pattern=re.compile(r'(static void dr_native_body_([0-9A-F]{8})\(DrNativeCpu\* cpu, u8\* mem\) \{\n)(.*?)(\n\}\n)',re.S)
+    seen=set()
+    for path in directory.glob('native_[0-9]*.c'):
+        source=path.read_text(encoding='utf-8')
+        def decorate(match):
+            address=match[2]
+            if address not in remaining:return match[0]
+            if address in seen:raise ValueError('Duplicate native hook body: '+address)
+            seen.add(address);entry,leave=remaining[address]
+            body=match[3]
+            if leave:
+                exits=len(re.findall(r'\breturn;',body))
+                if not exits:raise ValueError('Native hook has no exit: '+address)
+                # Keep standalone return lines intact so observation restoration
+                # can still identify a guest blr containing no other operation.
+                body,count=re.subn(r'(?m)^([ \t]*)return;',lambda m:
+                    m[1]+'{ '+leave+'\n'+m[0]+'\n'+m[1]+'}',body)
+                body,conditional=re.subn(r'(?m)^([ \t]*)(if\s*\([^\n]+\)) return;',lambda m:
+                    m[1]+m[2]+' { '+leave+' return; }',body)
+                if count+conditional!=exits:raise ValueError('Unrecognized native return: '+address)
+            return match[1]+entry+'\n'+body+match[4]
+        result=pattern.sub(decorate,source)
+        if result!=source:pending.append((path,result))
+    missing=remaining.keys()-seen
+    if missing:raise ValueError('Missing native hook bodies: '+', '.join(sorted(missing)))
+    for path,result in pending:path.write_text(result,encoding='utf-8',newline='\n')
+
 @contextmanager
 def source_hooks(directory):
     """Hooks see instruction bodies; restore each observation at the first
