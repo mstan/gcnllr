@@ -308,6 +308,7 @@ static u64 device_deadline(void* user,u64 cursor) {
     GcnNativeMachine* m=user;
     u64 distance=gcn_vi_deadline_distance(&m->video,cursor);
     const u64 audio=gcn_native_audio_deadline(m->native_audio);if(audio<distance)distance=audio;
+    const u64 disc=gcn_native_peripherals_deadline(&m->peripherals,cursor);if(disc<distance)distance=disc;
     if(gcn_native_graphics_service_needed(&m->graphics)) {
         const u64 gpu=m->graphics.elapsed<12288u?12288u-m->graphics.elapsed:1u;
         if(gpu<distance)distance=gpu;
@@ -1091,7 +1092,9 @@ static bool advance_devices(void* user,u64 cycles) {
     /* Preserve the functioning floor's device order: DSP/PCM before graphics
      * presentation can wait, then persistence and real VI/SI beam progress. */
     if(!gcn_native_graphics_advance(&m->graphics,cycles))m->failed=true;
-    if(!gcn_recompcore_firmware_flush(m->firmware,m->clock.absolute_cycles,false))m->failed=true;
+    if(!gcn_native_peripherals_advance(&m->peripherals,m->cpu,m->clock.absolute_cycles) ||
+       !gcn_recompcore_firmware_flush(m->firmware,m->clock.absolute_cycles,false))m->failed=true;
+    peripheral_irqs(m);
     gcn_vi_tick(m->clock.absolute_cycles);
     return !m->failed;
 }
@@ -1107,7 +1110,9 @@ static bool domain_advance(void* user,u32 domain,u64 elapsed,u64 now) {
     case GCN_DOMAIN_GPU:
         ok=gcn_native_graphics_advance(&m->graphics,elapsed);break;
     case GCN_DOMAIN_STORAGE:
-        ok=gcn_recompcore_firmware_flush(m->firmware,now,false);break;
+        ok=gcn_native_peripherals_advance(&m->peripherals,m->cpu,now) &&
+           gcn_recompcore_firmware_flush(m->firmware,now,false);
+        peripheral_irqs(m);break;
     case GCN_DOMAIN_VIDEO:
         /* Field presentation brings its own audio and GX dependencies. */
         gcn_vi_tick(now);ok=!m->failed;break;
@@ -1127,7 +1132,11 @@ static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
          * new FIFO bytes (pending maps/PE completion). Never gate it solely
          * on batch_size as in the older combined scheduler. */
         return m->graphics.renderer ? (m->graphics.elapsed<12288u?12288u-m->graphics.elapsed:1u):UINT64_MAX;
-    case GCN_DOMAIN_STORAGE:return gcn_recompcore_firmware_deadline(m->firmware,cursor);
+    case GCN_DOMAIN_STORAGE: {
+        const u64 firmware=gcn_recompcore_firmware_deadline(m->firmware,cursor);
+        const u64 disc=gcn_native_peripherals_deadline(&m->peripherals,cursor);
+        return disc<firmware ? disc:firmware;
+    }
     case GCN_DOMAIN_VIDEO:return gcn_vi_deadline_distance(&m->video,cursor);
     default:return 1;
     }

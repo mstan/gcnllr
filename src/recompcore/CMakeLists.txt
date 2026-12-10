@@ -162,7 +162,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 endif()
 add_library(gcnllr_recompcore_peripherals STATIC
-  "${CMAKE_CURRENT_LIST_DIR}/peripherals.c" "${_floor}/src/si.c")
+  "${CMAKE_CURRENT_LIST_DIR}/peripherals.c" "${_floor}/src/si.c"
+  "${_floor}/src/di_read_timing.c")
 target_compile_definitions(gcnllr_recompcore_cpu INTERFACE GCNLLR_DEVELOPMENT=$<BOOL:${GCNLLR_DEVELOPMENT}>)
 target_include_directories(gcnllr_recompcore_peripherals PUBLIC "${GCNLLR_ROOT}/include" "${_floor}/include" PRIVATE "${_host}")
 target_compile_definitions(gcnllr_recompcore_peripherals PUBLIC GCNLLR_SI_DEVICE_ONLY=1)

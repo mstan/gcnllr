@@ -147,7 +147,7 @@ static void dma_after(GcnNativePeripherals* p,DolDiCommand* command, u32 size) {
     dol_guest_memory_dirty_mark(command->dma_address,size);
     if(p->written)p->written(p->written_user,command->dma_address,size);
 }
-static DolDiCommandResult di_command(void* user, DolDiCommand* command) {
+static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
     GcnNativePeripherals* p=user;
     static u32 reported;
     if(reported++<16)fprintf(stderr,"[native-di] command=%08X,%08X,%08X dma=%u address=%08X length=%u\n",
@@ -242,6 +242,51 @@ static DolDiCommandResult di_command(void* user, DolDiCommand* command) {
     p->drive_error=0x00052000u; /* invalid command; never fabricate success */
     return DOL_DI_COMMAND_ERROR;
 }
+static DolDiCommandResult di_command(void* user,DolDiCommand* command) {
+    GcnNativePeripherals* p=user;
+    p->read.pending=0;
+    if((command->command[0]>>24)==0xA8 && p->disc) {
+        const u32 subcommand=command->command[0]&0xFFu;
+        const u64 offset=subcommand==0x40 ? 0 : (u64)command->command[1]*4u;
+        const u32 size=subcommand==0x40 ? 32 : command->command[2];
+        if((subcommand==0 || subcommand==0x40) && size &&
+           size==command->dma_length && dma_pointer(command,size) &&
+           offset<=p->disc_size && size<=p->disc_size-offset) {
+            /* Host file speed must not collapse guest completion ordering.
+             * The SDK can initialize a stream across several reads before
+             * its first DSP parameter sync. Use the existing shared drive
+             * policy, then publish both DMA bytes and TCINT at the deadline. */
+            const u64 delay=gcn_di_read_delay(&p->read.timing,offset,size);
+            if(!delay || delay>UINT64_MAX-p->read.timing.now_cycles)
+                return DOL_DI_COMMAND_ERROR;
+            p->read.due=p->read.timing.now_cycles+delay;
+            memcpy(p->read.command,command->command,sizeof(p->read.command));
+            p->read.address=command->dma_address;p->read.length=command->dma_length;
+            p->read.pending=1;
+            return DOL_DI_COMMAND_DEFERRED;
+        }
+    }
+    return di_execute(user,command);
+}
+u64 gcn_native_peripherals_deadline(const GcnNativePeripherals* p,u64 now) {
+    if(!p->read.pending)return UINT64_MAX;
+    return p->read.due>now ? p->read.due-now:1;
+}
+bool gcn_native_peripherals_advance(GcnNativePeripherals* p,CPUState* cpu,u64 now) {
+    if(now<p->read.timing.now_cycles)return false;
+    p->read.timing.now_cycles=now;
+    if(!p->read.pending || now<p->read.due)return true;
+    p->read.pending=0;
+    if(!(p->di.control&DOL_DI_CONTROL_TSTART))return true;
+    DolDiCommand command={.cpu=cpu,
+        .command={p->read.command[0],p->read.command[1],p->read.command[2]},
+        .dma_address=p->read.address,.dma_length=p->read.length,
+        .dma=true,.write=false,.immediate_data=&p->di.immediate_data};
+    const DolDiCommandResult result=di_execute(p,&command);
+    if(result==DOL_DI_COMMAND_DEFERRED)return false;
+    dol_di_complete_command(&p->di,result);
+    return true;
+}
 void gcn_native_peripherals_init(GcnNativePeripherals* p) {
     memset(p,0,sizeof(*p));
     dol_di_init(&p->di);gcn_si_init(&p->si);
@@ -249,6 +294,10 @@ void gcn_native_peripherals_init(GcnNativePeripherals* p) {
     gcn_native_peripherals_reset_drive(p,false);
 }
 void gcn_native_peripherals_reset_drive(GcnNativePeripherals* p,bool spinup) {
+    const u64 now=p->read.timing.now_cycles;
+    if(p->read.pending)dol_di_complete_command(&p->di,DOL_DI_COMMAND_ERROR);
+    memset(&p->read,0,sizeof(p->read));
+    p->read.timing.core_clock=486000000u;p->read.timing.now_cycles=now;
     p->drive_state=!p->disc ? DRIVE_COVER_OPEN:spinup ? DRIVE_ID_NOT_READ:DRIVE_CHANGED;
     p->drive_error=0;
     p->streaming_enabled=false;
@@ -313,7 +362,11 @@ bool gcn_native_peripherals_read(GcnNativePeripherals* p, u32 address, u8 size, 
     return false;
 }
 bool gcn_native_peripherals_write(GcnNativePeripherals* p, CPUState* cpu, u32 address, u8 size, u64 value) {
-    if (dol_di_mmio_contains(address)) {dol_di_mmio_write(&p->di,cpu,address,size,value);return true;}
+    if (dol_di_mmio_contains(address)) {
+        dol_di_mmio_write(&p->di,cpu,address,size,value);
+        if(!(p->di.control&DOL_DI_CONTROL_TSTART))p->read.pending=0;
+        return true;
+    }
     if (address<GCN_SI_BASE || address>=GCN_SI_BASE+GCN_SI_SIZE) return false;
     gcn_si_write(&p->si,cpu,address,(u32)value,size);
     if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART))
@@ -331,13 +384,20 @@ void gcn_native_peripherals_capture(const GcnNativePeripherals* p,GcnNativePerip
     state->drive_error=p->drive_error;state->drive_state=p->drive_state;
     state->streaming_enabled=p->streaming_enabled;
     state->disc_present=p->disc!=NULL;state->disc_size=p->disc_size;
+    state->read=p->read;
 }
 
 bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePeripheralsState* state) {
     if(!p || !state || state->drive_state>DRIVE_ID_NOT_READ ||
        (state->drive_state>DRIVE_CHANGED && state->drive_state<DRIVE_MOTOR_STOPPED) ||
        state->streaming_enabled>1u ||
-       state->disc_present!=(p->disc!=NULL) || state->disc_size!=p->disc_size)return false;
+       state->disc_present!=(p->disc!=NULL) || state->disc_size!=p->disc_size ||
+       state->read.pending>1u || state->read.timing.core_clock!=486000000u)return false;
+    DolDi drive={0};memcpy(&drive,state->di,sizeof(state->di));
+    if(state->read.pending && (!state->disc_present ||
+       !(drive.control&DOL_DI_CONTROL_TSTART) ||
+       (state->read.command[0]>>24)!=0xA8 || !state->read.length ||
+       state->read.due<state->read.timing.now_cycles))return false;
     GcnSi serial={0};
     memcpy(&serial,state->si,sizeof(state->si));
     if(serial.irq_level<0 || serial.irq_level>1)return false;
@@ -352,5 +412,6 @@ bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePerip
     p->si.next_poll_halfline=state->next_poll_halfline;
     p->drive_error=state->drive_error;p->drive_state=state->drive_state;
     p->streaming_enabled=state->streaming_enabled!=0;
+    p->read=state->read;
     return true;
 }
