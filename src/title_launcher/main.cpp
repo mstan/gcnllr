@@ -249,7 +249,7 @@ constexpr ModOption multiplayer_aspect_option{
     &Profile::multiplayer_aspect, default_multiplayer_aspect,
     multiplayer_aspect_choices, std::size(multiplayer_aspect_choices)};
 constexpr ModOption supersampling_option{
-    "scale", "Render scale", "Render at a higher resolution and downsample to smooth edges.",
+    "scale", "Resolution scale", "Choose 2×, 3× or 4× the game's original internal resolution.",
     &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
     "target-fps", "Presentation rate", "30 fps uses native frames. 60 and 120 fps add generated frames.",
@@ -270,8 +270,8 @@ const auto mods_catalog = [] {
         "Extend the game view horizontally. Choose Fit to screen or a fixed aspect ratio.",
         &Profile::widescreen,&widescreen_option});
     if (efb_supersampling)
-        mods.push_back({supersampling_id, "Super Sampling",
-            "Render at up to four times the original width and height to smooth edges.",
+        mods.push_back({supersampling_id, "Internal resolution",
+            "Render at a higher internal resolution for sharper geometry and smoother edges.",
             &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
         mods.push_back({interpolation_id, "Frame interpolation",
