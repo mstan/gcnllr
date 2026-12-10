@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <math.h>
 extern const DrNativeEntry dr_native_dol_entries[];
 extern const size_t dr_native_dol_count;
 extern const u32 dr_native_dol_entry;
@@ -69,6 +70,7 @@ typedef struct GcnNativeInterruptFrame {
 } GcnNativeInterruptFrame;
 
 static _Noreturn void function_leave(GcnNativeMachine*);
+static void function_ui_view(DrNativeCpu*,float,float);
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
 static void function_check_code(DrNativeCpu*,u32);
 static void function_refresh_entries(GcnNativeMachine*);
@@ -589,6 +591,42 @@ float dr_native_netplay_intro_aspect(const DrNativeCpu* native) {
     (void)native;
 #endif
     return 0.f;
+}
+
+/* Presentation scopes leave the guest's matrices and UI animation untouched.
+ * UINT32_MAX is the identity/no-scope token. Restore in reverse draw order. */
+static void function_ui_view(DrNativeCpu* native,float scale,float anchor) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    GcnNativeMachine* m=native->host;
+    if(m->ui_view_scale==scale && m->ui_view_anchor==anchor)return;
+    if(!gcn_native_graphics_flush_gather(&m->graphics) ||
+       !gcnllr_native_gx_ui_transform(scale,1.f,anchor,0.f)) {
+        m->failed=true;function_leave(m);
+    }
+    m->ui_view_scale=scale;m->ui_view_anchor=anchor;
+#else
+    (void)native;(void)scale;(void)anchor;
+#endif
+}
+
+u32 dr_native_ui_view_begin(DrNativeCpu* native,float pixel_aspect,float anchor) {
+    GcnNativeMachine* m=native->host;
+    if(pixel_aspect==1.f && !m->ui_view_depth)return UINT32_MAX;
+    if(!isfinite(pixel_aspect) || pixel_aspect<=0.f || !isfinite(anchor) || m->ui_view_depth>=64u)
+        function_unsupported(native,native->instruction_pc,m->ui_view_depth);
+    if(!m->ui_view_ready){m->ui_view_scale=1.f;m->ui_view_anchor=0.f;m->ui_view_ready=true;}
+    const u32 token=m->ui_view_depth++;
+    m->ui_view_stack[token][0]=m->ui_view_scale;m->ui_view_stack[token][1]=m->ui_view_anchor;
+    function_ui_view(native,1.f/pixel_aspect,anchor);
+    return token;
+}
+
+void dr_native_ui_view_end(DrNativeCpu* native,u32 token) {
+    if(token==UINT32_MAX)return;
+    GcnNativeMachine* m=native->host;
+    if(token+1u!=m->ui_view_depth)function_unsupported(native,native->instruction_pc,token);
+    --m->ui_view_depth;
+    function_ui_view(native,m->ui_view_stack[token][0],m->ui_view_stack[token][1]);
 }
 
 bool dr_native_netplay_view_framing(DrNativeCpu* native,float scale,float anchor_x,float anchor_y) {

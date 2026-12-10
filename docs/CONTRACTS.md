@@ -383,3 +383,11 @@ and its code words and masks remain caller-owned and must outlive the tracker.
 Both checked lookup and the observed native view use the owned descriptor.
 Function-native machine initialization retains its allocated section table
 until the REL tracker is destroyed.
+
+### Native UI drawing scopes
+
+`gcnllr/native_ui_view.h` provides balanced drawing scopes for proportional UI
+at an adaptive display pixel aspect. Anchors use full-EFB coordinates; raster
+clipping follows the same transform. End every scope in reverse order, including
+early returns. Native fallback discards the abandoned scopes and restores the
+full view. Titles supply layout data and hook bodies; the renderer owns mapping.
