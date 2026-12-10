@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import socket
 import subprocess
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -66,6 +67,10 @@ def main():
         nonlocal process,log
         if process is not None and process.poll() is None:
             status.set('The current launcher/game is still open.');return
+        try:
+            with socket.create_connection(('127.0.0.1',manifest['port']),timeout=0.2):
+                messagebox.showerror('Review port busy','Another session is using this review port.');return
+        except OSError:pass
         if digest(Path(manifest['launcher']))!=manifest['launcher_sha256']:
             messagebox.showerror('Build changed','Prepare a review manifest for the current build.');return
         if log:log.close()
