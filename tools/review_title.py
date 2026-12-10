@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Owner-operated native selector; the normal title launcher owns game startup."""
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+import tkinter as tk
+from tkinter import messagebox, ttk
+from common import digest, environment, write_json
+from workflow_support import DebugClient
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest',type=Path,required=True)
+    args=parser.parse_args()
+    manifest=json.loads(args.manifest.read_text(encoding='utf-8'))
+    profile=Path(manifest['profile']);profile.mkdir(parents=True,exist_ok=True)
+    observations=profile/'owner-observations.json'
+    records=json.loads(observations.read_text()) if observations.exists() else {}
+    cases=manifest['cases']
+    root=tk.Tk();root.title(manifest['title']+' review');root.geometry('700x540')
+    root.minsize(580,450)
+    # Leave the game unopened until the owner explicitly asks for it.
+    process=None;client=None;log=None
+    selected=0
+    status=tk.StringVar(value='Choose a check, then open the launcher and press its Play button.')
+    choice=tk.StringVar(value=cases[0]['name'])
+    picker=ttk.Combobox(root,textvariable=choice,values=[c['name'] for c in cases],state='readonly')
+    picker.pack(fill='x',padx=12,pady=12)
+    steps=tk.StringVar()
+    ttk.Label(root,textvariable=steps,wraplength=650,justify='left').pack(fill='x',padx=12)
+    ttk.Label(root,textvariable=status,wraplength=650).pack(fill='x',padx=12,pady=12)
+    ttk.Label(root,text='Notes for this check').pack(anchor='w',padx=12)
+    notes=tk.Text(root,height=8,wrap='word');notes.pack(fill='both',expand=True,padx=12)
+
+    def save(result=None):
+        case=cases[selected]
+        row=records.setdefault(case['id'],{'status':'Pending'})
+        row.update(notes=notes.get('1.0','end').strip(),at=datetime.now(timezone.utc).isoformat(),
+                   build=manifest['build'])
+        if result:row['status']=result
+        write_json(observations,records)
+        if result:status.set(case['name']+': '+result)
+
+    def select(event=None):
+        nonlocal selected
+        if event:save()
+        selected=picker.current()
+        case=cases[selected];row=records.get(case['id'],{})
+        steps.set(case['steps']+'\n\nExpected: '+case['expected'])
+        notes.delete('1.0','end');notes.insert('1.0',row.get('notes',''))
+        status.set(case['name']+': '+row.get('status','Pending'))
+
+    def command(name,**params):
+        nonlocal client
+        if client is None:
+            status.set('Open the launcher and press Play first.');return None
+        try:return client.command(name,**params)
+        except (OSError,RuntimeError) as error:
+            client.close();client=None;status.set(str(error));return None
+
+    def open_launcher():
+        nonlocal process,log
+        if process is not None and process.poll() is None:
+            status.set('The current launcher/game is still open.');return
+        if digest(Path(manifest['launcher']))!=manifest['launcher_sha256']:
+            messagebox.showerror('Build changed','Prepare a review manifest for the current build.');return
+        if log:log.close()
+        log=(profile/'review-launcher.log').open('ab')
+        env=environment(profile,playback=True)
+        for name in ('LNG_SCRIPT','LNG_TEST_HIDDEN','SDL_AUDIODRIVER'):
+            env.pop(name,None)
+        process=subprocess.Popen([manifest['launcher'],'--work-root',manifest['work_root'],
+            '--disc',manifest['disc'],'--bios',manifest['bios'],'--profile',str(profile),
+            '--port',str(manifest['port'])],env=env,cwd=profile,
+            stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        status.set('Press Play in the launcher. The game will pause when it connects.')
+
+    def poll():
+        nonlocal client
+        if process is not None and process.poll() is None and client is None:
+            try:
+                client=DebugClient(manifest['port'],connect_timeout=0.1,read_timeout=2)
+                client.command('pause')
+                status.set('Game paused. Press Play / resume when ready.')
+            except (OSError,RuntimeError):
+                if client:client.close()
+                client=None
+        elif process is not None and process.poll() is not None and client:
+            client.close();client=None
+        root.after(500,poll)
+
+    def resume():
+        if command('resume') is not None:status.set('Playing — record a result for each check.')
+
+    def pause():
+        if command('pause') is not None:status.set('Paused')
+
+    def restart():
+        if client is not None:
+            command('quit');status.set('Closing normally. Open the launcher again after it exits.')
+        else:status.set('Close the existing launcher normally, then open it again.')
+
+    def capture():
+        capture=profile/('capture-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.ppm')
+        if command('screenshot',path=str(capture)) is not None:status.set('Captured '+capture.name)
+
+    buttons=ttk.Frame(root);buttons.pack(fill='x',padx=12,pady=10)
+    for text,callback in [('Open launcher',open_launcher),('Play / resume',resume),('Pause',pause),
+                          ('Restart',restart),('Capture',capture)]:
+        ttk.Button(buttons,text=text,command=callback).pack(side='left',padx=2)
+    results=ttk.Frame(root);results.pack(fill='x',padx=12,pady=(0,12))
+    for result in ('Pass','Bug found','Deferred'):
+        ttk.Button(results,text=result,command=lambda value=result:save(value)).pack(side='left',padx=3)
+    ttk.Button(results,text='Save notes',command=save).pack(side='left',padx=3)
+    def close():
+        save()
+        if client:client.close()
+        # Closing the selector never stops an active owner game.
+        if log:log.close()
+        root.destroy()
+    picker.bind('<<ComboboxSelected>>',select)
+    root.protocol('WM_DELETE_WINDOW',close)
+    select();root.after(500,poll);root.mainloop()
+
+
+if __name__=='__main__':main()
