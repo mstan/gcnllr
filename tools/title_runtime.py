@@ -186,11 +186,15 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     env.pop("GCNLLR_CONTROLLER_PROFILE", None)
     env.pop("GCNLLR_FRAME_TIMES", None)
     env.pop("GCNLLR_DISPLAY_PIXEL_ASPECT", None)
+    env.pop("GCNLLR_DISPLAY_FILL_WINDOW", None)
     env.pop("GCNLLR_DISPLAY_ASPECT", None)
     env.pop("GCNLLR_KEYBOARD_MOUSE", None)
     env.pop("GCNLLR_MOUSE_SENSITIVITY_FILE", None)
     if widescreen:
-        env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = PROFILE["display_pixel_aspect_address"]
+        env["GCNLLR_DISPLAY_FILL_WINDOW"] = "1"
+        aspect_address = PROFILE.get("display_pixel_aspect_address")
+        if aspect_address:
+            env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = aspect_address
     if fixed_aspect:
         env["GCNLLR_DISPLAY_ASPECT"] = widescreen_aspect
     if keyboard_mouse:
