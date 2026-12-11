@@ -318,6 +318,113 @@ class PipelineCache(unittest.TestCase):
                 title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=incompatible)
 
 
+    def test_seed_rows_follow_the_selected_renderer_mode(self):
+        recorded = {**self.abi, "variant": "retail-frame-packets"}
+        manifest = self.root / "moded.json"
+        pipeline_cache.export_manifest(manifest, [make(self.root / "m.db", [(1, -2, 20, config(20, 1), 7)])],
+                                       self.profile, runtime_abi=recorded)
+        self.assertEqual(json.loads(manifest.read_text())["renderer_recipe_variant"], "retail-frame-packets")
+        other = abi()
+        other["types"][1]["config_version"] = 19
+
+        def unused():
+            raise AssertionError("modes are consulted only on a mismatch")
+        rows, notice = pipeline_cache.select_seed_rows(manifest, self.profile, recorded, variants=unused)
+        self.assertEqual((rows, notice), (pipeline_cache.read_manifest(manifest, self.profile, runtime_abi=self.abi), None))
+        # Another renderer mode builds and plays without a seed, with one notice.
+        rows, notice = pipeline_cache.select_seed_rows(manifest, self.profile, {**other, "variant": "retail"})
+        self.assertIsNone(rows)
+        self.assertIn("retail-frame-packets", notice)
+        rows, notice = pipeline_cache.select_seed_rows(manifest, self.profile, None)
+        self.assertIsNone(rows)
+        self.assertIn("no portable recipe ABI", notice)
+        # The same mode with a different ABI is a stale manifest.
+        with self.assertRaisesRegex(pipeline_cache.CacheError, "differs from the runtime"):
+            pipeline_cache.select_seed_rows(manifest, self.profile, {**other, "variant": "retail-frame-packets"})
+        # Manifests without a recorded mode are identified by the known modes.
+        unrecorded = self.manifest("unrecorded.json")
+        known = {"retail-frame-packets": self.abi, "retail": pipeline_cache.validate_abi(other)}
+        rows, notice = pipeline_cache.select_seed_rows(unrecorded, self.profile, {**other, "variant": "retail"},
+                                                       variants=lambda: known)
+        self.assertIsNone(rows)
+        self.assertIn("retail-frame-packets", notice)
+        for variants in (None, {"retail": known["retail"]}):
+            with self.subTest(variants=variants), self.assertRaises(pipeline_cache.CacheError):
+                pipeline_cache.select_seed_rows(unrecorded, self.profile, {**other, "variant": "retail"},
+                                                variants=variants)
+
+    def test_legacy_seed_is_checked_and_used_by_staged_play(self):
+        legacy = self.root / "runtime" / "initial_pipeline_cache.db"
+        legacy.parent.mkdir()
+        pipeline_cache.merge(legacy, [make(self.root / "a.db", [(1, 1, 20, config(20, 1), 1)])])
+        profile = {"disc_id": "GALE01", "revision": 2, "disc_sha256": "a" * 64,
+                   "application": {"pipeline_cache": "runtime/initial_pipeline_cache.db"}}
+        staged = self.root / "engine"
+        (staged / "tools").mkdir(parents=True)
+        (staged / "player-runtime.json").write_text('{"version":1}')
+        executable = self.root / "bin/game.exe"
+        directory = self.root / "display-cache"
+        other = abi()
+        other["types"][1]["config_version"] = 19
+        with (patch.object(title_runtime, "ROOT", self.root),
+              patch.object(title_runtime, "PROFILE", profile),
+              patch.object(title_runtime, "__file__", str(staged / "tools/title_runtime.py")),
+              patch("pipeline_cache.known_recipe_variants",
+                    return_value={"retail-frame-packets": self.abi, "retail": pipeline_cache.validate_abi(other)})):
+            self.assertEqual(title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=self.abi), legacy)
+            self.assertIsNone(title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=other,
+                                                                variant="retail"))
+            self.assertIsNone(title_runtime.pipeline_cache_seed(executable, directory, portable=False))
+            stale = abi()
+            stale["types"][1]["config_version"] = 21
+            with self.assertRaisesRegex(pipeline_cache.CacheError, "does not match runtime"):
+                title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=stale, variant="retail-frame-packets")
+            with self.assertRaisesRegex(ValueError, "record its renderer recipe ABI"):
+                title_runtime.pipeline_cache_seed(executable, directory)
+
+    def test_cli_resolves_the_title_renderer_mode(self):
+        import title_selections
+        title = self.root / "title.json"
+        title.write_text(json.dumps({**self.profile, "build": {"recipe": "function-native",
+                                                                 "selections": {"gx_frame_packets": True}}}))
+        source = make(self.root / "observed.db", [(1, 3, 20, config(20, 3), 2)])
+        output = self.root / "cli.json"
+        seen = []
+
+        def select(profile, selections):
+            seen.append(dict(selections))
+            return {**self.abi, "variant": "packet"}
+        with patch.object(title_selections, "renderer_recipe_selection", side_effect=select), \
+                patch("builtins.print"):
+            self.assertEqual(pipeline_cache.main(["export", str(output), str(source), "--title", str(title),
+                                                  "--selection", "render_pipeline=packet"]), 0)
+        self.assertEqual(seen, [{"gx_frame_packets": True, "render_pipeline": "packet"}])
+        self.assertEqual(json.loads(output.read_text())["renderer_recipe_variant"], "packet")
+        with patch.object(title_selections, "renderer_recipe_selection", return_value=None), \
+                patch("sys.stderr"), self.assertRaises(SystemExit) as failed:
+            pipeline_cache.main(["compile", str(output), str(self.root / "x.db"), "--title", str(title),
+                                 "--selection", "graphics=software"])
+        self.assertEqual(failed.exception.code, 2)
+        explicit = self.root / "abi.json"
+        explicit.write_text(json.dumps(self.abi))
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            pipeline_cache.main(["compile", str(output), str(self.root / "x.db"), "--runtime-abi", str(explicit),
+                                 "--selection", "graphics=software"])
+        with patch("builtins.print"):
+            self.assertEqual(pipeline_cache.main(["compile", str(output), str(self.root / "x.db"),
+                                                  "--runtime-abi", str(explicit)]), 0)
+
+    def test_receipt_names_host_stable_recipe_identity(self):
+        manifest = self.manifest()
+        compiled = pipeline_cache.compile_manifest(manifest, self.root / "seed.db", self.profile, runtime_abi=self.abi)
+        self.assertEqual(compiled["recipe_sha256"], pipeline_cache.digest(manifest))
+        rows = pipeline_cache.read_manifest(manifest, self.profile, runtime_abi=self.abi)
+        self.assertEqual(compiled["rows_sha256"], pipeline_cache.rows_digest(rows))
+        # The same recipes in a differently written database keep their identity.
+        observed = make(self.root / "observed.db", [(1, -2, 20, config(20, 1), 7)])
+        self.assertNotEqual(pipeline_cache.digest(observed), compiled["sha256"])
+        self.assertEqual(pipeline_cache.describe(observed)["rows_sha256"], compiled["rows_sha256"])
+
     def test_release_policy_admits_only_the_cache_tables(self):
         cache = self.root / "initial_pipeline_cache.db"
         pipeline_cache.merge(cache, [make(self.root / "a.db", [(1, 1, 20, config(20, 1), 1)])])

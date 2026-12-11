@@ -173,7 +173,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     configure_providers(title)
     manifest=profile['application'].get('pipeline_manifest')
     if manifest:
-        from pipeline_cache import read_manifest
+        from pipeline_cache import known_recipe_variants,select_seed_rows
         source=(title.parent/manifest).resolve(strict=True)
         if not source.is_relative_to(title.parent):raise ValueError('The recipe manifest must be inside the title')
     title_generation.configure(title)
@@ -194,15 +194,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         import native_title
         forwarded=title_selections.block_argv(selections,native_title.parser())
     if manifest:
-        from recompcore_build import renderer_recipe_contract
-        # Block-native exposes no frame-packet or game-state selection. Its
-        # Aurora default is the retail renderer without frame packets.
-        options=keywords if recipe in ('function-native','firmware-native') else {
-            'graphics':selections.get('graphics','aurora'),
-            'render_pipeline':selections.get('render_pipeline','auto')}
-        selected=renderer_recipe_contract(**options)
-        if selected is None:raise ValueError('The selected renderer has no portable recipe ABI')
-        read_manifest(source,profile,runtime_abi=selected)
+        # A manifest recorded for another renderer mode (or a mode without
+        # portable recipes) builds without a seed; a stale one for this mode fails.
+        variants=known_recipe_variants
+        _,notice=select_seed_rows(source,profile,title_selections.renderer_recipe_selection(profile,selections),
+            variants=variants)
+        if notice:print(notice,file=sys.stderr)
     if recipe!='firmware-native':title_generation.prepare(disc,work,include_rels=True)
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
@@ -262,9 +259,10 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     # Every declared selection must be what the host build actually used.
     host_receipt=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8'))
     if manifest:
-        abi=host_receipt.get('renderer_recipe_abi')
-        if abi is None:raise ValueError('The built runtime does not record its renderer recipe ABI')
-        read_manifest(source,profile,runtime_abi=abi)
+        if 'renderer_recipe_abi' not in host_receipt:raise ValueError('The built runtime does not record its renderer recipe ABI')
+        abi=host_receipt['renderer_recipe_abi']
+        built=None if abi is None else {**abi,'variant':(host_receipt.get('renderer_recipe_abi_inputs') or {}).get('variant')}
+        select_seed_rows(source,profile,built,variants=variants)
     generated=None
     if recipe=='function-native':
         identity=json.loads((functions.parent/'identity.json').read_text(encoding='utf-8'))

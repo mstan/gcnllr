@@ -162,6 +162,20 @@ def host_keywords(selections):
     return recompcore_build.selection_keywords(parsed)
 
 
+def renderer_recipe_selection(profile,selections):
+    """The selected renderer mode's recipe ABI for a title build, from the
+    renderer's own selector; None when that mode has no portable recipes."""
+    from recompcore_build import renderer_recipe_contract
+    if profile['build']['recipe'] in ('function-native','firmware-native'):
+        options=host_keywords(selections)
+    else:
+        # Block-native exposes no frame-packet or game-state selection. Its
+        # Aurora default is the retail renderer without frame packets.
+        options={'graphics':selections.get('graphics','aurora'),
+                 'render_pipeline':selections.get('render_pipeline','auto')}
+    return renderer_recipe_contract(**options)
+
+
 def block_argv(selections,parser):
     """Forward declared selections to the block-native entry's own options."""
     for key in selections:

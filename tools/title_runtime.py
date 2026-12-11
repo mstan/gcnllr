@@ -62,37 +62,53 @@ def retain_legacy_device_cache(directory: Path) -> None:
 
 PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 
-def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None) -> Path | None:
-    """A package ships the seed beside its executable; a source checkout
-    uses the cache its title declares."""
-    if PROFILE["application"].get("pipeline_cache") and PROFILE["application"].get("pipeline_manifest"):
+def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None,
+                        variant: str | None = None, portable: bool = True) -> Path | None:
+    """A package ships the seed beside its executable; a source checkout or a
+    staged launcher prepares the recipes its title declares.
+
+    runtime_abi/variant describe the built renderer mode; portable=False means
+    that mode has no portable recipes. Recipes recorded for another mode are
+    skipped with one notice; recipes stale for this mode fail."""
+    application = PROFILE["application"]
+    if application.get("pipeline_cache") and application.get("pipeline_manifest"):
         raise ValueError("Declare a graphics recipe manifest or a legacy cache, not both")
     seed = executable.with_name(PIPELINE_CACHE_SEED)
     if seed.is_file():
         return seed
     staged = (Path(__file__).resolve().parents[1] / "player-runtime.json").is_file()
-    manifest = PROFILE["application"].get("pipeline_manifest")
-    if manifest:
-        from pipeline_cache import digest, read_manifest, write
-        # Source launchers stage the declared manifest locally alongside the
-        # player-runtime marker. Packages normally have only the compiled seed;
-        # a missing seed and local manifest loses coverage, not the ability to Play.
-        source = (ROOT / manifest).resolve()
-        if not source.is_relative_to(ROOT.resolve()):
-            raise ValueError("The graphics recipe manifest must be inside the title")
-        if staged and not source.is_file():
-            return None
-        if runtime_abi is None:
-            raise ValueError("Rebuild the runtime to record its renderer recipe ABI before preparing recipes")
-        rows = read_manifest(source, PROFILE, runtime_abi=runtime_abi)
-        seed = directory / "manifests" / (digest(source) + ".db")
-        if not seed.is_file():
-            write(seed, rows)
-        return seed
-    if staged:
+    manifest = application.get("pipeline_manifest")
+    declared = manifest or application.get("pipeline_cache")
+    if not declared:
         return None
-    declared = PROFILE["application"].get("pipeline_cache")
-    return ROOT / declared if declared and (ROOT / declared).is_file() else None
+    source = (ROOT / declared).resolve()
+    if not source.is_relative_to(ROOT.resolve()):
+        raise ValueError("The graphics recipe data must be inside the title")
+    # Staged launchers copy the declared data beside the player-runtime marker.
+    # Packages normally have only the compiled seed; missing data loses
+    # coverage, not the ability to Play. A source title must have its manifest.
+    if not source.is_file() and (staged or not manifest):
+        return None
+    if runtime_abi is None and portable:
+        raise ValueError("Rebuild the runtime to record its renderer recipe ABI before preparing recipes")
+    from pipeline_cache import CacheError, digest, known_recipe_variants, select_seed_rows, write
+    selected = None if runtime_abi is None else {**runtime_abi, "variant": variant} if variant else runtime_abi
+
+    def variants():
+        try:
+            return known_recipe_variants()
+        except (CacheError, RuntimeError):
+            return None  # A staged player may not carry the renderer's selector.
+    rows, notice = select_seed_rows(source, PROFILE, selected, legacy=not manifest, variants=variants)
+    if notice:
+        print(notice, file=sys.stderr)
+    if rows is None or not manifest:
+        # A compatible legacy database is the seed itself (package-time check).
+        return None if rows is None else source
+    seed = directory / "manifests" / (digest(source) + ".db")
+    if not seed.is_file():
+        write(seed, rows)
+    return seed
 
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
@@ -140,7 +156,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     device_cache.mkdir(exist_ok=True)
     retain_legacy_device_cache(device_cache)
     executable = Path(inputs["executable"]["path"])
-    seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get('renderer_recipe_abi'))
+    recipe_inputs = host.get("renderer_recipe_abi_inputs") or {}
+    seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"),
+                               variant=recipe_inputs.get("variant"),
+                               portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
@@ -241,7 +260,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             from pipeline_cache import export_learned
             abi = host.get("renderer_recipe_abi")
             if abi is not None:
-                export_learned(out / "learned-recipes.json", device_cache, PROFILE, abi)
+                export_learned(out / "learned-recipes.json", device_cache, PROFILE, abi,
+                               recipe_inputs.get("variant"))
         except (OSError, ValueError, KeyError) as error:
             print(f"Could not export learned graphics recipes: {error}", file=sys.stderr)
     return code
