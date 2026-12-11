@@ -1088,6 +1088,11 @@ static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxChec
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
 #endif
+    /* The loaded machine starts a new presentation timeline. A load between a
+     * retrace and active video must not give that field's scanout the timestamp
+     * of the field that was running before the load. Rollback needs no reset:
+     * re-simulation ends in the live field and skips its boundaries. */
+    m->field_native_ns=0;
     if(!m->failed)present_field(m,0,true);
     return !m->failed;
 }
