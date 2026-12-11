@@ -110,6 +110,24 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
             (unsigned long long)s->work.texture_copies,(unsigned long long)s->work.gx_readback_ns);
         for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
             fprintf(file,",\"%s\":%llu",keys[phase],(unsigned long long)s->phase_ns[phase]);
+#ifdef GCN_FRAME_TIMELINE_VERSION
+        static const char* kinds[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
+        fprintf(file,",\"timeline\":{\"field_cycles\":%llu,\"field_time_ns\":%llu,\"field_xfb_address\":%u,\"field_xfb_generation\":%llu",
+            (unsigned long long)s->timeline.field_cycles,(unsigned long long)s->timeline.field_time_ns,
+            s->timeline.field_xfb_address,(unsigned long long)s->timeline.field_xfb_generation);
+        for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
+            const GcnFieldMarks* marks=&s->timeline.marks[kind];
+            const uint64_t first_mark=marks->count>GCN_FIELD_MARK_CAPACITY?marks->count-GCN_FIELD_MARK_CAPACITY:0;
+            fprintf(file,",\"%s\":{\"count\":%llu,\"events\":[",kinds[kind],(unsigned long long)marks->count);
+            for(uint64_t i=first_mark;i<marks->count;++i) {
+                const GcnFieldMark* mark=&marks->latest[i%GCN_FIELD_MARK_CAPACITY];
+                fprintf(file,"%s{\"guest_cycles\":%llu,\"time_ns\":%llu,\"value\":%llu}",i==first_mark?"":",",
+                    (unsigned long long)mark->guest_cycles,(unsigned long long)mark->time_ns,(unsigned long long)mark->value);
+            }
+            fputs("]}",file);
+        }
+        fputc('}',file);
+#endif
         fputc('}',file);first=false;
     }
     fputs("]}\n",file);
