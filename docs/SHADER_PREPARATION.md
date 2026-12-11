@@ -61,9 +61,9 @@ for configurations outside the catalog.
 
 For qualification, force the general path in an optimized development candidate
 using `GCNLLR_VALIDATE_GENERAL_SHADER` before preparing the warm catalog. This
-diagnostic is compiled out of player builds. `GCNLLR_GX_PROFILE` retains the
-existing blocking-wait records and adds one unique-encounter summary at exit.
-Its denominator is distinct retail keys actually encountered, not repeated warm
-draws. Report startup cost separately, retain a held-out character/effect, and
-keep native game fields distinct from interpolated host presents. Development
-ring or deliberate pause intervals are not production throughput measurements.
+diagnostic is compiled out of player builds. Keep the basic check proportionate,
+then prepare an owner playtest. Correct pictures and the owner's experience of
+first-use hiccups determine acceptance; a numerical coverage percentage or cold/
+warm statistics campaign is not a gate. Existing `GCNLLR_GX_PROFILE` diagnostics
+remain available to explain a concrete reported hitch. Keep native game fields
+distinct from interpolated host presents when interpreting them.
