@@ -352,8 +352,12 @@ def write(path: Path, rows: list[tuple]) -> None:
 
 
 def digest(path: Path) -> str:
+    # hashlib.file_digest is Python 3.11+; the build accepts Python 3.10.
+    value = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            value.update(block)
+    return value.hexdigest()
 
 
 def describe(path: Path) -> dict:
