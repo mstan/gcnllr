@@ -19,8 +19,7 @@ typedef struct GcnNetplay {
     unsigned char aspect_width, aspect_height;
     bool local_override;
     bool local_mouse_enabled;
-    FILE* input_recording;
-    FILE* input_playback;
+    bool input_playback; /* Gameplay Diagnostics session playback supplies every seat */
 } GcnNetplay;
 
 static inline bool gcn_netplay_active(const GcnNetplay* net) {
@@ -41,12 +40,10 @@ typedef uint32_t (*GcnNetplayReadWord)(void* context, uint32_t address);
 GcnNetplayView gcn_netplay_title_view(const GcnNetplay*, GcnNetplayReadWord,
                                      void* context, uint32_t self, uint32_t flags);
 
-bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],bool blank_card,
-                      const char* record_path,const char* playback_path);
+bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],bool blank_card,bool session_playback);
 void gcn_netplay_close(GcnNetplay*);
 /* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
 int gcn_netplay_ready(GcnNetplay*);
-/* Admission also returns 2 at the end of a local recording. */
 int gcn_netplay_admit(GcnNetplay*);
 void gcn_netplay_advance(GcnNetplay*);
 void gcn_netplay_wait(GcnNetplay*);

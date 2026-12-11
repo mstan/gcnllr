@@ -211,6 +211,49 @@ compatibility does not.
 
 ## Diagnostics and qualification
 
+### Gameplay Diagnostics session recording
+
+Every player links the session recorder (`src/recompcore/session_replay.*`,
+shared `recomp-diagnostics-core` replay writer). With the launcher's Gameplay
+Diagnostics toggle, `title_runtime.py` passes `--session-record <session>/replay`.
+It is host-only observation: guest execution is identical with it on or off.
+
+- One admission (`admit_pads`, `machine_session.inc`) carries every pad sample
+  to SI: host pads at the VI field edge (tick `F`, the established sampling
+  point), netplay seats and the development replay queue at the title pad-read
+  entry (tick `P`), netplay seat setup (`S`). Records name the admission
+  sequence, field index and guest cycles, never host time.
+- `session.replay` is text: `GCNREPLAY 1`, header lines (`BUILD`, `ROM`,
+  `BIOS`, `MODS`, `RECORDS`, `NETPLAY`, `TICK`, `EFB_SCALE`,
+  `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `SRAM`, `RTC`, `CARDA`,
+  `CARDB`, `DIGEST`), then records: `S` card image blobs (zlib, in
+  `session.replay.state`), `I` four-port input on change, `K` keyboard/mouse
+  reads on change, `V` host output view on change, `H` per-field digest (CPU,
+  devices, rotating 512 KiB MEM1/ARAM slices; all memory about once per
+  second), `T` slow-field host timeline (never verified), `E` end, `X` early
+  stop. `disc.sha256` is written beside it by a background-priority thread.
+- The background writer flushes about every 100 ms. A full queue or the
+  256 MiB per-session cap stops recording with one message; the game thread
+  never waits on it.
+- `--session-replay DIR` checks the header line by line (a GPU/driver
+  difference only warns), mounts the recorded cards/SRAM/RTC as volatile media
+  with no persistence path, injects the recorded input at the same admission,
+  verifies every `H` and stops at the end (exit 0). A truncated tail is
+  replayed through its last complete record. The first mismatch prints
+  `FIRST DIVERGENCE field=N part=<name>`, writes `replay-divergence.json`
+  (parts plus 1 MiB MEM1/ARAM block hashes) and exits 2.
+  `--replay-until-field N`, `--replay-paced-from-field N` (unpaced and silent
+  before N) and `--replay-verify-full` (full MEM1+ARAM per field) apply.
+- Netplay input is recorded through the same admission; the former
+  `GCNRPL01` netplay input file and `--netplay-record-input`/
+  `--netplay-play-input` are retired (`--session-replay` with the match's
+  `--netplay` seats replays a match). Rollback matches are not recorded.
+- Development interventions without a guest position (debugger pad override
+  outside a replay tick, guest RAM write, disc change, checkpoint load) still
+  take effect; they stop the recording, or end a replay, with one message.
+- `GCNLLR_TEST_INPUT_SCRIPT` (test only) replaces the host controller source
+  with a scripted per-field input file for automated hidden runs.
+
 The existing newline-delimited localhost TCP interface is compiled and linked
 only when `GCNLLR_DEVELOPMENT=ON`. It starts only for an explicit nonzero control
 port. Ordinary players and owner reviews without development enabled contain

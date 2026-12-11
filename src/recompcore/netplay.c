@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "netplay.h"
-#include <gc_wii/exclusive_file.h>
 #include "recomp_net/startup_profiles.h"
 #include <SDL3/SDL_cpuinfo.h>
 
@@ -18,7 +17,7 @@ static bool parse_u32(const char* text, int base, rnet_u32* out) {
     return true;
 }
 
-enum { PadBytes = 8, MouseBytes = 22, InputRowSeatBytes = 1 + MouseBytes };
+enum { PadBytes = 8, MouseBytes = 22 };
 _Static_assert(MouseBytes <= RNET_INPUT_MAX, "Mouse input must fit in one Recomp Net sample");
 
 static void put_float(rnet_u8* bytes, float value) {
@@ -84,53 +83,12 @@ static void apply_inputs(GcnNetplay* net,const RNetInputSample* slots,int count)
     }
 }
 
+/* The agreed seat samples enter the guest through the machine's one pad
+ * admission (title tick P), which the Gameplay Diagnostics session records;
+ * keyboard/mouse samples are recorded where title code reads them. */
 static void publish(rnet_u32 tick,const RNetInputSample* slots,int count,void* context) {
     (void)tick;
-    GcnNetplay* net=context;
-    if(net->input_recording) {
-        rnet_u8 row[4 * InputRowSeatBytes]={0};
-        for(int seat=0;seat<count;seat++) {
-            const RNetInputSample* sample=&slots[seat];
-            rnet_u8* output=&row[seat * InputRowSeatBytes];
-            if(sample->size==PadBytes || sample->size==MouseBytes) {
-                output[0]=sample->size;
-                memcpy(output+1,sample->bytes,sample->size);
-            }
-        }
-        if(fwrite(row,InputRowSeatBytes,(size_t)count,net->input_recording)!=(size_t)count) {
-            fprintf(stderr,"[netplay] input recording write failed\n");
-            fclose(net->input_recording);
-            net->input_recording=NULL;
-        }
-    }
-    apply_inputs(net,slots,count);
-}
-
-static int playback_admit(GcnNetplay* net) {
-    rnet_u8 row[4 * InputRowSeatBytes];
-    const size_t size=net->count * InputRowSeatBytes;
-    const size_t got=fread(row,1,size,net->input_playback);
-    if(!got && feof(net->input_playback) && !ferror(net->input_playback)) {
-        fprintf(stderr,"[netplay] input playback reached the end of the recording\n");
-        return 2;
-    }
-    if(got!=size) {
-        fprintf(stderr,"[netplay] input playback row is unreadable or truncated\n");
-        return -1;
-    }
-    RNetInputSample samples[4]={0};
-    for(unsigned seat=0;seat<net->count;seat++) {
-        const rnet_u8* input=&row[seat * InputRowSeatBytes];
-        const unsigned bytes=input[0];
-        if(bytes!=0 && bytes!=PadBytes && bytes!=MouseBytes) {
-            fprintf(stderr,"[netplay] input playback has an invalid seat sample\n");
-            return -1;
-        }
-        samples[seat].size=(rnet_u8)bytes;
-        memcpy(samples[seat].bytes,input+1,bytes);
-    }
-    apply_inputs(net,samples,net->count);
-    return 1;
+    apply_inputs(context,slots,count);
 }
 
 static RNetProfileCaps execution_capabilities(void) {
@@ -150,8 +108,7 @@ static RNetProfileCaps execution_capabilities(void) {
     return caps;
 }
 
-bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
-                      const char* record_path,const char* playback_path) {
+bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,bool playback) {
     const size_t count=strlen(args[3]);
     const size_t identity_length=strlen(args[6]);
     char wire_identity[9]={0};
@@ -163,8 +120,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
        !parse_u32(args[1],10,&slot) || slot>=count ||
        !parse_u32(args[2],10,&delay) || delay<2 || delay>20 ||
        !parse_u32(wire_identity,16,&identity) || !identity ||
-       (!playback_path && !args[4][0]) || (record_path && playback_path) ||
-       ((record_path || playback_path) && identity_length!=64))
+       (!playback && !args[4][0]))
         return false;
     const char* aspect=getenv("GCNLLR_NETPLAY_ASPECT");
     net->aspect_width=16;
@@ -193,22 +149,10 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     if(blank_card)identity=(identity^0x43415231u)*16777619u;
     net->count=(unsigned char)count;
     net->local_slot=(unsigned char)slot;
-    // Each row stores the resolved seat samples at one game input boundary.
-    // Local perspective and transport addresses are independent of the input stream.
-    unsigned char header[80]="GCNRPL01";
-    memcpy(header+8,args[6],identity_length);
-    header[72]=net->count;
-    header[73]=blank_card;
-    memcpy(header+74,net->ports,count);
-    if(playback_path) {
-        unsigned char actual[sizeof(header)];
-        net->input_playback=fopen(playback_path,"rb");
-        if(!net->input_playback ||
-           fread(actual,1,sizeof(actual),net->input_playback)!=sizeof(actual) ||
-           memcmp(header,actual,sizeof(header))) {
-            fprintf(stderr,"[netplay] input playback does not match this build, disc or seat configuration\n");
-            goto failed;
-        }
+    if(playback) {
+        /* Session playback supplies every seat; the session header already
+         * matched this build, disc, seats and cold-start card. */
+        net->input_playback=true;
         return true;
     }
     RNetConfig config;
@@ -232,15 +176,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         fprintf(stderr,"[netplay] LAN transport initialization failed\n");
         goto failed;
     }
-    if(record_path) {
-        net->input_recording=gc_wii_fopen_new(record_path,1);
-        if(net->input_recording &&
-           fwrite(header,1,sizeof(header),net->input_recording)!=sizeof(header)) {
-            fclose(net->input_recording);
-            net->input_recording=NULL;
-        }
-        if(!net->input_recording)fprintf(stderr,"[netplay] could not start input recording\n");
-    }
+
     fprintf(stderr,"[netplay] seat=%u port=%u players=%u input-delay=%u\n",
             net->local_slot+1,net->ports[slot]+1,net->count,config.input_delay);
     if(blank_card)fprintf(stderr,"[netplay] Slot A: formatted volatile 251-block card\n");
@@ -251,14 +187,7 @@ failed:
 }
 
 void gcn_netplay_close(GcnNetplay* net) {
-    if(net->input_recording) {
-        if(fclose(net->input_recording))fprintf(stderr,"[netplay] input recording flush failed\n");
-        net->input_recording=NULL;
-    }
-    if(net->input_playback) {
-        fclose(net->input_playback);
-        net->input_playback=NULL;
-    }
+    net->input_playback=false;
     if(!net->session)return;
     rnet_session_send_bye(net->session);
     rnet_session_destroy(net->session);
@@ -296,7 +225,7 @@ int gcn_netplay_ready(GcnNetplay* net) {
 }
 
 int gcn_netplay_admit(GcnNetplay* net) {
-    if(net->input_playback)return playback_admit(net);
+    if(net->input_playback)return 1;
     rnet_session_pump(net->session);
     if(failed(net))return -1;
     return rnet_session_try_admit(net->session,rnet_session_sim_tick(net->session));

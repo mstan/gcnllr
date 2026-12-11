@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 namespace {
-bool installed{},unpaced{};
+bool installed{},unpaced{},start_unpaced{},boot_suppressed{},fast_forward{};
 uint64_t next_field_ns{};
 void push(const s16* pcm,u32 frames){recomp_audio_aurora_push(pcm,frames);}
 void set_rate(u32 rate){recomp_audio_aurora_set_rate(rate);}
@@ -18,12 +18,20 @@ extern "C" bool gcn_native_audio_host_start(bool silent,bool unlimited) {
     RecompAudioAuroraOptions options{silent,unlimited,silent&&device&&!std::strcmp(device,"1"),std::getenv("GCNLLR_AUDIO_HITCH_TRACE")};
     if(!recomp_audio_aurora_start(&options))return false;
     DolPlatformOps ops{};ops.audio_push=push;ops.audio_set_sample_rate=set_rate;
-    dol_platform_install(&ops);installed=true;unpaced=unlimited;next_field_ns=0;return true;
+    dol_platform_install(&ops);installed=true;unpaced=start_unpaced=unlimited;boot_suppressed=fast_forward=false;next_field_ns=0;return true;
 }
 extern "C" bool gcn_native_audio_host_unpaced(void){return recomp_audio_aurora_unpaced();}
 extern "C" uint64_t gcn_native_audio_host_submit_ns(void){return recomp_audio_aurora_submit_ns();}
 extern "C" bool gcn_native_audio_host_observe_stream(void* stream){return recomp_audio_aurora_observe_stream(stream);}
-extern "C" void gcn_native_audio_host_suppress(bool value){recomp_audio_aurora_suppress(value);}
+extern "C" void gcn_native_audio_host_suppress(bool value){boot_suppressed=value;recomp_audio_aurora_suppress(boot_suppressed||fast_forward);}
+// Session replay fast-forward: unpaced and silent until the paced field, then
+// the session's own pacing and audio resume from a clean stream.
+extern "C" bool gcn_native_audio_host_set_fast_forward(bool value,uint32_t rate){
+    if(!installed || value==fast_forward)return installed;
+    fast_forward=value;unpaced=value||start_unpaced;next_field_ns=0;
+    recomp_audio_aurora_suppress(boot_suppressed||fast_forward);
+    return value || recomp_audio_aurora_discontinuity(rate);
+}
 extern "C" bool gcn_native_audio_host_present(void){return recomp_audio_aurora_present();}
 extern "C" bool gcn_native_audio_host_pause(void){next_field_ns=0;return recomp_audio_aurora_pause();}
 extern "C" bool gcn_native_audio_host_discontinuity(uint32_t rate){next_field_ns=0;return recomp_audio_aurora_discontinuity(rate);}

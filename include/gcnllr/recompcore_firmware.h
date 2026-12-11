@@ -23,7 +23,27 @@ typedef struct GcnFirmwareConfig {
     const char* sram_path;      /* persistent combined RTC and SRAM image */
     u32 fixed_rtc;              /* shared cold-start epoch, or zero for normal boot */
     bool volatile_card_a;      /* identical formatted RAM-backed Slot A */
+    /* Session playback: console media a recording captured. Each image is
+     * copied into a volatile card with no backing file, and SRAM/RTC replace
+     * the defaults and the host clock sample. Excludes memory_card/sram_path. */
+    const u8* volatile_card_image[2];
+    u32 volatile_card_size[2];
+    const u8* initial_sram;    /* GCN_SRAM_SIZE_BYTES (64), or NULL */
+    u32 initial_rtc;
+    bool initial_rtc_running;
 } GcnFirmwareConfig;
+
+/* The console media this firmware opened, exactly as the guest first sees
+ * them: SRAM (including card unlock identities), the RTC start value and each
+ * card's raw image. Borrowed; valid until the guest runs. */
+typedef struct GcnFirmwareMedia {
+    const u8* sram;
+    u32 rtc_counter;
+    bool rtc_running;
+    const u8* card[2];
+    u32 card_size[2];
+} GcnFirmwareMedia;
+bool gcn_recompcore_firmware_media(const GcnRecompcoreFirmware*,GcnFirmwareMedia*);
 
 typedef struct GcnFirmwareStats {
     u64 rom_reads;

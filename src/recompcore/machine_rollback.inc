@@ -95,13 +95,17 @@ static void rollback_neutral(void* user,int seat,RNetRbFrame* out) {
 static void rollback_publish(void* user,u32 tick,const RNetRbFrame* rows,int count,int replay) {
     (void)tick;(void)replay;
     GcnNativeMachine* m=user;
+    /* Seats enter through the one admission. Rollback re-simulation runs no
+     * session (recording is suspended for rollback matches at start). */
+    GcnSessionInput input=m->admitted;
     for(int i=0;i<count;i++) {
         const RNetRbFrame* row=&rows[i];
         const GcnllrPad pad={.buttons=row->buttons,.stick_x=(u8)(row->stick_x+128),
             .stick_y=(u8)(row->stick_y+128),.substick_x=row->rx,.substick_y=row->ry,
             .trigger_l=row->lt,.trigger_r=row->rt};
-        if(!apply_pad(m,m->netplay.ports[i],&pad,false))m->failed=true;
+        session_set_port(&input,m->netplay.ports[i],&pad,false);
     }
+    if(!admit_pads(m,'P',&input))m->failed=true;
 }
 
 static void rollback_resim_begin(void* user) {

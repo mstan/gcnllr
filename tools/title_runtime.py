@@ -178,9 +178,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
         if features.get("netplay_input_replay"):
             if netplay_input is not None:
-                command.extend(("--netplay-play-input", str(netplay_input)))
-            elif diagnostics:
-                command.extend(("--netplay-record-input", str(out / "netplay-inputs.bin")))
+                command.extend(("--session-replay", str(netplay_input)))
         elif netplay_input is not None:
             raise ValueError("This title runtime does not support netplay input playback.")
         else:
@@ -201,6 +199,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         command.extend(("--sram", str(profile / "SRAM.raw")))
     if "module" in inputs:
         command.extend(("--module", inputs["module"]["path"]))
+    if diagnostics and netplay_input is None:
+        command.extend(("--session-record", str(out / "replay")))
     if port:
         command.extend(("--debug-port", str(port)))
     if background:

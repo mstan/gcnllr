@@ -685,7 +685,13 @@ target_include_directories(gcnllr_recompcore_firmware PUBLIC
   "${GCNLLR_ROOT}/include" "${_floor}/include" PRIVATE "${_host}")
 target_link_libraries(gcnllr_recompcore_firmware PUBLIC
   gcnllr_recompcore_cpu ipl_descramble_core PRIVATE recomp-persistence-core::core)
+include("${GCNLLR_ROOT}/cmake/SessionReplay.cmake")
+gcnllr_add_session_replay()
+if(TARGET gcnllr-native-reset)
+  target_link_libraries(gcnllr-native-reset PRIVATE gcnllr_session_replay)
+endif()
 if(BUILD_TESTING)
+  gcnllr_add_session_replay_test()
   add_executable(test_native_card "${GCNLLR_ROOT}/tests/test_native_card.c")
   target_link_libraries(test_native_card PRIVATE gcnllr_recompcore_firmware)
   add_test(NAME native_card_contract COMMAND test_native_card "${CMAKE_BINARY_DIR}/native-card-test.raw")
