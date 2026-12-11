@@ -2,7 +2,7 @@
 #ifndef GCNLLR_RECOMPCORE_FRAME_COST_H
 #define GCNLLR_RECOMPCORE_FRAME_COST_H
 #include <stdint.h>
-#define GCN_FRAME_TIMELINE_VERSION 1
+#define GCN_FRAME_TIMELINE_VERSION 2
 
 typedef enum GcnFramePhase {
     GCN_FRAME_HOST,
@@ -54,6 +54,11 @@ typedef struct GcnFieldTimeline {
     uint64_t field_cycles, field_time_ns;
     uint64_t field_xfb_generation;
     uint32_t field_xfb_address;
+    /* Populated at actual active-video observation. The retrace window above
+     * and its physical display_copies/IRQ observations retain their meaning. */
+    uint64_t scanout_cycles, scanout_time_ns, scanout_xfb_generation, scanout_token;
+    uint64_t scanout_display_copies;
+    uint32_t scanout_xfb_address;
     GcnFieldMarks marks[GCN_FIELD_MARK_KIND_COUNT];
 } GcnFieldTimeline;
 
@@ -68,6 +73,7 @@ typedef struct GcnFrameCostRing {
     GcnFrameCost samples[GCN_FRAME_COST_CAPACITY];
     GcnFrameWork work_cursor;
     GcnFieldTimeline timeline;
+    uint64_t scanout_copy_cursor;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
     GcnFramePhase phase;
 } GcnFrameCostRing;

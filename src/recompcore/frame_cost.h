@@ -78,6 +78,23 @@ static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cy
     ring->timeline.field_xfb_generation=generation;
 }
 
+/* Add the later active-video latch to its already-published retrace record.
+ * Never redefine the physical copy count sampled at the retrace boundary. */
+static inline void gcn_frame_scanout(GcnFrameCostRing* ring,uint64_t field,uint64_t cycles,
+        uint32_t address,uint64_t generation,uint64_t token,uint64_t copies) {
+    if(!ring || !ring->ticks_per_second)return;
+    GcnFrameCost* sample=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
+    if(sample->field!=field)return;
+    GcnFieldTimeline* timeline=&sample->timeline;
+    timeline->scanout_cycles=cycles;
+    timeline->scanout_time_ns=gcn_frame_ns(ring,gcn_frame_now());
+    timeline->scanout_xfb_address=address;
+    timeline->scanout_xfb_generation=generation;
+    timeline->scanout_token=token;
+    timeline->scanout_display_copies=copies-ring->scanout_copy_cursor;
+    ring->scanout_copy_cursor=copies;
+}
+
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                      uint64_t xfb_generation,GcnFrameWork work) {
     gcn_frame_account(ring);
@@ -127,6 +144,10 @@ static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
 static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles,
                                         uint32_t address,uint64_t generation) {
     (void)ring;(void)guest_cycles;(void)address;(void)generation;
+}
+static inline void gcn_frame_scanout(GcnFrameCostRing* ring,uint64_t field,uint64_t cycles,
+        uint32_t address,uint64_t generation,uint64_t token,uint64_t copies) {
+    (void)ring;(void)field;(void)cycles;(void)address;(void)generation;(void)token;(void)copies;
 }
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                    uint64_t xfb_generation,GcnFrameWork work) {

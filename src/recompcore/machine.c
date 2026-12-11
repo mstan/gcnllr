@@ -188,6 +188,7 @@ typedef struct GcnNativeMachine {
     bool skip_bios;
     u64 firmware_xfb_generation;
     u64 scanout_native_ns;
+    u64 field_native_ns;
     bool firmware_gx_edge;
     u32 bs1_crc;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
@@ -831,7 +832,23 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
     m->quit = m->host_graphics.quit;
-    if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+}
+
+/* VI observes framebuffer ownership when active video starts. Retrace IRQs
+ * and their handlers execute during blanking before this callback; a display
+ * copy crossing the field boundary must not select an older XFB for a whole
+ * extra field. Pacing, audio and input stay in field_present below. */
+static void scanout_present(void* user) {
+    GcnNativeMachine* m=user;
+#ifdef GCNLLR_RECOMP_ROLLBACK
+    if(m->replaying)return;
+#endif
+    const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
+    present_field(m,m->field_native_ns);
+    gcn_frame_scanout(&m->frame_cost,gcn_vi_get_field_count(),m->video.last_cycles,
+        m->graphics.presented_address,m->graphics.presented_generation,
+        m->graphics.presented_token,m->host_graphics.display_copies);
+    gcn_frame_phase(&m->frame_cost,previous);
 }
 
 static void begin_title_presentation(GcnNativeMachine* m) {
@@ -865,7 +882,20 @@ static void field_present(void* user,double seconds) {
         native_ns=m->scanout_native_ns+1;
         m->scanout_native_ns+=(u64)(seconds*1000000000.0+0.5);
     } else m->scanout_native_ns=0;
-    present_field(m,native_ns);
+    m->field_native_ns=native_ns;
+#if GCNLLR_INDEPENDENT_SERVICES
+    /* Audio service and GPU retirement keep their original field barrier.
+     * The later scanout observes them again at its own actual dependency. */
+    if(m->graphics.renderer && !services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
+#endif
+    /* Preserve the established input sampling boundary. Only framebuffer
+     * observation moves past the register-defined vertical blanking region. */
+    if(m->graphics.renderer) {
+        m->graphics.renderer->status(&m->host_graphics);
+        m->failed|=m->host_graphics.failed;
+        m->quit|=m->host_graphics.quit;
+        if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+    }
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!m->failed && !m->quit) {
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_AUDIO_PRESENT);
@@ -1849,6 +1879,7 @@ int main(int argc, char** argv) {
     gcn_vi_set_irq(&machine.video,video_irq,&machine);
     gcn_vi_set_si_poll_hook(&machine.video,si_poll,&machine);
     gcn_vi_set_field_hook(&machine.video,field_present,&machine);
+    gcn_vi_set_scanout_hook(&machine.video,scanout_present,&machine);
     machine.pi[0x2C / 4] = 0x246500B1u;
     machine.spr[287] = 0x00083214u;
     gcn_native_clock_init(&machine.clock_registers);

@@ -142,6 +142,14 @@ replacement can own the consumers of formerly shared internal state.
 
 ## Graphics and audio
 
+The native machine observes the VI framebuffer at the start of active video,
+after the guest-programmed equalization and pre-blanking interval. Retrace
+interrupts and their handlers may update the framebuffer during that interval.
+Field pacing, input sampling and audio service retain the field-boundary clock.
+Diagnostics retain physical per-retrace copy counts and record the later
+scanout address, generation, token and copy interval separately; a copy crossing
+retrace is not by itself proof that the displayed image was held or skipped.
+
 The build-selected batched submission provider may publish an immutable GPU
 resource handle before submitting its recording packet. It records each copy's
 encoding after that copy's resolved snapshot and before reuse/clear can affect
