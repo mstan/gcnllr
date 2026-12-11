@@ -28,8 +28,13 @@ configuration for the same key is rejected. Build/package data stays reproducibl
 python gcnllr/tools/pipeline_cache.py compile shaders/pipelines.json initial_pipeline_cache.db --title title.json
 ```
 
-The renderer owns `native/gx/recipe_abi.json` and checks its versions and sizes
-against the compiled recipe types. Tools use the pinned core's contract by
+The renderer owns `native/gx/recipe_abi.json` and its variant data/selector.
+The selector resolves the actual render pipeline and packet configuration;
+CMake writes `gcnllr-services/renderer-recipe-abi.json` and checks the selected
+versions and sizes against the compiled types. Build receipts snapshot that
+configured contract and reject metadata changes during compilation. The default
+retail/packet contract is unchanged; other supported renderer configurations
+retain their own versions and sizes. Tools use the pinned core's contract by
 default; `--runtime-abi FILE` selects a renderer-produced contract explicitly.
 Compilation rejects a differing manifest contract or row layout. Title builds
 record the actual built contract, and packaging validates against that receipt,
