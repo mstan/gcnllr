@@ -51,6 +51,8 @@ typedef struct GcnFieldMarks {
 } GcnFieldMarks;
 typedef struct GcnFieldTimeline {
     uint64_t field_cycles, field_time_ns;
+    uint64_t field_xfb_generation;
+    uint32_t field_xfb_address;
     GcnFieldMarks marks[GCN_FIELD_MARK_KIND_COUNT];
 } GcnFieldTimeline;
 

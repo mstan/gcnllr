@@ -847,7 +847,9 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
     if(m->replaying)return;
 #endif
-    gcn_frame_field_edge(&m->frame_cost,m->video.last_cycles);
+    u32 edge_address,edge_width,edge_height,edge_stride;
+    (void)gcn_vi_xfb_info(&edge_address,&edge_width,&edge_height,&edge_stride);
+    gcn_frame_field_edge(&m->frame_cost,m->video.last_cycles,edge_address,m->graphics.xfb_generation);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {

@@ -69,10 +69,13 @@ static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
     marks->latest[at]=(GcnFieldMark){guest_cycles,gcn_frame_ns(ring,gcn_frame_now()),value};
 }
 
-static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles) {
+static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles,
+                                        uint32_t address,uint64_t generation) {
     if(!ring || !ring->ticks_per_second)return;
     ring->timeline.field_cycles=guest_cycles;
     ring->timeline.field_time_ns=gcn_frame_ns(ring,gcn_frame_now());
+    ring->timeline.field_xfb_address=address;
+    ring->timeline.field_xfb_generation=generation;
 }
 
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
@@ -121,8 +124,9 @@ static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
                                   uint64_t guest_cycles,uint64_t value) {
     (void)ring;(void)kind;(void)guest_cycles;(void)value;
 }
-static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles) {
-    (void)ring;(void)guest_cycles;
+static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles,
+                                        uint32_t address,uint64_t generation) {
+    (void)ring;(void)guest_cycles;(void)address;(void)generation;
 }
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                    uint64_t xfb_generation,GcnFrameWork work) {

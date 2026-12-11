@@ -41,7 +41,9 @@ Value field_timeline(const GcnFieldTimeline& timeline) {
     static constexpr const char* names[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
     static_assert(std::size(names)==GCN_FIELD_MARK_KIND_COUNT);
     Object result{{"field_cycles",number(timeline.field_cycles)},
-        {"field_time_ns",number(timeline.field_time_ns)}};
+        {"field_time_ns",number(timeline.field_time_ns)},
+        {"field_xfb_address",number(timeline.field_xfb_address)},
+        {"field_xfb_generation",number(timeline.field_xfb_generation)}};
     for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
         const auto& group=timeline.marks[kind];
         picojson::array events;
