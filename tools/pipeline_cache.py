@@ -6,7 +6,7 @@ display-cache/pipeline_cache.db. A row holds one fixed-size pipeline
 configuration (render state and shader selection), its key and the first
 frame that used it; no compiled driver code, paths or game assets. A package
 ships the title's merged cache as runtime/bin/initial_pipeline_cache.db and
-Aurora compiles its pipelines in the background when Play starts.
+Aurora prepares its known pipelines before gameplay when Play starts.
 
     python tools/pipeline_cache.py merge OUTPUT INPUT [INPUT ...]
     python tools/pipeline_cache.py inspect CACHE
