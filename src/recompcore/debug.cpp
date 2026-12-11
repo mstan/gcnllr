@@ -50,7 +50,8 @@ Value field_timeline(const GcnFieldTimeline& timeline) {
         {"scanout_xfb_address",number(timeline.scanout_xfb_address)},
         {"scanout_xfb_generation",number(timeline.scanout_xfb_generation)},
         {"scanout_token",number(timeline.scanout_token)},
-        {"scanout_display_copies",number(timeline.scanout_display_copies)}};
+        {"scanout_display_copies",number(timeline.scanout_display_copies)},
+        {"dropped_display_copies",number(timeline.dropped_display_copies)}};
     for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
         const auto& group=timeline.marks[kind];
         picojson::array events;

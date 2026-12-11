@@ -108,6 +108,7 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
             g->xfb_generation++;
             gcn_frame_mark(g->frame_cost,GCN_FIELD_DISPLAY_COPY,
                 g->guest_cycles?*g->guest_cycles:0,address);
+            gcn_frame_display_copy(g->frame_cost,offset,size);
         }
     }
     return 1;
@@ -235,6 +236,8 @@ static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
         ++g->xfb_generation;
         gcn_frame_mark(g->frame_cost,GCN_FIELD_DISPLAY_COPY,
             g->guest_cycles?*g->guest_cycles:0,copy->address);
+        gcn_frame_display_copy(g->frame_cost,copy->address,
+            (copy->rows-1u)*copy->stride+copy->row_bytes);
     }
     return 1;
 }

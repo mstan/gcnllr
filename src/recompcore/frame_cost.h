@@ -95,6 +95,70 @@ static inline void gcn_frame_scanout(GcnFrameCostRing* ring,uint64_t field,uint6
     ring->scanout_copy_cursor=copies;
 }
 
+/* Dropped-frame classification; the definition is beside
+ * GcnDisplayCopyTracker in gcnllr/recompcore_frame_cost.h. */
+static inline int gcn_display_overlaps(GcnDisplayRange a,GcnDisplayRange b) {
+    return (uint64_t)a.address<(uint64_t)b.address+b.bytes &&
+           (uint64_t)b.address<(uint64_t)a.address+a.bytes;
+}
+static inline int gcn_display_scanned(const GcnDisplayCopyTracker* t,GcnDisplayRange range) {
+    for(uint32_t i=0;i<t->framebuffer_count;++i)
+        if(gcn_display_overlaps(t->framebuffers[i],range))return 1;
+    return 0;
+}
+
+/* A guest display copy completed into [address, address+bytes). */
+static inline void gcn_frame_display_copy(GcnFrameCostRing* ring,uint32_t address,uint32_t bytes) {
+    if(!ring || !bytes)return;
+    GcnDisplayCopyTracker* t=&ring->display;
+    const GcnDisplayRange range={address&0x1FFFFFFFu,bytes};
+    const uint64_t now=gcn_hitch_now_ns();
+    uint32_t kept=0;
+    for(uint32_t i=0;i<t->pending_count;++i) {
+        const GcnPendingDisplayCopy pending=t->pending[i];
+        if(!gcn_display_overlaps(pending.range,range)) {t->pending[kept++]=pending;continue;}
+        if(t->replaying || !gcn_display_scanned(t,pending.range))continue;
+        ++t->dropped;
+        ++ring->timeline.dropped_display_copies;
+        /* key: ordinal of the lost copy; detail: its destination. */
+        gcn_hitch_record(GCN_HITCH_HELD_FIELD,pending.range.address,pending.sequence,
+            pending.time_ns,now,0);
+    }
+    t->pending_count=kept;
+    if(t->pending_count==GCN_PENDING_DISPLAY_COPIES) {
+        /* Forget the oldest unclassified copy; never guess that it dropped. */
+        for(uint32_t i=1;i<t->pending_count;++i)t->pending[i-1]=t->pending[i];
+        --t->pending_count;
+    }
+    t->pending[t->pending_count++]=(GcnPendingDisplayCopy){.sequence=++t->completed,.time_ns=now,.range=range};
+}
+
+/* The VI began scanning [address, address+bytes) as active video. */
+static inline void gcn_frame_display_scanout(GcnFrameCostRing* ring,uint32_t address,uint32_t bytes) {
+    if(!ring || !bytes)return;
+    GcnDisplayCopyTracker* t=&ring->display;
+    const GcnDisplayRange range={address&0x1FFFFFFFu,bytes};
+    uint32_t at=0;
+    while(at<t->framebuffer_count &&
+          (t->framebuffers[at].address!=range.address || t->framebuffers[at].bytes!=range.bytes))++at;
+    if(at==t->framebuffer_count) {
+        if(t->framebuffer_count<GCN_SCANNED_FRAMEBUFFERS)++t->framebuffer_count;
+        else at=GCN_SCANNED_FRAMEBUFFERS-1;
+    }
+    for(;at>0;--at)t->framebuffers[at]=t->framebuffers[at-1];
+    t->framebuffers[0]=range;
+    uint32_t kept=0;
+    for(uint32_t i=0;i<t->pending_count;++i)
+        if(!gcn_display_overlaps(t->pending[i].range,range))t->pending[kept++]=t->pending[i];
+    t->pending_count=kept;
+}
+
+/* A restored checkpoint has no record of which copies were shown. Forgetting
+ * them can only miss a drop, never invent one. */
+static inline void gcn_frame_display_reset(GcnFrameCostRing* ring) {
+    if(ring)ring->display.pending_count=0;
+}
+
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                      uint64_t xfb_generation,GcnFrameWork work) {
     gcn_frame_account(ring);
@@ -133,8 +197,14 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
     const uint64_t oldest=last>=GCN_FRAME_COST_CAPACITY?last-GCN_FRAME_COST_CAPACITY+1:1;
     static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
         "copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
-    fprintf(file,"{\"version\":1,\"first_available\":%llu,\"last_available\":%llu,\"samples\":[",
-        (unsigned long long)oldest,(unsigned long long)last);
+    fprintf(file,"{\"version\":1,\"timeline_version\":%d,\"first_available\":%llu,\"last_available\":%llu,"
+        "\"dropped_display_copies\":%llu,\"display_copies_completed\":%llu,"
+        "\"definitions\":{\"display_copies\":\"display copies completed between two retrace boundaries; 0 then 2 is phase drift, not a dropped frame\","
+        "\"timeline.scanout_display_copies\":\"display copies completed between two active-video scanouts\","
+        "\"timeline.dropped_display_copies\":\"display copies overwritten in a scanned framebuffer before any scanout showed them (dropped frames), detected in this retrace interval\"},"
+        "\"samples\":[",
+        GCN_FRAME_TIMELINE_VERSION,(unsigned long long)oldest,(unsigned long long)last,
+        (unsigned long long)ring->display.dropped,(unsigned long long)ring->display.completed);
     bool first=true;
     for(uint64_t field=oldest;field<=last;++field) {
         const GcnFrameCost* s=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
@@ -156,6 +226,9 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
             (unsigned long long)s->timeline.scanout_cycles,(unsigned long long)s->timeline.scanout_time_ns,
             s->timeline.scanout_xfb_address,(unsigned long long)s->timeline.scanout_xfb_generation,
             (unsigned long long)s->timeline.scanout_token,(unsigned long long)s->timeline.scanout_display_copies);
+#endif
+#if GCN_FRAME_TIMELINE_VERSION >= 3
+        fprintf(file,",\"dropped_display_copies\":%llu",(unsigned long long)s->timeline.dropped_display_copies);
 #endif
         for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
             const GcnFieldMarks* marks=&s->timeline.marks[kind];

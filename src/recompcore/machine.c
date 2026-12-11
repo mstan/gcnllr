@@ -861,13 +861,23 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
  * and their handlers execute during blanking before this callback; a display
  * copy crossing the field boundary must not select an older XFB for a whole
  * extra field. Pacing, audio and input stay in field_present below. */
+static void scanout_observed(GcnNativeMachine* m) {
+    u32 address,width,height,stride;
+    if(gcn_vi_xfb_info(&address,&width,&height,&stride))
+        gcn_frame_display_scanout(&m->frame_cost,address,
+            (height-1u)*stride+width*2u);
+}
+
 static void scanout_present(void* user) {
     GcnNativeMachine* m=user;
 #ifdef GCNLLR_RECOMP_ROLLBACK
-    if(m->replaying)return;
+    // Replayed fields are guest scanouts too; only host presentation stops.
+    if(m->replaying) {scanout_observed(m);return;}
 #endif
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
     present_field(m,m->field_native_ns,false);
+    // After present(): its service publishes copies completed in blanking.
+    scanout_observed(m);
     gcn_frame_scanout(&m->frame_cost,gcn_vi_get_field_count(),m->video.last_cycles,
         m->graphics.presented_address,m->graphics.presented_generation,
         m->graphics.presented_token,m->host_graphics.display_copies);
@@ -942,31 +952,8 @@ static void field_present(void* user,double seconds) {
     work.resume_sample_ns=gcn_frame_ns(&m->frame_cost,m->function_resume_ticks);
 #endif
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
-    const GcnFrameCost* published=&m->frame_cost.samples[gcn_vi_get_field_count()%GCN_FRAME_COST_CAPACITY];
-#if defined(GCN_FRAME_TIMELINE_VERSION) && GCN_FRAME_TIMELINE_VERSION >= 2
-    // Active-video scanout annotates the preceding published field. Report
-    // that actual latch outcome without relabeling physical retrace copies.
-    if(published->field>2) {
-        const GcnFrameCost* shown=&m->frame_cost.samples[(published->field-1)%GCN_FRAME_COST_CAPACITY];
-        const GcnFrameCost* before=&m->frame_cost.samples[(published->field-2)%GCN_FRAME_COST_CAPACITY];
-        if(shown->field+1==published->field && before->field+1==shown->field &&
-           shown->timeline.scanout_time_ns && before->timeline.scanout_time_ns &&
-           shown->timeline.scanout_xfb_address==before->timeline.scanout_xfb_address &&
-           shown->timeline.scanout_xfb_generation==before->timeline.scanout_xfb_generation &&
-           shown->timeline.scanout_token==before->timeline.scanout_token) {
-            gcn_hitch_context(shown->field,m->host_graphics.presents);
-            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,shown->timeline.scanout_xfb_generation,
-                shown->timeline.scanout_time_ns,shown->timeline.scanout_time_ns,m->host_graphics.presents);
-        }
-    }
-#else
-    if(gcn_vi_get_field_count()>1 && published->work.display_copies==0) {
-        const GcnFrameCost* previous_sample=&m->frame_cost.samples[(gcn_vi_get_field_count()-1)%GCN_FRAME_COST_CAPACITY];
-        if(previous_sample->field+1==published->field && previous_sample->xfb_generation==published->xfb_generation)
-            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,published->xfb_generation,
-                published->time_ns,published->time_ns,m->host_graphics.presents);
-    }
-#endif
+    // Dropped frames are classified where copies complete and VI scans out
+    // (gcn_frame_display_copy/_scanout), not from per-field copy counts.
     gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     GCN_DEV(dev_counters_publish(m,gcn_vi_get_field_count()));
 }
