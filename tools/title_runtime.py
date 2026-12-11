@@ -70,17 +70,18 @@ def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict 
     seed = executable.with_name(PIPELINE_CACHE_SEED)
     if seed.is_file():
         return seed
-    # Player packages contain the compiled seed, not a title source checkout.
-    # A removed seed only loses preparation coverage; the renderer can learn
-    # recipes normally and must still be allowed to start.
-    if (Path(__file__).resolve().parents[1] / "player-runtime.json").is_file():
-        return None
+    staged = (Path(__file__).resolve().parents[1] / "player-runtime.json").is_file()
     manifest = PROFILE["application"].get("pipeline_manifest")
     if manifest:
         from pipeline_cache import digest, read_manifest, write
-        source = (ROOT / manifest).resolve(strict=True)
+        # Source launchers stage the declared manifest locally alongside the
+        # player-runtime marker. Packages normally have only the compiled seed;
+        # a missing seed and local manifest loses coverage, not the ability to Play.
+        source = (ROOT / manifest).resolve()
         if not source.is_relative_to(ROOT.resolve()):
             raise ValueError("The graphics recipe manifest must be inside the title")
+        if staged and not source.is_file():
+            return None
         if runtime_abi is None:
             raise ValueError("Rebuild the runtime to record its renderer recipe ABI before preparing recipes")
         rows = read_manifest(source, PROFILE, runtime_abi=runtime_abi)
@@ -88,6 +89,8 @@ def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict 
         if not seed.is_file():
             write(seed, rows)
         return seed
+    if staged:
+        return None
     declared = PROFILE["application"].get("pipeline_cache")
     return ROOT / declared if declared and (ROOT / declared).is_file() else None
 

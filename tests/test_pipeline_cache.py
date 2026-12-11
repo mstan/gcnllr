@@ -253,6 +253,26 @@ class PipelineCache(unittest.TestCase):
         with self.assertRaises(pipeline_cache.CacheError):
             title_package.stage_pipeline_cache(self.root, self.profile, binary, runtime_abi=incompatible)
 
+    def test_staged_local_manifest_prepares_seed_and_checks_built_abi(self):
+        manifest = self.manifest()
+        self.profile["application"]["pipeline_manifest"] = manifest.name
+        staged = self.root / "engine"
+        (staged / "tools").mkdir(parents=True)
+        (staged / "player-runtime.json").write_text('{"version":1}')
+        executable = self.root / "runtime/game.exe"
+        directory = self.root / "fresh-profile/display-cache"
+        with (patch.object(title_runtime, "ROOT", self.root),
+              patch.object(title_runtime, "PROFILE", self.profile),
+              patch.object(title_runtime, "__file__", str(staged / "tools/title_runtime.py"))):
+            seed = title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=self.abi)
+            self.assertTrue(seed.is_file())
+            self.assertEqual(seed.name, pipeline_cache.digest(manifest) + ".db")
+            self.assertEqual(pipeline_cache.read(seed), pipeline_cache.read_manifest(manifest, self.profile, runtime_abi=self.abi))
+            incompatible = abi()
+            incompatible["types"][3]["config_version"] += 1
+            with self.assertRaises(pipeline_cache.CacheError):
+                title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=incompatible)
+
 
     def test_release_policy_admits_only_the_cache_tables(self):
         cache = self.root / "initial_pipeline_cache.db"
