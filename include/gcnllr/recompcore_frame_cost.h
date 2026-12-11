@@ -2,6 +2,7 @@
 #ifndef GCNLLR_RECOMPCORE_FRAME_COST_H
 #define GCNLLR_RECOMPCORE_FRAME_COST_H
 #include <stdint.h>
+#define GCN_FRAME_TIMELINE_VERSION 1
 
 typedef enum GcnFramePhase {
     GCN_FRAME_HOST,
