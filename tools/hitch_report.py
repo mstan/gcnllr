@@ -3,8 +3,9 @@
 """Join a session's bounded hitch record to every long presentation interval.
 
 Loading exclusions must be explicit present ranges (--loading FIRST:LAST),
-not inferred from a stall, absent drawing or disk activity. Background compile
-events and held fields are context, not proof that they caused an interval.
+not inferred from a stall, absent drawing or disk activity. Background compile,
+writer-side cache maintenance and held fields are context, not proof that they
+caused an interval.
 """
 import argparse
 import csv
@@ -13,7 +14,7 @@ from pathlib import Path
 
 DIRECT = {'specialized_pipeline_wait', 'general_variant_wait', 'frame_slot_wait',
           'staging_wait', 'copy_readback', 'materialization', 'segment_submit',
-          'texture_decode', 'texture_upload', 'disc_io', 'audio_throttle', 'cache_prune'}
+          'texture_decode', 'texture_upload', 'disc_io', 'audio_throttle'}
 
 
 def covered(intervals):
