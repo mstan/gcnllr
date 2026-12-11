@@ -653,12 +653,18 @@ static int present_owned_rows(GcnNativeGraphics* g,u32 offset,u32 width,u32 heig
     }
     return gpu?g->renderer->present_spans(spans,count,width,height):0;
 }
-bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 height,u32 stride) {
+bool gcn_native_graphics_service_display(GcnNativeGraphics* g) {
     if (!g->renderer) return false;
     if(g->renderer->capabilities&GCNLLR_NATIVE_GX_COMPLETED_SCANOUT) {
         if(!consume(g) || !submit_batch(g) ||
            (g->renderer->service && !g->renderer->service()))return fail(g);
-    } else if(!drain_reason(g,DRAIN_VI))return false;
+        return true;
+    }
+    return drain_reason(g,DRAIN_VI);
+}
+bool gcn_native_graphics_present(GcnNativeGraphics* g,u32 address,u32 width,u32 height,u32 stride) {
+    if (!g->renderer) return false;
+    if(!gcn_native_graphics_service_display(g))return false;
     profile_report(g,false);
     const bool same=g->presented_generation==g->xfb_generation && g->presented_address==address &&
         g->presented_width==width && g->presented_height==height && g->presented_stride==stride;

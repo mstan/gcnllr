@@ -792,16 +792,44 @@ static void dev_counters_publish(GcnNativeMachine* m,u64 field) {
 #define GCN_DEV(statement) do { } while(0)
 #endif
 
-static void present_field(GcnNativeMachine* m,u64 native_ns) {
+static bool field_scanout_visible(const GcnNativeMachine* m) {
+    return !m->skip_bios || (m->title_entered && m->graphics.xfb_generation!=m->firmware_xfb_generation);
+}
+
+/* Guest-visible GX work keeps its retrace-boundary position: copy publication,
+ * PE finish/token interrupts, the blocking renderer's drain, the pixel-aspect
+ * guest write and the hidden-firmware drain happen here exactly as they did
+ * when the boundary also presented. Only XFB sampling and the host present
+ * move to the active-video scanout below. */
+static void field_service(GcnNativeMachine* m) {
+    u32 address,width,height,stride;
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
+        if(!gcn_native_graphics_service_display(&m->graphics))m->failed=true;
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+        if(!m->failed && !update_pixel_aspect(m,width,height))m->failed=true;
+#endif
+    } else if(m->skip_bios && !m->title_entered) {
+        /* Retire device work and preserve copy/PE side effects during the
+         * hidden firmware fields. Only the host scanout is skipped. */
+        if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
+    }
+}
+
+/* retrace: also perform the boundary service first (a checkpoint load
+ * presents immediately, with no separate retrace edge). */
+static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
     if (!m->graphics.renderer) return;
 #if GCNLLR_INDEPENDENT_SERVICES
     /* Dependencies belong to actual scanout, not every VI beam step or SI
      * register access. Those frequent observations keep their own cursor. */
     if(!services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
 #endif
+    if(retrace) {
+        field_service(m);
+        if(m->failed)return;
+    }
     u32 address,width,height,stride;
-    if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
-        (!m->skip_bios || (m->title_entered && m->graphics.xfb_generation!=m->firmware_xfb_generation))) {
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
 #ifdef GCNLLR_RECOMP_NETPLAY
         if(gcn_netplay_active(&m->netplay)) {
             const GcnNetplayView view=gcn_vi_get_field_count()-m->netplay_view_field<=3u
@@ -815,19 +843,14 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
 #else
         (void)native_ns;
 #endif
+        /* present() services GX again first: a copy completed during
+         * blanking, after the retrace service, belongs to this scanout. */
         if(!gcn_native_graphics_present(&m->graphics,address,width,height,stride))m->failed=true;
         else if(m->skip_bios) {
             m->skip_bios=false;
             fprintf(stderr,"[system-boot] first game scanout field=%llu\n",
                 (unsigned long long)gcn_vi_get_field_count());
         }
-#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-        if(!m->failed && !update_pixel_aspect(m,width,height))m->failed=true;
-#endif
-    } else if(m->skip_bios && !m->title_entered) {
-        /* Retire device work and preserve copy/PE side effects during the
-         * hidden firmware fields. Only the host scanout is skipped. */
-        if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
     }
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
@@ -844,7 +867,7 @@ static void scanout_present(void* user) {
     if(m->replaying)return;
 #endif
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
-    present_field(m,m->field_native_ns);
+    present_field(m,m->field_native_ns,false);
     gcn_frame_scanout(&m->frame_cost,gcn_vi_get_field_count(),m->video.last_cycles,
         m->graphics.presented_address,m->graphics.presented_generation,
         m->graphics.presented_token,m->host_graphics.display_copies);
@@ -892,6 +915,7 @@ static void field_present(void* user,double seconds) {
     /* Preserve the established input sampling boundary. Only framebuffer
      * observation moves past the register-defined vertical blanking region. */
     if(m->graphics.renderer) {
+        field_service(m);
         m->graphics.renderer->status(&m->host_graphics);
         m->failed|=m->host_graphics.failed;
         m->quit|=m->host_graphics.quit;
@@ -1077,7 +1101,7 @@ static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxChec
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
 #endif
-    if(!m->failed)present_field(m,0);
+    if(!m->failed)present_field(m,0,true);
     return !m->failed;
 }
 static bool debug_state_file(void* user,const char* path,bool load) {

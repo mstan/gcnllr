@@ -69,6 +69,10 @@ bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
+/* Retrace-boundary GX service: submit consumed FIFO bytes and publish completed
+ * copies and PE finish/token interrupts (or drain the blocking renderer). It
+ * neither samples nor presents the framebuffer; present() repeats it first. */
+bool gcn_native_graphics_service_display(GcnNativeGraphics*);
 bool gcn_native_graphics_present(GcnNativeGraphics*,u32 address,u32 width,u32 height,u32 stride);
 void gcn_native_graphics_stop(GcnNativeGraphics*);
 #ifdef __cplusplus
