@@ -18,6 +18,7 @@
 #include <cerrno>
 #endif
 #include "gcnllr/recompcore_debug.h"
+#include "gcnllr/native_ui_view.h"
 #include <picojson.h>
 #include <algorithm>
 #include <array>
@@ -326,6 +327,7 @@ struct GcnNativeDebug {
             result["last_offset"]=number(s.last_disc_offset);result["last_size"]=number(s.last_disc_size);
             result["fields"]=number(s.fields);
         } else if(*cmd=="present_state") {
+            result["pixel_aspect_640_480"]=Value(double(dr_native_ui_view_pixel_aspect(640,480)));
             result["fields"]=number(s.fields);result["presents"]=number(s.presents);result["draws"]=number(s.draws);
             result["xfb_generation"]=number(s.xfb_generation);
             result["cp_status"]=number(s.cp_status);result["cp_control"]=number(s.cp_control);
