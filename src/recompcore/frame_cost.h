@@ -2,7 +2,7 @@
 #ifndef GCNLLR_FRAME_COST_H
 #define GCNLLR_FRAME_COST_H
 #include "gcnllr/recompcore_frame_cost.h"
-#if GCNLLR_DEVELOPMENT
+#include "gcnllr/hitch_ring.h"
 #ifndef _WIN32
 #include <time.h>
 #else
@@ -91,19 +91,51 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     ring->work_cursor=work;
     ring->last_field=field;
 }
-#else
-static inline uint64_t gcn_frame_now(void) { return 0; }
-static inline void gcn_frame_cost_init(GcnFrameCostRing* ring) { (void)ring; }
-static inline void gcn_frame_account(GcnFrameCostRing* ring) { (void)ring; }
-static inline GcnFramePhase gcn_frame_phase(GcnFrameCostRing* ring,GcnFramePhase phase) {
-    (void)ring;(void)phase;return GCN_FRAME_HOST;
-}
-static inline uint64_t gcn_frame_ns(const GcnFrameCostRing* ring,uint64_t ticks) {
-    (void)ring;(void)ticks;return 0;
-}
-static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
-                                   uint64_t xfb_generation,GcnFrameWork work) {
-    (void)ring;(void)field;(void)xfb_generation;(void)work;
-}
+static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) {
+    if(!file || !ring)return;
+    const uint64_t last=ring->last_field;
+    const uint64_t oldest=last>=GCN_FRAME_COST_CAPACITY?last-GCN_FRAME_COST_CAPACITY+1:1;
+    static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
+        "copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
+    fprintf(file,"{\"version\":1,\"first_available\":%llu,\"last_available\":%llu,\"samples\":[",
+        (unsigned long long)oldest,(unsigned long long)last);
+    bool first=true;
+    for(uint64_t field=oldest;field<=last;++field) {
+        const GcnFrameCost* s=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
+        if(s->field!=field)continue;
+        fprintf(file,"%s{\"field\":%llu,\"time_ns\":%llu,\"xfb_generation\":%llu,\"disc_io_ns\":%llu,\"draws\":%llu,\"display_copies\":%llu,\"texture_copies\":%llu,\"gx_readback_ns\":%llu",
+            first?"":",",(unsigned long long)s->field,(unsigned long long)s->time_ns,
+            (unsigned long long)s->xfb_generation,(unsigned long long)s->disc_io_ns,
+            (unsigned long long)s->work.draws,(unsigned long long)s->work.display_copies,
+            (unsigned long long)s->work.texture_copies,(unsigned long long)s->work.gx_readback_ns);
+        for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
+            fprintf(file,",\"%s\":%llu",keys[phase],(unsigned long long)s->phase_ns[phase]);
+#ifdef GCN_FRAME_TIMELINE_VERSION
+        static const char* kinds[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
+        fprintf(file,",\"timeline\":{\"field_cycles\":%llu,\"field_time_ns\":%llu,\"field_xfb_address\":%u,\"field_xfb_generation\":%llu",
+            (unsigned long long)s->timeline.field_cycles,(unsigned long long)s->timeline.field_time_ns,
+            s->timeline.field_xfb_address,(unsigned long long)s->timeline.field_xfb_generation);
+#if GCN_FRAME_TIMELINE_VERSION >= 2
+        fprintf(file,",\"scanout_cycles\":%llu,\"scanout_time_ns\":%llu,\"scanout_xfb_address\":%u,\"scanout_xfb_generation\":%llu,\"scanout_token\":%llu,\"scanout_display_copies\":%llu",
+            (unsigned long long)s->timeline.scanout_cycles,(unsigned long long)s->timeline.scanout_time_ns,
+            s->timeline.scanout_xfb_address,(unsigned long long)s->timeline.scanout_xfb_generation,
+            (unsigned long long)s->timeline.scanout_token,(unsigned long long)s->timeline.scanout_display_copies);
 #endif
+        for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
+            const GcnFieldMarks* marks=&s->timeline.marks[kind];
+            const uint64_t first_mark=marks->count>GCN_FIELD_MARK_CAPACITY?marks->count-GCN_FIELD_MARK_CAPACITY:0;
+            fprintf(file,",\"%s\":{\"count\":%llu,\"events\":[",kinds[kind],(unsigned long long)marks->count);
+            for(uint64_t i=first_mark;i<marks->count;++i) {
+                const GcnFieldMark* mark=&marks->latest[i%GCN_FIELD_MARK_CAPACITY];
+                fprintf(file,"%s{\"guest_cycles\":%llu,\"time_ns\":%llu,\"value\":%llu}",i==first_mark?"":",",
+                    (unsigned long long)mark->guest_cycles,(unsigned long long)mark->time_ns,(unsigned long long)mark->value);
+            }
+            fputs("]}",file);
+        }
+        fputc('}',file);
+#endif
+        fputc('}',file);first=false;
+    }
+    fputs("]}\n",file);
+}
 #endif

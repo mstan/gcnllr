@@ -288,6 +288,17 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
     return {'manifest':str(manifest),'sha256':hashes.hexdigest(),'compiled_sources':len(sources)}
 
 
+def renderer_recipe_contract(*, graphics='aurora', render_pipeline='auto', game_state=False,
+                             gpu_frame_packets=False, core_source=None, **_unused) -> dict | None:
+    """Resolve host defaults, then use the renderer-owned ABI selector."""
+    if graphics != 'aurora':
+        return None
+    if render_pipeline == 'auto':
+        render_pipeline = 'packet' if game_state else 'retail'
+    from pipeline_cache import selected_runtime_recipe_abi
+    return selected_runtime_recipe_abi(render_pipeline, gpu_frame_packets, core_source=core_source)
+
+
 def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
@@ -397,6 +408,12 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise ValueError('Firmware caller-service input differs from build selection')
     app_before=firmware_identity(apploader,'apploader-native.json') if apploader else None
     own_sources = machine_sources()
+    core_source = Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime'))).resolve()
+    renderer_recipe_abi = None
+    if graphics == 'aurora':
+        from pipeline_cache import configured_recipe_abi
+        recipe_selection = renderer_recipe_contract(render_pipeline=render_pipeline,
+            gpu_frame_packets=gpu_frame_packets, core_source=core_source)
     donor = ROOT / 'third_party/bluewake'
     from workflow_support import prepare_dependency
     dependency = prepare_dependency(ROOT, work, 'recompcore')
@@ -478,6 +495,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             '-DCMAKE_CXX_FLAGS=-march=x86-64','-DBUILD_TESTING=OFF',
             '-DCMAKE_EXE_LINKER_FLAGS=','-DCMAKE_SHARED_LINKER_FLAGS=']
     run(configure,env=env,log=logs/'configure-native-system.log')
+    if graphics == 'aurora':
+        recipe_abi_path = directory/'gcnllr-services/renderer-recipe-abi.json'
+        renderer_recipe_abi = configured_recipe_abi(recipe_abi_path, recipe_selection)
     function_identity = function_source_identity(directory, function_manifest) if function_manifest else None
     derived=[directory/'gcnllr-system/dsp_input_identity.h']
     if dsp=='hle':derived.append(directory/'gcnllr-dsp/adapted/ROM.cpp')
@@ -491,6 +511,11 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise RuntimeError('Apploader identity changed during compilation')
     if machine_sources() != own_sources:
         raise RuntimeError('Machine sources changed during compilation; rerun the build to verify the current candidate')
+    if graphics == 'aurora':
+        if renderer_recipe_contract(render_pipeline=render_pipeline, gpu_frame_packets=gpu_frame_packets,
+                                    core_source=core_source) != recipe_selection:
+            raise RuntimeError('Renderer recipe ABI sources changed during compilation; rerun the build')
+        configured_recipe_abi(recipe_abi_path, recipe_selection)
     if function_manifest and function_source_identity(directory, function_manifest)!=function_identity:
         raise RuntimeError('Function-native compile inputs changed during compilation')
     if scheduler_inputs(dependency,scheduler,service_stack,firmware_services)!=scheduler_before:
@@ -509,6 +534,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         'executable':str(executable),'sha256':digest(executable),'firmware':before,
         'apploader':app_before,'firmware_native_gx':native_gx_before,
         'runtime_libraries':runtime,
+        'renderer_recipe_abi':renderer_recipe_abi,
+        'renderer_recipe_abi_inputs':{name:recipe_selection[name] for name in ('variant','source_sha256')}
+            if graphics == 'aurora' else None,
         'bluewake':bluewake,'recompcore':head,
         'machine_sources':own_sources,'native_pipeline':native_pipeline,
         'memory_ownership':memory,

@@ -14,7 +14,8 @@ session's `interpreter.jsonl` in every build. The generated-code selection
 `native_instruction_state` (title `build.selections`, or `build --selection
 native_instruction_state=true` for one build) restores per-instruction
 continuation state; it is off by default because it costs native speed. Ordinary player builds contain no
-localhost control listener, diagnostic histories or cost rings. Only
+localhost control listener or diagnostic histories. A bounded hitch-event and
+per-field cost record is always active and saved in the session at exit. Only
 `GCNLLR_DEVELOPMENT=ON` compiles TCP controls; selecting coverage QA or private
 review packaging alone does not enable them. Control-driven owner reviews use
 optimized development builds and cannot be released.

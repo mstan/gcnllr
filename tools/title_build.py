@@ -171,6 +171,11 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
     from title_providers import configure as configure_providers
     configure_providers(title)
+    manifest=profile['application'].get('pipeline_manifest')
+    if manifest:
+        from pipeline_cache import read_manifest
+        source=(title.parent/manifest).resolve(strict=True)
+        if not source.is_relative_to(title.parent):raise ValueError('The recipe manifest must be inside the title')
     title_generation.configure(title)
     recipe=profile['build']['recipe']
     import title_selections
@@ -188,6 +193,16 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     elif recipe=='block-native':
         import native_title
         forwarded=title_selections.block_argv(selections,native_title.parser())
+    if manifest:
+        from recompcore_build import renderer_recipe_contract
+        # Block-native exposes no frame-packet or game-state selection. Its
+        # Aurora default is the retail renderer without frame packets.
+        options=keywords if recipe in ('function-native','firmware-native') else {
+            'graphics':selections.get('graphics','aurora'),
+            'render_pipeline':selections.get('render_pipeline','auto')}
+        selected=renderer_recipe_contract(**options)
+        if selected is None:raise ValueError('The selected renderer has no portable recipe ABI')
+        read_manifest(source,profile,runtime_abi=selected)
     if recipe!='firmware-native':title_generation.prepare(disc,work,include_rels=True)
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
@@ -246,6 +261,10 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt['build_cache']=str(cache)
     # Every declared selection must be what the host build actually used.
     host_receipt=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8'))
+    if manifest:
+        abi=host_receipt.get('renderer_recipe_abi')
+        if abi is None:raise ValueError('The built runtime does not record its renderer recipe ABI')
+        read_manifest(source,profile,runtime_abi=abi)
     generated=None
     if recipe=='function-native':
         identity=json.loads((functions.parent/'identity.json').read_text(encoding='utf-8'))

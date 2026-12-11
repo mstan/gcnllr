@@ -1,0 +1,35 @@
+name: Portable pipeline recipes
+on:
+  pull_request:
+    paths:
+      - tools/pipeline_cache.py
+      - tools/title_runtime.py
+      - tools/title_package.py
+      - tests/test_pipeline_cache.py
+      - .github/workflows/pipeline-recipes.yml
+  push:
+    branches: [feat/automatic-shader-preparation]
+    paths:
+      - tools/pipeline_cache.py
+      - tools/title_runtime.py
+      - tools/title_package.py
+      - tests/test_pipeline_cache.py
+      - .github/workflows/pipeline-recipes.yml
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Initialize the pinned shared Python tools
+        run: git submodule update --init --depth 1 third_party/lle/runtime
+      - name: Check manifest and seed contracts
+        run: |
+          sudo systemd-run --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 -p CPUQuota=200% bash -euc '
+            ulimit -v 4194304
+            export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+            python3 -B -m unittest discover -s tests -p test_pipeline_cache.py -v
+          '

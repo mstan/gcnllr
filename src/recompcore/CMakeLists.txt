@@ -13,7 +13,7 @@ set(_host "${GCNLLR_ROOT}/third_party/bluewake/runtime/host/src")
 set(GCNLLR_POWERPC_SOURCE_DIR "${GCNLLR_ROOT}/third_party/lle/recompiler" CACHE PATH "Shared PowerPC source")
 set(GCNLLR_EXECUTION_PROFILE "player" CACHE STRING "Execution product: player or qa-stop-on-miss")
 set_property(CACHE GCNLLR_EXECUTION_PROFILE PROPERTY STRINGS player qa-stop-on-miss)
-option(GCNLLR_DEVELOPMENT "Build development TCP controls and diagnostic/cost/history rings" OFF)
+option(GCNLLR_DEVELOPMENT "Build development TCP controls and diagnostic histories" OFF)
 if(NOT GCNLLR_EXECUTION_PROFILE MATCHES "^(player|qa-stop-on-miss)$")
   message(FATAL_ERROR "Unknown execution product")
 endif()
@@ -178,7 +178,10 @@ if(GCNLLR_GX_ONE_COPY AND (NOT GCNLLR_GPU_FRAME_PACKETS OR GCNLLR_PROTECTED_XFB_
 endif()
 add_library(gcnllr_recompcore_graphics STATIC "${CMAKE_CURRENT_LIST_DIR}/graphics.c"
   "${CMAKE_CURRENT_LIST_DIR}/gx_fifo_owner.c"
-  "${_floor}/src/cp.c" "${_floor}/src/pe.c")
+  "${_floor}/src/cp.c" "${_floor}/src/pe.c" "${_floor}/src/hitch_ring.cpp")
+target_compile_features(gcnllr_recompcore_graphics PRIVATE cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(gcnllr_recompcore_graphics PUBLIC Threads::Threads)
 target_compile_definitions(gcnllr_recompcore_graphics PRIVATE
   GCNLLR_RESIDENT_SLICES=$<BOOL:${_gcnllr_sliced_owner}>
   GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>)

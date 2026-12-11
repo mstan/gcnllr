@@ -10,7 +10,8 @@ Keep a runnable LLE floor for the exercised contract; it need not be exhaustive,
 fast, linked into HLE, or internally identical. No fabricated completion.
 Player native CPU execution always links the counted interpreter fallback;
 stop-on-miss is a separately named QA build. Ordinary player builds link no
-localhost control transport or development cost/history rings. Only
+localhost control transport or development histories. Bounded hitch events and
+per-field costs remain enabled in player builds and are saved at exit. Only
 GCNLLR_DEVELOPMENT=ON compiles and links TCP controls; QA selection and review
 packaging do not enable them. An explicit nonzero port starts the development
 listener. A control-driven owner review uses an optimized development build

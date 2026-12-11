@@ -133,17 +133,25 @@ function(gcnllr_add_title title_directory)
     endif()
   endif()
   # Stage support relative to the executable; no build-machine paths in code.
-  string(JSON _prefetch ERROR_VARIABLE _error GET "${_title}" application prefetch_plan)
-  if(NOT _error)
-    if(IS_ABSOLUTE "${_prefetch}" OR _prefetch MATCHES "(^|/)\\.\\.(/|$)")
-      message(FATAL_ERROR "The prefetch plan must be inside the title repository")
+  foreach(_data_key IN ITEMS prefetch_plan pipeline_manifest pipeline_cache)
+    string(JSON _data ERROR_VARIABLE _error GET "${_title}" application ${_data_key})
+    if(NOT _error)
+      if(IS_ABSOLUTE "${_data}" OR _data MATCHES "(^|/)\\.\\.(/|$)")
+        message(FATAL_ERROR "application.${_data_key} must be inside the title repository")
+      endif()
+      get_filename_component(_data_parent "${_data}" DIRECTORY)
+      set_property(TARGET gcnllr-title-app APPEND PROPERTY LINK_DEPENDS "${title_directory}/${_data}")
+      add_custom_command(TARGET gcnllr-title-app POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gcnllr-title-app>/${_data_parent}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${title_directory}/${_data}"
+          "$<TARGET_FILE_DIR:gcnllr-title-app>/${_data}" VERBATIM)
     endif()
-    get_filename_component(_prefetch_parent "${_prefetch}" DIRECTORY)
-    add_custom_command(TARGET gcnllr-title-app POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:gcnllr-title-app>/${_prefetch_parent}"
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${title_directory}/${_prefetch}"
-        "$<TARGET_FILE_DIR:gcnllr-title-app>/${_prefetch}" VERBATIM)
-  endif()
+  endforeach()
+  set_property(TARGET gcnllr-title-app APPEND PROPERTY LINK_DEPENDS
+    "${title_directory}/title.json"
+    "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/title_runtime.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/pipeline_cache.py")
   add_custom_command(TARGET gcnllr-title-app POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
       --engine "${_GCNLLR_TITLE_ENGINE}" --core "${GCNLLR_CORE_SOURCE_DIR}"

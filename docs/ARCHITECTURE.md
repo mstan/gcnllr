@@ -38,8 +38,9 @@ and returns to native dispatch. Exit reports and development diagnostics show
 the actual native and interpreted work; zero fallback is not a player gate.
 `GCNLLR_EXECUTION_PROFILE=qa-stop-on-miss` builds the separately named
 `gcnllr-native-reset-qa` coverage product. Player products have no runtime
-stop-on-miss control. `GCNLLR_DEVELOPMENT=ON` builds diagnostic and cost/history rings; they are off
-in player builds. The TCP transport is compiled and linked only when
+stop-on-miss control. Bounded hitch events and per-field costs are enabled in
+every build and saved in the session at exit. Development-only diagnostic
+histories remain separate. The TCP transport is compiled and linked only when
 `GCNLLR_DEVELOPMENT=ON`, and starts only for an explicitly selected port. QA
 selection and review packaging do not enable it. Control-driven owner reviews
 use optimized development builds and are never publishable. Ordinary players

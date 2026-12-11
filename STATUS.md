@@ -12,7 +12,8 @@ come from their pinned repositories. BlueWake is a donor dependency.
 
 Every player links the counted CPU interpreter. Instruction, target and changed
 code misses continue without the coverage-QA stop policy. DSP AOT likewise keeps
-its counted fallback. History and cost rings are development-build properties and are off in players.
+its counted fallback. Diagnostic histories are development-only. Bounded hitch
+events and per-field costs are always enabled and saved in the session at exit.
 Ordinary player builds link no localhost control transport. Only development
 builds compile TCP controls, which require a nonzero port to start. QA selection
 and review packaging alone do not enable them. Owner reviews that need controls

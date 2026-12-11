@@ -18,6 +18,7 @@
 #include <cerrno>
 #endif
 #include "gcnllr/recompcore_debug.h"
+#include <gcnllr/hitch_ring.h>
 #include "gcnllr/native_ui_view.h"
 #include <picojson.h>
 #include <algorithm>
@@ -189,6 +190,28 @@ struct GcnNativeDebug {
             if (!good)return error("capture write failed");
             return {{"ok",Value(true)},{"pending",Value(false)},
                     {"width",number(width)},{"height",number(height)}};
+        }
+        if(*cmd=="hitches") {
+            u32 after=0,limit=128;
+            if(!uint_field(r,"after",UINT32_MAX,after,false) ||
+               !uint_field(r,"limit",256,limit,false) || !limit)return error("invalid hitch window");
+            std::array<GcnHitchEvent,256> captured{};
+            const auto count=gcn_hitch_read(after,captured.data(),limit);
+            picojson::array events,counters;
+            for(u32 i=0;i<count;++i) {
+                const auto& e=captured[i];char key[17];std::snprintf(key,sizeof(key),"%016llx",(unsigned long long)e.key);
+                events.emplace_back(Object{{"sequence",number(e.sequence)},{"field",number(e.field)},
+                    {"present",number(e.present)},{"time_ns",number(e.time_ns)},{"duration_ns",number(e.duration_ns)},
+                    {"cause",Value(gcn_hitch_cause_name(e.cause))},{"detail",number(e.detail)},{"key",Value(key)}});
+            }
+            for(u32 cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause)
+                for(u32 detail=0;detail<GCN_HITCH_DETAIL_COUNT;++detail) {
+                    const auto value=gcn_hitch_counter(cause,detail);if(!value)continue;
+                    counters.emplace_back(Object{{"cause",Value(gcn_hitch_cause_name(cause))},{"detail",number(detail)},
+                        {"reason",Value(gcn_fallback_reason_name(detail))},{"count",number(value)}});
+                }
+            return {{"ok",Value(true)},{"written",number(gcn_hitch_written())},
+                    {"events",Value(events)},{"counters",Value(counters)}};
         }
         if(*cmd=="frame_costs") {
             const auto* ring=config.frame_cost;
@@ -479,7 +502,7 @@ extern "C" GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig* co
     auto s=std::make_unique<GcnNativeDebug>();s->config=*config;
     s->server=diag_server_create(port);
     if(!s->server || !diag_server_client_limit(s->server,4) ||
-       !diag_server_protocol(s->server,8192,262144,nullptr,nullptr) ||
+       !diag_server_protocol(s->server,8192,2*1024*1024,nullptr,nullptr) ||
        !diag_server_raw_handler(s->server,[](void* user,DiagServer* server,const char* text) {
            auto* owner=static_cast<GcnNativeDebug*>(user);
            const std::string response=owner->request(text);
