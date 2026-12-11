@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <time.h>
 #include "frame_cost.h"
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+#include <gcnllr/hitch_ring.h>
+#endif
 #ifndef GCNLLR_GX_COOPERATIVE_VI
 #define GCNLLR_GX_COOPERATIVE_VI 0
 #endif
@@ -286,6 +289,9 @@ bool gcn_native_graphics_start(GcnNativeGraphics* g,const GcnllrNativeGxApi* ren
     if(g->memory_watch)config.memory_epoch=memory_epoch;
 #if GCNLLR_GPU_VISIBLE_CACHE
     config.texture_epoch=texture_epoch;
+#endif
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    gcnllr_native_gx_set_hitch_sink(gcn_hitch_record,gcn_hitch_count);
 #endif
     if (!renderer->start(&config)) return false;
     g->renderer=renderer;return true;

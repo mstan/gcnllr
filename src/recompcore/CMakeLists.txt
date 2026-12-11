@@ -178,7 +178,10 @@ if(GCNLLR_GX_ONE_COPY AND (NOT GCNLLR_GPU_FRAME_PACKETS OR GCNLLR_PROTECTED_XFB_
 endif()
 add_library(gcnllr_recompcore_graphics STATIC "${CMAKE_CURRENT_LIST_DIR}/graphics.c"
   "${CMAKE_CURRENT_LIST_DIR}/gx_fifo_owner.c"
-  "${_floor}/src/cp.c" "${_floor}/src/pe.c")
+  "${_floor}/src/cp.c" "${_floor}/src/pe.c" "${_floor}/src/hitch_ring.cpp")
+target_compile_features(gcnllr_recompcore_graphics PRIVATE cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(gcnllr_recompcore_graphics PUBLIC Threads::Threads)
 target_compile_definitions(gcnllr_recompcore_graphics PRIVATE
   GCNLLR_RESIDENT_SLICES=$<BOOL:${_gcnllr_sliced_owner}>
   GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>)

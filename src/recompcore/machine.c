@@ -846,6 +846,7 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
     if(m->replaying)return;
 #endif
+    gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
@@ -883,6 +884,14 @@ static void field_present(void* user,double seconds) {
     work.resume_sample_ns=gcn_frame_ns(&m->frame_cost,m->function_resume_ticks);
 #endif
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
+    const GcnFrameCost* published=&m->frame_cost.samples[gcn_vi_get_field_count()%GCN_FRAME_COST_CAPACITY];
+    if(gcn_vi_get_field_count()>1 && published->work.display_copies==0) {
+        const GcnFrameCost* previous_sample=&m->frame_cost.samples[(gcn_vi_get_field_count()-1)%GCN_FRAME_COST_CAPACITY];
+        if(previous_sample->field+1==published->field && previous_sample->xfb_generation==published->xfb_generation)
+            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,published->xfb_generation,
+                published->time_ns,published->time_ns,m->host_graphics.presents);
+    }
+    gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     GCN_DEV(dev_counters_publish(m,gcn_vi_get_field_count()));
 }
 
@@ -1777,6 +1786,7 @@ int main(int argc, char** argv) {
     }
     gcn_native_graphics_init(&machine.graphics,cpu,machine.pi);
     machine.graphics.frame_cost=&machine.frame_cost;
+    gcn_hitch_reset();
     gcn_frame_cost_init(&machine.frame_cost);
     machine.graphics.written=image_written;machine.graphics.written_user=&machine;
     if(data && GCNLLR_MEMORY_WATCH)machine.memory_watch=gcn_memory_watch_open(cpu->ram,cpu->ram_size);
@@ -2240,6 +2250,10 @@ int main(int argc, char** argv) {
 #endif
     gcn_native_module_set_fast_paths(machine.module,NULL);
     gcn_native_graphics_stop(&machine.graphics);
+    FILE* hitch_file=fopen("hitches.json","w");
+    if(hitch_file) {gcn_hitch_dump(hitch_file);fclose(hitch_file);}
+    FILE* cost_file=fopen("frame-costs.json","w");
+    if(cost_file) {gcn_frame_cost_dump(cost_file,&machine.frame_cost);fclose(cost_file);}
     if(machine.graphics.failed)machine.failed=true;
     gcn_native_peripherals_close(&machine.peripherals);
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
