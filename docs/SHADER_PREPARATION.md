@@ -67,8 +67,15 @@ available for downgrades. Device blobs remain separate under Dawn's cache keys.
 Changes to a recipe's layout or generated shader semantics must bump its version.
 
 Known configurations and their general-shader fixed-function states finish
-preparation before initialization returns. A runtime with no manifest still
-prepares the general shader's initial state. A new fixed-function state may need
+preparation before initialization returns. Recipes store a canonical sample
+count; loading prepares the current MSAA count and single-sample offscreen
+targets by their actual named configuration members. Learned general variants
+are restored too. Shader modules and layouts are shared across raster states.
+The shared common-state catalog is generated from explicitly supplied title
+manifests with the core's `native/gx/generate_common_states.py`; regenerate it
+when adding a title's manifest. It currently includes Melee's known raster
+states. A runtime with no manifest still prepares these common states and an
+initial state with ordinary blend factors. A new fixed-function state may need
 preparation at first use, so a manifest alone is not an exhaustive guarantee.
 
 The retail fallback borrows the existing native GXCore vertex/material planner
@@ -78,6 +85,31 @@ asynchronous only when that caller can supply a correct fallback. A refusal
 retains the exact specialized pipeline, which may block. No draw is discarded
 to conceal compilation. Fallback coverage must be qualified against the current
 renderer; the existence of a manifest does not establish total coverage.
+The retail general path supports lighting without normal attributes, normalized
+texgen and post matrices, all eight UVs, indexed and expanded line/point draws,
+overlays, supported logic mappings, polygon offsets, destination alpha where
+the device supports dual-source blending, and late Z-textures. Strict early-Z
+with active alpha testing still requires the exact shader: the current depth
+attachment has no passed-sample mask for an exact two-pass implementation.
+Other counted residuals include unsupported logic operations, line partner
+data colliding with real UV5/6, little-endian indexed arrays, malformed or
+unresolved input, and allocation/staging limits. Refusals retain the draw and
+its exact shader; they are never hidden by pacing changes.
+
+Compile requests promote blocking work into an urgent lane. During preparation
+the worker count is derived from available hardware threads; during gameplay
+background workers use lower Windows priority, with a portable no-op on other
+systems. Cache maintenance runs after draw waiters are woken. Driver blobs have
+a bounded decoded-memory cache and a bounded batched writer; driver/device keys
+remain Dawn's own and are separate from portable recipe state.
+
+Every build retains a bounded hitch-event and per-field cost ring without an
+environment variable. Normal session exit writes `hitches.json` and
+`frame-costs.json`. Pipeline waits include exact fallback reasons; worker
+records include queue and compile time. `tools/hitch_report.py SESSION --output
+REPORT.json` joins those events to `frame-times.csv`, explicitly naming any
+unattributed interval over 25 ms. Loading ranges can be supplied explicitly;
+the report does not guess that an unexplained interval was loading.
 
 Static discovery should use a known material/setup format. It must not become
 an exhaustive disc scan. Material systems can construct their TEV expressions
