@@ -20,6 +20,7 @@ typedef struct GcnNativeGraphics {
     GcnPe pe;
     const GcnllrNativeGxApi* renderer;
     GcnFrameCostRing* frame_cost;
+    const u64* guest_cycles;
     GcnMemoryWatch* memory_watch;
     GcnMemoryGuards* memory_guards;
     GcnResidentMemory* resident;

@@ -96,6 +96,9 @@ static bool read_pcm(void* user,uint32_t address,uint8_t* data,uint32_t size) {
     if(!bluewake_audio_dma_rl_to_lr(data,size))return fail(a);
     a->stats.pcm_frames+=size/4u;return true;
 }
+uint64_t gcn_native_audio_cycles(const GcnNativeAudio* a) {
+    return a?a->stats.cpu_cycles:0;
+}
 bool gcn_native_audio_advance(GcnNativeAudio* a,uint64_t cycles) {
     if(!a || a->failed)return false;
     while(cycles) {

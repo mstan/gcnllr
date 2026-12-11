@@ -180,6 +180,7 @@ typedef struct GcnNativeMachine {
     u64 cache_flushes;
     u32 last_interrupt;
     bool vi_asserted;
+    bool ai_asserted,dsp_asserted;
     bool failed;
     bool quit;
     bool bs1_transferred;
@@ -846,6 +847,7 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
     if(m->replaying)return;
 #endif
+    gcn_frame_field_edge(&m->frame_cost,m->video.last_cycles);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
@@ -1480,7 +1482,10 @@ static void exi_irq(void* user, bool asserted) {
 
 static void video_irq(void* user, int asserted) {
     GcnNativeMachine* m = user;
-    if(asserted && !m->vi_asserted)m->vi_interrupts++;
+    if(asserted && !m->vi_asserted) {
+        m->vi_interrupts++;
+        gcn_frame_mark(&m->frame_cost,GCN_FIELD_VI_IRQ,m->video.last_cycles,DOL_PI_CAUSE_VI);
+    }
     m->vi_asserted=asserted!=0;
     dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_VI,asserted != 0);
 }
@@ -1496,6 +1501,11 @@ static void pe_irq(void* user,u32 cause,int asserted) {
 static void audio_irq(void* user,u32 cause,bool asserted) {
     GcnNativeMachine* m = user;
     if(cause!=DOL_PI_CAUSE_AI && cause!=DOL_PI_CAUSE_DSP) {m->failed=true;return;}
+    bool* level=cause==DOL_PI_CAUSE_AI?&m->ai_asserted:&m->dsp_asserted;
+    if(asserted && !*level)
+        gcn_frame_mark(&m->frame_cost,cause==DOL_PI_CAUSE_AI?GCN_FIELD_AI_IRQ:GCN_FIELD_DSP_IRQ,
+            gcn_native_audio_cycles(m->native_audio),cause);
+    *level=asserted;
     dol_interrupts_set_source(&m->interrupts,cause,asserted);
 }
 static u64 audio_timebase(void* user) {return ((GcnNativeMachine*)user)->cpu->timebase;}
@@ -1777,6 +1787,7 @@ int main(int argc, char** argv) {
     }
     gcn_native_graphics_init(&machine.graphics,cpu,machine.pi);
     machine.graphics.frame_cost=&machine.frame_cost;
+    machine.graphics.guest_cycles=&machine.clock.absolute_cycles;
     gcn_frame_cost_init(&machine.frame_cost);
     machine.graphics.written=image_written;machine.graphics.written_user=&machine;
     if(data && GCNLLR_MEMORY_WATCH)machine.memory_watch=gcn_memory_watch_open(cpu->ram,cpu->ram_size);

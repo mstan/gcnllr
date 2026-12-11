@@ -35,15 +35,36 @@ typedef struct GcnFrameWork {
     uint64_t sampled_resumes, resume_sample_ns;
 } GcnFrameWork;
 
+/* Guest ordering observations belong to the same field record as host costs.
+ * Keep the most recent four edges of each kind; count exposes any truncation. */
+enum { GCN_FIELD_MARK_CAPACITY = 4 };
+typedef enum GcnFieldMarkKind {
+    GCN_FIELD_DISPLAY_COPY, GCN_FIELD_VI_IRQ, GCN_FIELD_AI_IRQ, GCN_FIELD_DSP_IRQ,
+    GCN_FIELD_MARK_KIND_COUNT
+} GcnFieldMarkKind;
+typedef struct GcnFieldMark {
+    uint64_t guest_cycles, time_ns, value;
+} GcnFieldMark;
+typedef struct GcnFieldMarks {
+    uint64_t count;
+    GcnFieldMark latest[GCN_FIELD_MARK_CAPACITY];
+} GcnFieldMarks;
+typedef struct GcnFieldTimeline {
+    uint64_t field_cycles, field_time_ns;
+    GcnFieldMarks marks[GCN_FIELD_MARK_KIND_COUNT];
+} GcnFieldTimeline;
+
 typedef struct GcnFrameCost {
     uint64_t field, time_ns, xfb_generation, disc_io_ns, phase_ns[GCN_FRAME_PHASE_COUNT];
     GcnFrameWork work;
+    GcnFieldTimeline timeline;
 } GcnFrameCost;
 
 enum { GCN_FRAME_COST_CAPACITY = 4096 };
 typedef struct GcnFrameCostRing {
     GcnFrameCost samples[GCN_FRAME_COST_CAPACITY];
     GcnFrameWork work_cursor;
+    GcnFieldTimeline timeline;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
     GcnFramePhase phase;
 } GcnFrameCostRing;

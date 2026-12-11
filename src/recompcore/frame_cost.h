@@ -61,6 +61,20 @@ static inline uint64_t gcn_frame_ns(const GcnFrameCostRing* ring,uint64_t ticks)
            (ticks%ring->ticks_per_second)*1000000000ull/ring->ticks_per_second;
 }
 
+static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
+                                  uint64_t guest_cycles,uint64_t value) {
+    if(!ring || !ring->ticks_per_second)return;
+    GcnFieldMarks* marks=&ring->timeline.marks[kind];
+    const uint64_t at=marks->count++%GCN_FIELD_MARK_CAPACITY;
+    marks->latest[at]=(GcnFieldMark){guest_cycles,gcn_frame_ns(ring,gcn_frame_now()),value};
+}
+
+static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles) {
+    if(!ring || !ring->ticks_per_second)return;
+    ring->timeline.field_cycles=guest_cycles;
+    ring->timeline.field_time_ns=gcn_frame_ns(ring,gcn_frame_now());
+}
+
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                      uint64_t xfb_generation,GcnFrameWork work) {
     gcn_frame_account(ring);
@@ -68,6 +82,8 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     sample->field=field;
     sample->time_ns=gcn_frame_ns(ring,ring->cursor);
     sample->xfb_generation=xfb_generation;
+    sample->timeline=ring->timeline;
+    ring->timeline=(GcnFieldTimeline){0};
     for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
         sample->phase_ns[phase]=gcn_frame_ns(ring,ring->ticks[phase]);
         ring->ticks[phase]=0;
@@ -100,6 +116,13 @@ static inline GcnFramePhase gcn_frame_phase(GcnFrameCostRing* ring,GcnFramePhase
 }
 static inline uint64_t gcn_frame_ns(const GcnFrameCostRing* ring,uint64_t ticks) {
     (void)ring;(void)ticks;return 0;
+}
+static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
+                                  uint64_t guest_cycles,uint64_t value) {
+    (void)ring;(void)kind;(void)guest_cycles;(void)value;
+}
+static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles) {
+    (void)ring;(void)guest_cycles;
 }
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                    uint64_t xfb_generation,GcnFrameWork work) {
