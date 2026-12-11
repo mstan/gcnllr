@@ -116,23 +116,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     device_cache = profile / "display-cache"
     device_cache.mkdir(exist_ok=True)
     retain_legacy_device_cache(device_cache)
-    display = device_cache
     executable = Path(inputs["executable"]["path"])
     seed = pipeline_cache_seed(executable)
-    if seed is not None:
-        with seed.open("rb") as cached:
-            seed_id = hashlib.file_digest(cached, "sha256").hexdigest()
-        # Keep the cache learned from each seed, including across downgrades.
-        display /= seed_id
-        display.mkdir(exist_ok=True)
-        pipeline_cache = display / "pipeline_cache.db"
-        if not pipeline_cache.exists():
-            pending_cache = display / "pipeline_cache.db.pending"
-            shutil.copyfile(seed, pending_cache)
-            pending_cache.replace(pipeline_cache)
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
-    command.extend(('--graphics',str(profile),str(display)))
+    command.extend(('--graphics',str(profile),str(device_cache)))
     if netplay:
         hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
@@ -170,6 +158,9 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
     env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
+    env.pop("GCNLLR_PIPELINE_CACHE_SEED", None)
+    if seed is not None:
+        env["GCNLLR_PIPELINE_CACHE_SEED"] = str(seed)
     # Every build appends each newly interpreted guest address here once.
     env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
     prefetch=PROFILE["application"].get("prefetch_plan")
