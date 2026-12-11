@@ -205,6 +205,7 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         GcnDiscPreparation* prep=p->disc_preparation;
         const u8* cached=find_disc_range(prep,offset,size);
         const u64 seek_start=gcn_frame_now();
+        const u64 io_begin_ns=gcn_hitch_now_ns();
         u64 io_ticks=0;
         if(!cached) {
             const bool seek_ok=seek_disc(p->disc,offset);
@@ -227,6 +228,7 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
             actual=fread(target,1,size,p->disc);
         io_ticks+=gcn_frame_now()-io_start;
         p->disc_io_ticks+=io_ticks;
+        gcn_hitch_record(GCN_HITCH_DISC_IO,size,offset,io_begin_ns,gcn_hitch_now_ns(),0);
         if(prep && prep->reads) {
             const size_t index=prep->read_count++;
             if(index<DISC_TRACE_CAPACITY)prep->reads[index]=(GcnDiscRead){offset,seek_start,io_ticks,size};

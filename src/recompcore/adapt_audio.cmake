@@ -12,3 +12,34 @@ if(GCNLLR_GAME_STATE AND GCNLLR_RECOMP_NETPLAY)
 endif()
 recomp_audio_add_aurora_backend("${_gxr}" ${_audio_rollback})
 get_target_property(GCNLLR_ADAPTED_AUDIO recomp_audio_aurora_gpl RECOMP_AUDIO_ADAPTED_SOURCE)
+# Attach the shared audio provider's actual request/throttle boundaries to the
+# engine's always-on bounded record. Compose a build-tree source, never alter
+# the pinned shared provider's working tree or its audio behaviour.
+set(_audio_session "${_audio_core}/backends/aurora/session.cpp")
+file(READ "${_audio_session}" _audio_observed)
+set(_audio_underrun "        underruns.fetch_add(1,std::memory_order_relaxed);")
+set(_audio_throttle "        ++g_audio_throttle_count;")
+foreach(_anchor IN ITEMS "${_audio_underrun}" "${_audio_throttle}")
+  string(FIND "${_audio_observed}" "${_anchor}" _found)
+  if(_found EQUAL -1)
+    message(FATAL_ERROR "Shared audio attribution boundary differs")
+  endif()
+endforeach()
+string(REPLACE "${_audio_underrun}"
+  "${_audio_underrun}\n        const auto event_ns=gcn_hitch_now_ns();\n        gcn_hitch_record(GCN_HITCH_AUDIO_UNDERRUN,uint32_t(additional),0,event_ns,event_ns,0);"
+  _audio_observed "${_audio_observed}")
+string(REPLACE "${_audio_throttle}"
+  "${_audio_throttle}\n        const auto throttle_begin=gcn_hitch_now_ns();"
+  _audio_observed "${_audio_observed}")
+string(REPLACE "        SDL_DelayPrecise(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);"
+  "        SDL_DelayPrecise(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);\n        gcn_hitch_record(GCN_HITCH_AUDIO_THROTTLE,uint32_t(queued-max_queued),0,throttle_begin,gcn_hitch_now_ns(),0);"
+  _audio_observed "${_audio_observed}")
+string(PREPEND _audio_observed "#include <gcnllr/hitch_ring.h>\n")
+set(_audio_observed_path "${CMAKE_CURRENT_BINARY_DIR}/audio_hitch_session.cpp")
+file(CONFIGURE OUTPUT "${_audio_observed_path}" CONTENT "${_audio_observed}" @ONLY)
+get_target_property(_audio_sources recomp_audio_aurora_gpl SOURCES)
+list(REMOVE_ITEM _audio_sources "${_audio_session}")
+list(APPEND _audio_sources "${_audio_observed_path}")
+set_property(TARGET recomp_audio_aurora_gpl PROPERTY SOURCES "${_audio_sources}")
+target_include_directories(recomp_audio_aurora_gpl PRIVATE "${_floor}/include")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_audio_session}")
