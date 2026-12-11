@@ -11,7 +11,8 @@ Title repositories supply data through `application.pipeline_manifest`:
 "pipeline_manifest": "shaders/pipelines.json"
 ```
 
-The manifest identifies the original disc ID, revision and SHA256. Its portable
+The manifest identifies the original disc ID, revision and SHA256 and records
+the complete renderer recipe ABI, including disabled recipe types. Its portable
 rows contain pipeline configurations and encounter order, without machine paths
 or compiled driver blobs. Export observed caches through the shared tool:
 
@@ -27,10 +28,35 @@ configuration for the same key is rejected. Build/package data stays reproducibl
 python gcnllr/tools/pipeline_cache.py compile shaders/pipelines.json initial_pipeline_cache.db --title title.json
 ```
 
+The renderer owns `native/gx/recipe_abi.json` and checks its versions and sizes
+against the compiled recipe types. Tools use the pinned core's contract by
+default; `--runtime-abi FILE` selects a renderer-produced contract explicitly.
+Compilation rejects a differing manifest contract or row layout. Title builds
+record the actual built contract, and packaging validates against that receipt,
+including legacy database seeds. A layout or shader-semantics change requires
+a renderer version bump and a fresh export; incompatible rows cannot ship inert.
+Exports always use LF. Pin `shaders/pipelines.json text eol=lf` in each title's
+`.gitattributes` so checkout and commit retain the same manifest hash.
+
+Merge a profile's matching learned store into the existing title manifest with:
+
+```text
+python gcnllr/tools/pipeline_cache.py merge-profile shaders/pipelines.json PROFILE --title title.json
+```
+
+The command reads the profile store without modifying it, preserves existing
+manifest rows and keeps the earliest encounter for identical recipes. Only the
+store matching the renderer's complete ABI is selected. Development Play also
+exports `learned-recipes.json` into the session directory after the runtime
+exits. These portable files can be supplied alongside an existing manifest to
+`export`; player builds do not write this development export.
+
 Packaging performs this conversion automatically and places the resulting
 `initial_pipeline_cache.db` beside the native runtime. Source Play derives its
 seed automatically in the writable profile. Legacy `application.pipeline_cache`
 declarations remain supported; a title declares one format at a time.
+If the compiled seed is missing from a package, Play continues with the
+renderer and the player's learned store. It does not try to open title sources.
 
 The renderer owns recipe compatibility. It separates stores by the version and
 size of every compiled recipe type, including types absent from a seed. A new
@@ -48,9 +74,10 @@ preparation at first use, so a manifest alone is not an exhaustive guarantee.
 The retail fallback borrows the existing native GXCore vertex/material planner
 and general shader. The retail owner still supplies its live GPU textures,
 mapped projection/raster, and exact batch indices. Specialized compilation is
-asynchronous only when that caller can supply a correct fallback. Unsupported
-depth, Z-texture, line/point, normalization, high-UV or cached-normal forms retain
-their exact blocking pipeline. No draw is discarded to conceal compilation.
+asynchronous only when that caller can supply a correct fallback. A refusal
+retains the exact specialized pipeline, which may block. No draw is discarded
+to conceal compilation. Fallback coverage must be qualified against the current
+renderer; the existence of a manifest does not establish total coverage.
 
 Static discovery should use a known material/setup format. It must not become
 an exhaustive disc scan. Material systems can construct their TEV expressions

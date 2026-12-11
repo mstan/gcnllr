@@ -62,7 +62,7 @@ def retain_legacy_device_cache(directory: Path) -> None:
 
 PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 
-def pipeline_cache_seed(executable: Path, directory: Path) -> Path | None:
+def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None) -> Path | None:
     """A package ships the seed beside its executable; a source checkout
     uses the cache its title declares."""
     if PROFILE["application"].get("pipeline_cache") and PROFILE["application"].get("pipeline_manifest"):
@@ -70,13 +70,20 @@ def pipeline_cache_seed(executable: Path, directory: Path) -> Path | None:
     seed = executable.with_name(PIPELINE_CACHE_SEED)
     if seed.is_file():
         return seed
+    # Player packages contain the compiled seed, not a title source checkout.
+    # A removed seed only loses preparation coverage; the renderer can learn
+    # recipes normally and must still be allowed to start.
+    if (Path(__file__).resolve().parents[1] / "player-runtime.json").is_file():
+        return None
     manifest = PROFILE["application"].get("pipeline_manifest")
     if manifest:
         from pipeline_cache import digest, read_manifest, write
         source = (ROOT / manifest).resolve(strict=True)
         if not source.is_relative_to(ROOT.resolve()):
             raise ValueError("The graphics recipe manifest must be inside the title")
-        rows = read_manifest(source, PROFILE)
+        if runtime_abi is None:
+            raise ValueError("Rebuild the runtime to record its renderer recipe ABI before preparing recipes")
+        rows = read_manifest(source, PROFILE, runtime_abi=runtime_abi)
         seed = directory / "manifests" / (digest(source) + ".db")
         if not seed.is_file():
             write(seed, rows)
@@ -130,7 +137,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     device_cache.mkdir(exist_ok=True)
     retain_legacy_device_cache(device_cache)
     executable = Path(inputs["executable"]["path"])
-    seed = pipeline_cache_seed(executable, device_cache)
+    seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get('renderer_recipe_abi'))
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
@@ -222,8 +229,17 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                                      "interpolation_fps": interpolation_fps, "accepted": False})
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        return subprocess.run(command, cwd=out, env=env, stdout=log,
+        code = subprocess.run(command, cwd=out, env=env, stdout=log,
                               stderr=subprocess.STDOUT, creationflags=flags).returncode
+    if host.get("configuration", {}).get("development") is True:
+        try:
+            from pipeline_cache import export_learned
+            abi = host.get("renderer_recipe_abi")
+            if abi is not None:
+                export_learned(out / "learned-recipes.json", device_cache, PROFILE, abi)
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Could not export learned graphics recipes: {error}", file=sys.stderr)
+    return code
 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,

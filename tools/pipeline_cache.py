@@ -48,10 +48,64 @@ DDL = (
 COLUMNS = ("type", "hash", "config_version", "config_size", "config", "first_frame_used")
 TYPES = {0: "clear", 1: "gx", 2: "rml", 3: "gxcore"}
 U32 = 0xFFFFFFFF
+ABI_FORMAT = "gcnllr.renderer-recipe-abi"
 
 
 class CacheError(ValueError):
     pass
+
+
+def validate_abi(value: dict) -> dict:
+    """Validate the complete renderer contract, including disabled types."""
+    try:
+        if (value["format"] != ABI_FORMAT or value["version"] != 1 or
+                value["schema"] != SCHEMA or value["endianness"] != "little"):
+            raise ValueError("unsupported renderer recipe ABI")
+        types = value["types"]
+        if not isinstance(types, list) or len(types) != len(TYPES):
+            raise ValueError("renderer recipe ABI must describe every pipeline type")
+        found = {}
+        for entry in types:
+            kind, version, size = (entry[name] for name in ("type", "config_version", "config_size"))
+            if (any(type(item) is not int for item in (kind, version, size)) or kind not in TYPES or
+                    kind in found or not 0 <= version <= U32 or not 0 <= size <= U32 or
+                    ((version == 0 or size == 0) and (version, size) != (0, 0)) or
+                    (size != 0 and size < 4)):
+                raise ValueError("invalid renderer recipe type")
+            found[kind] = {"type": kind, "config_version": version, "config_size": size}
+        return {"format": ABI_FORMAT, "version": 1, "schema": SCHEMA, "endianness": "little",
+                "types": [found[kind] for kind in TYPES]}
+    except (KeyError, TypeError, ValueError) as error:
+        raise CacheError(f"invalid renderer recipe ABI: {error}") from error
+
+
+def runtime_recipe_abi(source: Path | dict | None = None) -> dict:
+    """Read renderer-owned metadata; never infer compatibility from seed rows."""
+    if isinstance(source, dict):
+        return validate_abi(source)
+    if source is None:
+        from shared_tools import ROOT as shared_tool_root
+        source = shared_tool_root.parent / "native/gx/recipe_abi.json"
+    try:
+        return validate_abi(json.loads(Path(source).read_text(encoding="utf-8")))
+    except (OSError, ValueError) as error:
+        raise CacheError(f"{source}: cannot read renderer recipe ABI: {error}") from error
+
+
+def validate_recipe_abi(path: Path, rows: list[tuple], abi: dict) -> None:
+    for kind, key, version, config, _ in rows:
+        expected = abi["types"][kind]
+        if (version, len(config)) != (expected["config_version"], expected["config_size"]):
+            raise CacheError(f"{path}: {TYPES[kind]}/{key} recipe ABI v{version}/{len(config)} "
+                             f"does not match runtime v{expected['config_version']}/{expected['config_size']}; "
+                             "re-export recipes with the matching renderer")
+
+
+def recipe_store(directory: Path, abi: dict) -> Path:
+    """The renderer's full-ABI store identity, independent of manifest coverage."""
+    abi = validate_abi(abi)
+    identity = "recipes-v1" + "".join(f"-{row['config_version']}-{row['config_size']}" for row in abi["types"])
+    return directory / identity / "pipeline_cache.db"
 
 
 def _open(path: Path) -> sqlite3.Connection:
@@ -99,16 +153,22 @@ def validate_rows(path: Path, rows: list[tuple]) -> list[tuple]:
 
 
 def target_identity(profile: dict) -> dict:
+    if profile.get("input", {}).get("kind") == "ipl":
+        return {name: profile["input"][name] for name in ("kind", "sha256", "size")}
     return {name: profile[name] for name in ("disc_id", "revision", "disc_sha256")}
 
 
-def read_manifest(path: Path, profile: dict | None = None) -> list[tuple]:
+def read_manifest(path: Path, profile: dict | None = None, *, runtime_abi: dict | Path | None = None) -> list[tuple]:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("format") != "gcnllr.pipeline-recipes" or document.get("version") != 1:
             raise CacheError(f"{path}: unsupported recipe manifest")
         if profile is not None and document.get("target") != target_identity(profile):
             raise CacheError(f"{path}: recipe manifest belongs to another disc revision")
+        abi = runtime_recipe_abi(runtime_abi)
+        recorded = validate_abi(document["renderer_recipe_abi"])
+        if recorded != abi:
+            raise CacheError(f"{path}: manifest renderer recipe ABI differs from the runtime; re-export recipes")
         rows = []
         for entry in document["pipelines"]:
             key = entry["hash"]
@@ -121,15 +181,17 @@ def read_manifest(path: Path, profile: dict | None = None) -> list[tuple]:
             rows.append((entry["type"], key, entry["config_version"], len(config), config,
                          entry["first_frame_used"]))
         checked = validate_rows(path, rows)
+        validate_recipe_abi(path, checked, abi)
         return union([(path, checked)])[0]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise CacheError(f"{path}: invalid recipe manifest: {error}") from error
 
 
-def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_older: bool = False) -> dict:
+def _write_manifest(output: Path, rows: list[tuple], profile: dict, abi: dict, notes: dict) -> dict:
     """Commit portable state recipes; database files remain generated outputs."""
-    rows, notes = union([(path, read(path)) for path in inputs], drop_older=drop_older)
+    validate_recipe_abi(output, rows, abi)
     document = {"format": "gcnllr.pipeline-recipes", "version": 1,
+                "renderer_recipe_abi": abi,
                 "target": target_identity(profile), "pipelines": [
                     {"type": kind, "hash": f"{key & ((1 << 64) - 1):016x}",
                      "config_version": version, "config": config.hex(), "first_frame_used": first}
@@ -139,7 +201,7 @@ def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_old
     os.close(handle)
     pending = Path(temporary)
     try:
-        pending.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        pending.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         pending.replace(output)
     finally:
         pending.unlink(missing_ok=True)
@@ -147,10 +209,50 @@ def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_old
             "pipelines": counts(rows), **notes}
 
 
-def compile_manifest(source: Path, output: Path, profile: dict | None = None) -> dict:
-    rows = read_manifest(source, profile)
+def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_older: bool = False,
+                    runtime_abi: dict | Path | None = None) -> dict:
+    """Commit portable state recipes; database files remain generated outputs."""
+    abi = runtime_recipe_abi(runtime_abi)
+    sources = [(path, read_manifest(path, profile, runtime_abi=abi) if path.suffix.lower() == ".json" else read(path))
+               for path in inputs]
+    rows, notes = union(sources, drop_older=drop_older)
+    return _write_manifest(output, rows, profile, abi, notes)
+
+
+def compile_manifest(source: Path, output: Path, profile: dict | None = None, *,
+                     runtime_abi: dict | Path | None = None) -> dict:
+    abi = runtime_recipe_abi(runtime_abi)
+    rows = read_manifest(source, profile, runtime_abi=abi)
     write(output, rows)
-    return {**describe(output), "manifest_sha256": digest(source)}
+    return {**describe(output), "manifest_sha256": digest(source), "renderer_recipe_abi": abi}
+
+
+def merge_profile(output: Path, directory: Path, title: Path, *, runtime_abi: dict | Path | None = None,
+                  manifest: Path | None = None) -> dict:
+    """Union a title manifest with a profile's matching learned store, read-only."""
+    profile = json.loads(title.read_text(encoding="utf-8"))
+    abi = runtime_recipe_abi(runtime_abi)
+    if manifest is None:
+        declared = profile["application"].get("pipeline_manifest")
+        if not declared:
+            raise CacheError("title does not declare application.pipeline_manifest")
+        manifest = (title.parent / declared).resolve(strict=True)
+        if not manifest.is_relative_to(title.parent.resolve()):
+            raise CacheError("the recipe manifest must be inside the title")
+    learned = recipe_store(directory / "display-cache", abi)
+    sources = [(manifest, read_manifest(manifest, profile, runtime_abi=abi)), (learned, read(learned))]
+    rows, notes = union(sources)
+    before = {(kind, key) for kind, key, *_ in sources[0][1]}
+    return _write_manifest(output, rows, profile, abi,
+                           {**notes, "added": len({(kind, key) for kind, key, *_ in rows} - before)})
+
+
+def export_learned(output: Path, directory: Path, profile: dict, abi: dict) -> dict | None:
+    """Portable development-session output after the renderer has closed SQLite."""
+    store = recipe_store(directory, abi)
+    if not store.is_file():
+        return None
+    return export_manifest(output, [store], profile, runtime_abi=abi)
 
 
 def counts(rows) -> dict:
@@ -260,6 +362,15 @@ def main(argv=None) -> int:
     compiling.add_argument("manifest", type=Path)
     compiling.add_argument("output", type=Path)
     compiling.add_argument("--title", type=Path)
+    for command in (exporting, compiling):
+        command.add_argument("--runtime-abi", type=Path,
+                             help="renderer-produced ABI metadata (default: the pinned core's contract)")
+    learning = commands.add_parser("merge-profile", help="merge a profile's learned recipes into a title manifest")
+    learning.add_argument("output", type=Path)
+    learning.add_argument("profile", type=Path)
+    learning.add_argument("--title", type=Path, required=True)
+    learning.add_argument("--manifest", type=Path, help="explicit existing manifest instead of the title declaration")
+    learning.add_argument("--runtime-abi", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "merge":
@@ -268,10 +379,13 @@ def main(argv=None) -> int:
             report = describe(args.cache)
         elif args.command == "export":
             report = export_manifest(args.output, args.inputs, json.loads(args.title.read_text(encoding="utf-8")),
-                                     drop_older=args.drop_older_config_versions)
+                                     drop_older=args.drop_older_config_versions, runtime_abi=args.runtime_abi)
+        elif args.command == "merge-profile":
+            report = merge_profile(args.output, args.profile, args.title,
+                                   runtime_abi=args.runtime_abi, manifest=args.manifest)
         else:
             profile = json.loads(args.title.read_text(encoding="utf-8")) if args.title else None
-            report = compile_manifest(args.manifest, args.output, profile)
+            report = compile_manifest(args.manifest, args.output, profile, runtime_abi=args.runtime_abi)
     except CacheError as error:
         parser.exit(2, f"pipeline cache: {error}\n")
     print(json.dumps(report, indent=2))
@@ -279,4 +393,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    # Keep the standalone tool usable with Python's isolated mode while loading
+    # only its explicitly adjacent shared metadata helper.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     raise SystemExit(main())

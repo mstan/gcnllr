@@ -150,6 +150,7 @@ function(gcnllr_add_title title_directory)
   set_property(TARGET gcnllr-title-app APPEND PROPERTY LINK_DEPENDS
     "${title_directory}/title.json"
     "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/title_runtime.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/pipeline_cache.py")
   add_custom_command(TARGET gcnllr-title-app POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"

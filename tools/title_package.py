@@ -48,22 +48,25 @@ def declared_selections(profile,work,host):
             raise ValueError('The packaged runtime was not built with the declared '+name)
     return title_selections.receipt(declared,recorded['honoured'],generation)
 
-def stage_pipeline_cache(title_root,profile,binary):
+def stage_pipeline_cache(title_root,profile,binary,*,runtime_abi=None):
     """Ship the title's declared initial pipeline cache where Aurora and the
     launcher read it, beside the runtime executable. Returns its receipt."""
     declared=profile['application'].get('pipeline_cache')
     manifest=profile['application'].get('pipeline_manifest')
     if not declared and not manifest:return None
     if declared and manifest:raise ValueError('Declare a graphics recipe manifest or a legacy cache, not both')
+    if runtime_abi is None:raise ValueError('Rebuild the runtime to record its renderer recipe ABI before packaging recipes')
+    abi=pipeline_cache.runtime_recipe_abi(runtime_abi)
     if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<4:
         raise ValueError('A bundled pipeline cache requires the shared payload policy that admits it')
     source=(title_root/(manifest or declared)).resolve(strict=True)
     if not source.is_relative_to(title_root.resolve()):raise ValueError('The pipeline cache must be inside the title')
     target=binary/title_runtime.PIPELINE_CACHE_SEED
     if manifest:
-        return {'path':'runtime/bin/'+target.name,**pipeline_cache.compile_manifest(source,target,profile)}
+        return {'path':'runtime/bin/'+target.name,**pipeline_cache.compile_manifest(source,target,profile,runtime_abi=abi)}
+    pipeline_cache.validate_recipe_abi(source,pipeline_cache.read(source),abi)
     shutil.copyfile(source,target)
-    return {'path':'runtime/bin/'+target.name,**pipeline_cache.describe(target)}
+    return {'path':'runtime/bin/'+target.name,**pipeline_cache.describe(target),'renderer_recipe_abi':abi}
 
 def release_paths(title,work,output,receipt):
     cache=receipt.get('build_cache')
@@ -121,6 +124,7 @@ def package(title,work,output,*,purpose='release'):
     # The launch-only receipt includes no build/source/input paths.
     portable={'executable':'bin/'+original.name,'sha256':closure['executable']['sha256'],
         'runtime_libraries':closure['runtime_libraries'],'configuration':host['configuration'],
+        'renderer_recipe_abi':host.get('renderer_recipe_abi'),
         'firmware':{'identity':{'ipl':host['firmware']['identity']['ipl']}}}
     if portable['configuration'].get('function_native_sources'):
         portable['configuration']['function_native_sources']={'sha256':portable['configuration']['function_native_sources']['sha256']}
@@ -132,7 +136,7 @@ def package(title,work,output,*,purpose='release'):
         write_json(runtime/'module.json',{'module':'bin/'+source.name,'sha256':closure['module']['sha256']})
         flat['native_module']='module.json'
     write_json(runtime/profile['application']['receipt'],flat)
-    cache=stage_pipeline_cache(title.parent,profile,binary)
+    cache=stage_pipeline_cache(title.parent,profile,binary,runtime_abi=host.get('renderer_recipe_abi'))
     if cache:provenance['pipeline_cache']=cache
     prefetch=profile['application'].get('prefetch_plan')
     if prefetch:

@@ -397,6 +397,13 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise ValueError('Firmware caller-service input differs from build selection')
     app_before=firmware_identity(apploader,'apploader-native.json') if apploader else None
     own_sources = machine_sources()
+    core_source = Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime'))).resolve()
+    recipe_abi_path = core_source/'native/gx/recipe_abi.json'
+    renderer_recipe_abi = None
+    if graphics == 'aurora':
+        from pipeline_cache import runtime_recipe_abi
+        renderer_recipe_abi = runtime_recipe_abi(recipe_abi_path)
+        recipe_abi_sha = digest(recipe_abi_path)
     donor = ROOT / 'third_party/bluewake'
     from workflow_support import prepare_dependency
     dependency = prepare_dependency(ROOT, work, 'recompcore')
@@ -491,6 +498,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise RuntimeError('Apploader identity changed during compilation')
     if machine_sources() != own_sources:
         raise RuntimeError('Machine sources changed during compilation; rerun the build to verify the current candidate')
+    if graphics == 'aurora' and digest(recipe_abi_path) != recipe_abi_sha:
+        raise RuntimeError('Renderer recipe ABI changed during compilation; rerun the build')
     if function_manifest and function_source_identity(directory, function_manifest)!=function_identity:
         raise RuntimeError('Function-native compile inputs changed during compilation')
     if scheduler_inputs(dependency,scheduler,service_stack,firmware_services)!=scheduler_before:
@@ -509,6 +518,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         'executable':str(executable),'sha256':digest(executable),'firmware':before,
         'apploader':app_before,'firmware_native_gx':native_gx_before,
         'runtime_libraries':runtime,
+        'renderer_recipe_abi':renderer_recipe_abi,
         'bluewake':bluewake,'recompcore':head,
         'machine_sources':own_sources,'native_pipeline':native_pipeline,
         'memory_ownership':memory,

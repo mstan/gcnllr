@@ -171,6 +171,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
     from title_providers import configure as configure_providers
     configure_providers(title)
+    manifest=profile['application'].get('pipeline_manifest')
+    if manifest:
+        from pipeline_cache import read_manifest
+        source=(title.parent/manifest).resolve(strict=True)
+        if not source.is_relative_to(title.parent):raise ValueError('The recipe manifest must be inside the title')
+        read_manifest(source,profile)
     title_generation.configure(title)
     recipe=profile['build']['recipe']
     import title_selections
@@ -246,6 +252,10 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt['build_cache']=str(cache)
     # Every declared selection must be what the host build actually used.
     host_receipt=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8'))
+    if manifest:
+        abi=host_receipt.get('renderer_recipe_abi')
+        if abi is None:raise ValueError('The built runtime does not record its renderer recipe ABI')
+        read_manifest(source,profile,runtime_abi=abi)
     generated=None
     if recipe=='function-native':
         identity=json.loads((functions.parent/'identity.json').read_text(encoding='utf-8'))
