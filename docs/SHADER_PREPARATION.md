@@ -22,7 +22,11 @@ python gcnllr/tools/pipeline_cache.py export shaders/pipelines.json CACHE.db --t
 
 Several cache inputs may be merged in one export. Mixed configuration versions
 are rejected unless the maintainer explicitly drops older versions. A conflicting
-configuration for the same key is rejected. Build/package data stays reproducible:
+configuration for the same key is rejected. The manifest and its rows are the
+reproducible recipe identity; the compiled database is not, because SQLite
+records the writing library's version in its header. Package receipts record
+`recipe_sha256` (the manifest) and `rows_sha256` (canonical rows) beside the
+database `sha256`:
 
 ```text
 python gcnllr/tools/pipeline_cache.py compile shaders/pipelines.json initial_pipeline_cache.db --title title.json
@@ -32,14 +36,24 @@ The renderer owns `native/gx/recipe_abi.json` and its variant data/selector.
 The selector resolves the actual render pipeline and packet configuration;
 CMake writes `gcnllr-services/renderer-recipe-abi.json` and checks the selected
 versions and sizes against the compiled types. Build receipts snapshot that
-configured contract and reject metadata changes during compilation. The default
-retail/packet contract is unchanged; other supported renderer configurations
-retain their own versions and sizes. Tools use the pinned core's contract by
-default; `--runtime-abi FILE` selects a renderer-produced contract explicitly.
-Compilation rejects a differing manifest contract or row layout. Title builds
-record the actual built contract, and packaging validates against that receipt,
-including legacy database seeds. A layout or shader-semantics change requires
-a renderer version bump and a fresh export; incompatible rows cannot ship inert.
+configured contract and reject metadata changes during compilation. Each
+renderer mode (retail with frame packets, retail, packet) has its own versions
+and sizes. `export`, `compile --title` and `merge-profile` resolve the contract
+of the title's selected renderer mode with the build's selector; `--selection
+NAME=VALUE` replaces a title selection as on the build entry, and
+`--runtime-abi FILE` names a renderer-produced contract explicitly. `compile`
+without `--title` uses the pinned core's default contract. Exports record the
+mode as `renderer_recipe_variant`; older manifests are identified by matching
+their contract against the known modes.
+
+Building or playing another renderer mode than the manifest's (for example
+`--selection render_pipeline=packet`, `gx_frame_packets=false` or
+`graphics=software`) proceeds without a seed and prints one notice. A manifest
+whose contract differs for the same mode, or matches no known mode, is stale and
+fails. Title builds record the actual built contract, and packaging validates
+against that receipt, including legacy database seeds. A layout or
+shader-semantics change requires a renderer version bump and a fresh export;
+incompatible rows cannot ship inert.
 Exports always use LF. Pin `shaders/pipelines.json text eol=lf` in each title's
 `.gitattributes` so checkout and commit retain the same manifest hash.
 
@@ -59,7 +73,10 @@ exits. These portable files can be supplied alongside an existing manifest to
 Packaging performs this conversion automatically and places the resulting
 `initial_pipeline_cache.db` beside the native runtime. Source Play derives its
 seed automatically in the writable profile. Legacy `application.pipeline_cache`
-declarations remain supported; a title declares one format at a time.
+declarations remain supported in source, staged-launcher and packaged Play;
+Play applies the same row ABI check as packaging, and a database whose rows fit
+another renderer mode is skipped with a notice. A title declares one format at
+a time.
 If the compiled seed is missing from a package, Play continues with the
 renderer and the player's learned store. It does not try to open title sources.
 
@@ -92,14 +109,32 @@ to conceal compilation. Fallback coverage must be qualified against the current
 renderer; the existence of a manifest does not establish total coverage.
 The retail general path supports lighting without normal attributes, normalized
 texgen and post matrices, all eight UVs, indexed and expanded line/point draws,
-overlays, supported logic mappings, polygon offsets, destination alpha where
-the device supports dual-source blending, and late Z-textures. Strict early-Z
-with active alpha testing still requires the exact shader: the current depth
-attachment has no passed-sample mask for an exact two-pass implementation.
-Other counted residuals include unsupported logic operations, line partner
-data colliding with real UV5/6, little-endian indexed arrays, malformed or
-unresolved input, and allocation/staging limits. Refusals retain the draw and
-its exact shader; they are never hidden by pacing changes.
+overlays, supported logic mappings, polygon offsets and destination alpha where
+the device supports dual-source blending. General draws use the specialized
+shader's depth semantics: late Z with no early-depth prepass and no Z-texture
+depth. The general early-Z and Z-texture emulation stays compiled but off
+(`retail_general_depth_emulation` in `native/gx/retail_fallback_api.hpp`) until
+the specialized generator gains both, so neither is a refusal today.
+
+Counted refusals (`fallback_refusal` reasons) that keep the exact specialized
+shader, which may block: destination alpha without dual-source blending
+(`dst_alpha`); logic operations other than CLEAR, COPY and NOOP (`logic`);
+expanded lines or points that also carry real TEX5/TEX6 (`high_uv`); draws
+without an original-input fallback scope (`no_fallback_scope`); little-endian
+or missing indexed arrays (`array_endian`, `array_missing`); planner,
+unresolved-constant, texgen-form and index failures (`draw_plan`,
+`constants_unresolved`, `texgen_unsupported`, `index_payload`); and staging
+capacity (`staging_capacity`). Configurations the specialized builder cannot
+create are drawn by the general path and counted as `fallback_draw` with
+`specialized: unsupported`. Refusals retain the draw and its exact shader; they
+are never hidden by pacing changes.
+
+Known general-versus-specialized differences that are not refusals: the
+general shader evaluates TEV combiners and the alpha test in integer hardware
+precision while the specialized shader uses floating point, and the two derive
+fog depth separately. A cold draw on the general path and the same draw after
+its specialized pipeline is ready can therefore differ by rounding at colour,
+alpha-test and fog edges.
 
 Compile requests promote blocking work into an urgent lane. During preparation
 the worker count is derived from available hardware threads; during gameplay
@@ -109,12 +144,24 @@ a bounded decoded-memory cache and a bounded batched writer; driver/device keys
 remain Dawn's own and are separate from portable recipe state.
 
 Every build retains a bounded hitch-event and per-field cost ring without an
-environment variable. Normal session exit writes `hitches.json` and
-`frame-costs.json`. Pipeline waits include exact fallback reasons; worker
-records include queue and compile time. `tools/hitch_report.py SESSION --output
-REPORT.json` joins those events to `frame-times.csv`, explicitly naming any
-unattributed interval over 25 ms. Loading ranges can be supplied explicitly;
-the report does not guess that an unexplained interval was loading.
+environment variable. At exit, including a failure after the renderer started,
+the runtime writes `hitches.json` and `frame-costs.json` into the session
+directory the launcher names (`GCNLLR_SESSION_DIRECTORY`), each through a
+pending file and a rename. Pipeline waits include exact fallback reasons;
+worker records include queue and compile time. A `dropped_frame` event records
+a display copy overwritten in a scanned framebuffer before any scanout showed
+it; a title showing each image for two fields records none.
+
+`frame-times.csv` (host present times) is written only when the launcher sets
+`GCNLLR_FRAME_TIMES`: `title.py play` does unless `--no-diagnostics` is given. `tools/hitch_report.py SESSION
+--output REPORT.json` measures intervals from it, or from the field scanout
+times in `frame-costs.json` when it is absent, and adds per-field phase costs,
+disc I/O, draws and copies. It excludes the gap before the first game scanout,
+classifies an interval as loading when explicit `--loading` ranges say so or
+every field it covers drew nothing and completed no copy, reports audio throttle
+separately as pacing, and marks intervals older than the retained event ring
+as evicted with the retained window in seconds. Anything else over 25 ms is
+attributed to blocking events or named unattributed.
 
 Static discovery should use a known material/setup format. It must not become
 an exhaustive disc scan. Material systems can construct their TEV expressions

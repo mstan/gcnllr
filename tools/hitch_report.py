@@ -6,8 +6,8 @@ Inputs, all from one session directory:
 - hitches.json (required): the always-on event ring the runtime writes at exit.
 - frame-costs.json (optional): per-field host phase costs, disc I/O, draws,
   copies and the active-video scanout time of each retained field.
-- frame-times.csv (optional): host present times. The launcher writes it only
-  with its diagnostics flag (GCNLLR_FRAME_TIMES). Without it, intervals are
+- frame-times.csv (optional): host present times, written only when the
+  launcher sets GCNLLR_FRAME_TIMES (title.py play without --no-diagnostics). Without it, intervals are
   measured between field scanouts in frame-costs.json.
 
 Every interval over the threshold is classified:
