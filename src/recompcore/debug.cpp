@@ -502,7 +502,7 @@ extern "C" GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig* co
     auto s=std::make_unique<GcnNativeDebug>();s->config=*config;
     s->server=diag_server_create(port);
     if(!s->server || !diag_server_client_limit(s->server,4) ||
-       !diag_server_protocol(s->server,8192,262144,nullptr,nullptr) ||
+       !diag_server_protocol(s->server,8192,2*1024*1024,nullptr,nullptr) ||
        !diag_server_raw_handler(s->server,[](void* user,DiagServer* server,const char* text) {
            auto* owner=static_cast<GcnNativeDebug*>(user);
            const std::string response=owner->request(text);
