@@ -22,6 +22,8 @@ GcnNativeAudio* gcn_native_audio_create(const GcnNativeAudioConfig*);
 void gcn_native_audio_destroy(GcnNativeAudio*);
 bool gcn_native_audio_advance(GcnNativeAudio*,uint64_t cpu_cycles);
 uint64_t gcn_native_audio_deadline(const GcnNativeAudio*);
+/* Pure service cursor observation; does not flush or read engine registers. */
+uint64_t gcn_native_audio_cycles(const GcnNativeAudio*);
 /* Return whether the MMIO address is handled. Device failures remain handled
  * and latch failed; they must not fall through to another MMIO provider. */
 bool gcn_native_audio_read(GcnNativeAudio*,uint32_t address,uint8_t size,uint64_t*);

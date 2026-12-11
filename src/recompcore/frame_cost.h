@@ -61,6 +61,40 @@ static inline uint64_t gcn_frame_ns(const GcnFrameCostRing* ring,uint64_t ticks)
            (ticks%ring->ticks_per_second)*1000000000ull/ring->ticks_per_second;
 }
 
+static inline void gcn_frame_mark(GcnFrameCostRing* ring,GcnFieldMarkKind kind,
+                                  uint64_t guest_cycles,uint64_t value) {
+    if(!ring || !ring->ticks_per_second)return;
+    GcnFieldMarks* marks=&ring->timeline.marks[kind];
+    const uint64_t at=marks->count++%GCN_FIELD_MARK_CAPACITY;
+    marks->latest[at]=(GcnFieldMark){guest_cycles,gcn_frame_ns(ring,gcn_frame_now()),value};
+}
+
+static inline void gcn_frame_field_edge(GcnFrameCostRing* ring,uint64_t guest_cycles,
+                                        uint32_t address,uint64_t generation) {
+    if(!ring || !ring->ticks_per_second)return;
+    ring->timeline.field_cycles=guest_cycles;
+    ring->timeline.field_time_ns=gcn_frame_ns(ring,gcn_frame_now());
+    ring->timeline.field_xfb_address=address;
+    ring->timeline.field_xfb_generation=generation;
+}
+
+/* Add the later active-video latch to its already-published retrace record.
+ * Never redefine the physical copy count sampled at the retrace boundary. */
+static inline void gcn_frame_scanout(GcnFrameCostRing* ring,uint64_t field,uint64_t cycles,
+        uint32_t address,uint64_t generation,uint64_t token,uint64_t copies) {
+    if(!ring || !ring->ticks_per_second)return;
+    GcnFrameCost* sample=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
+    if(sample->field!=field)return;
+    GcnFieldTimeline* timeline=&sample->timeline;
+    timeline->scanout_cycles=cycles;
+    timeline->scanout_time_ns=gcn_frame_ns(ring,gcn_frame_now());
+    timeline->scanout_xfb_address=address;
+    timeline->scanout_xfb_generation=generation;
+    timeline->scanout_token=token;
+    timeline->scanout_display_copies=copies-ring->scanout_copy_cursor;
+    ring->scanout_copy_cursor=copies;
+}
+
 static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
                                      uint64_t xfb_generation,GcnFrameWork work) {
     gcn_frame_account(ring);
@@ -68,6 +102,8 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     sample->field=field;
     sample->time_ns=gcn_frame_ns(ring,ring->cursor);
     sample->xfb_generation=xfb_generation;
+    sample->timeline=ring->timeline;
+    ring->timeline=(GcnFieldTimeline){0};
     for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
         sample->phase_ns[phase]=gcn_frame_ns(ring,ring->ticks[phase]);
         ring->ticks[phase]=0;

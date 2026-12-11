@@ -102,7 +102,14 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
             dol_guest_memory_dirty_mark(first,length);cursor=first+length;
         }
     }
-    if(!materializing) {g->copies++;if (display) g->xfb_generation++;}
+    if(!materializing) {
+        g->copies++;
+        if(display) {
+            g->xfb_generation++;
+            gcn_frame_mark(g->frame_cost,GCN_FIELD_DISPLAY_COPY,
+                g->guest_cycles?*g->guest_cycles:0,address);
+        }
+    }
     return 1;
 }
 enum { MEMORY_COPY_PAGE=1u, MEMORY_COPY_BYTES=2u, MEMORY_FIFO_BYTES=4u };
@@ -224,7 +231,11 @@ static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
     for(u32 row=0;row<copy->rows;row++)
         dol_guest_memory_dirty_mark(copy->address+row*copy->stride,copy->row_bytes);
     ++g->copies;
-    if(copy->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY)++g->xfb_generation;
+    if(copy->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) {
+        ++g->xfb_generation;
+        gcn_frame_mark(g->frame_cost,GCN_FIELD_DISPLAY_COPY,
+            g->guest_cycles?*g->guest_cycles:0,copy->address);
+    }
     return 1;
 }
 static int pending_read(void* user,u32 address,u32 size) {

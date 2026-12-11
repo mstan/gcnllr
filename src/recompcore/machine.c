@@ -180,6 +180,7 @@ typedef struct GcnNativeMachine {
     u64 cache_flushes;
     u32 last_interrupt;
     bool vi_asserted;
+    bool ai_asserted,dsp_asserted;
     bool failed;
     bool quit;
     bool bs1_transferred;
@@ -187,6 +188,7 @@ typedef struct GcnNativeMachine {
     bool skip_bios;
     u64 firmware_xfb_generation;
     u64 scanout_native_ns;
+    u64 field_native_ns;
     bool firmware_gx_edge;
     u32 bs1_crc;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
@@ -830,7 +832,23 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
     m->quit = m->host_graphics.quit;
-    if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+}
+
+/* VI observes framebuffer ownership when active video starts. Retrace IRQs
+ * and their handlers execute during blanking before this callback; a display
+ * copy crossing the field boundary must not select an older XFB for a whole
+ * extra field. Pacing, audio and input stay in field_present below. */
+static void scanout_present(void* user) {
+    GcnNativeMachine* m=user;
+#ifdef GCNLLR_RECOMP_ROLLBACK
+    if(m->replaying)return;
+#endif
+    const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
+    present_field(m,m->field_native_ns);
+    gcn_frame_scanout(&m->frame_cost,gcn_vi_get_field_count(),m->video.last_cycles,
+        m->graphics.presented_address,m->graphics.presented_generation,
+        m->graphics.presented_token,m->host_graphics.display_copies);
+    gcn_frame_phase(&m->frame_cost,previous);
 }
 
 static void begin_title_presentation(GcnNativeMachine* m) {
@@ -847,6 +865,9 @@ static void field_present(void* user,double seconds) {
     if(m->replaying)return;
 #endif
     gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
+    u32 edge_address,edge_width,edge_height,edge_stride;
+    (void)gcn_vi_xfb_info(&edge_address,&edge_width,&edge_height,&edge_stride);
+    gcn_frame_field_edge(&m->frame_cost,m->video.last_cycles,edge_address,m->graphics.xfb_generation);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
@@ -862,7 +883,20 @@ static void field_present(void* user,double seconds) {
         native_ns=m->scanout_native_ns+1;
         m->scanout_native_ns+=(u64)(seconds*1000000000.0+0.5);
     } else m->scanout_native_ns=0;
-    present_field(m,native_ns);
+    m->field_native_ns=native_ns;
+#if GCNLLR_INDEPENDENT_SERVICES
+    /* Audio service and GPU retirement keep their original field barrier.
+     * The later scanout observes them again at its own actual dependency. */
+    if(m->graphics.renderer && !services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
+#endif
+    /* Preserve the established input sampling boundary. Only framebuffer
+     * observation moves past the register-defined vertical blanking region. */
+    if(m->graphics.renderer) {
+        m->graphics.renderer->status(&m->host_graphics);
+        m->failed|=m->host_graphics.failed;
+        m->quit|=m->host_graphics.quit;
+        if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+    }
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!m->failed && !m->quit) {
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_AUDIO_PRESENT);
@@ -1507,7 +1541,10 @@ static void exi_irq(void* user, bool asserted) {
 
 static void video_irq(void* user, int asserted) {
     GcnNativeMachine* m = user;
-    if(asserted && !m->vi_asserted)m->vi_interrupts++;
+    if(asserted && !m->vi_asserted) {
+        m->vi_interrupts++;
+        gcn_frame_mark(&m->frame_cost,GCN_FIELD_VI_IRQ,m->video.last_cycles,DOL_PI_CAUSE_VI);
+    }
     m->vi_asserted=asserted!=0;
     dol_interrupts_set_source(&m->interrupts,DOL_PI_CAUSE_VI,asserted != 0);
 }
@@ -1523,6 +1560,11 @@ static void pe_irq(void* user,u32 cause,int asserted) {
 static void audio_irq(void* user,u32 cause,bool asserted) {
     GcnNativeMachine* m = user;
     if(cause!=DOL_PI_CAUSE_AI && cause!=DOL_PI_CAUSE_DSP) {m->failed=true;return;}
+    bool* level=cause==DOL_PI_CAUSE_AI?&m->ai_asserted:&m->dsp_asserted;
+    if(asserted && !*level)
+        gcn_frame_mark(&m->frame_cost,cause==DOL_PI_CAUSE_AI?GCN_FIELD_AI_IRQ:GCN_FIELD_DSP_IRQ,
+            gcn_native_audio_cycles(m->native_audio),cause);
+    *level=asserted;
     dol_interrupts_set_source(&m->interrupts,cause,asserted);
 }
 static u64 audio_timebase(void* user) {return ((GcnNativeMachine*)user)->cpu->timebase;}
@@ -1805,6 +1847,7 @@ int main(int argc, char** argv) {
     gcn_native_graphics_init(&machine.graphics,cpu,machine.pi);
     machine.graphics.frame_cost=&machine.frame_cost;
     gcn_hitch_reset();
+    machine.graphics.guest_cycles=&machine.clock.absolute_cycles;
     gcn_frame_cost_init(&machine.frame_cost);
     machine.graphics.written=image_written;machine.graphics.written_user=&machine;
     if(data && GCNLLR_MEMORY_WATCH)machine.memory_watch=gcn_memory_watch_open(cpu->ram,cpu->ram_size);
@@ -1869,6 +1912,7 @@ int main(int argc, char** argv) {
     gcn_vi_set_irq(&machine.video,video_irq,&machine);
     gcn_vi_set_si_poll_hook(&machine.video,si_poll,&machine);
     gcn_vi_set_field_hook(&machine.video,field_present,&machine);
+    gcn_vi_set_scanout_hook(&machine.video,scanout_present,&machine);
     machine.pi[0x2C / 4] = 0x246500B1u;
     machine.spr[287] = 0x00083214u;
     gcn_native_clock_init(&machine.clock_registers);

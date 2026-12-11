@@ -38,6 +38,32 @@ using Value=picojson::value;
 namespace {
 using Clock=std::chrono::steady_clock;
 Value number(u64 n) {return Value(double(n));}
+Value field_timeline(const GcnFieldTimeline& timeline) {
+    static constexpr const char* names[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
+    static_assert(std::size(names)==GCN_FIELD_MARK_KIND_COUNT);
+    Object result{{"field_cycles",number(timeline.field_cycles)},
+        {"field_time_ns",number(timeline.field_time_ns)},
+        {"field_xfb_address",number(timeline.field_xfb_address)},
+        {"field_xfb_generation",number(timeline.field_xfb_generation)},
+        {"scanout_cycles",number(timeline.scanout_cycles)},
+        {"scanout_time_ns",number(timeline.scanout_time_ns)},
+        {"scanout_xfb_address",number(timeline.scanout_xfb_address)},
+        {"scanout_xfb_generation",number(timeline.scanout_xfb_generation)},
+        {"scanout_token",number(timeline.scanout_token)},
+        {"scanout_display_copies",number(timeline.scanout_display_copies)}};
+    for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
+        const auto& group=timeline.marks[kind];
+        picojson::array events;
+        const auto kept=std::min<uint64_t>(group.count,GCN_FIELD_MARK_CAPACITY);
+        for(uint64_t i=group.count-kept;i<group.count;++i) {
+            const auto& mark=group.latest[i%GCN_FIELD_MARK_CAPACITY];
+            events.emplace_back(Object{{"guest_cycles",number(mark.guest_cycles)},
+                {"time_ns",number(mark.time_ns)},{"value",number(mark.value)}});
+        }
+        result[names[kind]]=Value(Object{{"count",number(group.count)},{"events",Value(events)}});
+    }
+    return Value(result);
+}
 Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
     static constexpr const char* keys[]={"thread_saves","rfi_interrupt","self_saved",
         "self_interrupt","after_fiber_switch","foreign_interrupt"};
@@ -232,6 +258,7 @@ struct GcnNativeDebug {
                 const auto& sample=ring->samples[field%GCN_FRAME_COST_CAPACITY];
                 if(sample.field!=field)continue;
                 Object row{{"field",number(field)},{"time_ns",number(sample.time_ns)},
+                    {"timeline",field_timeline(sample.timeline)},
                     {"xfb_generation",number(sample.xfb_generation)},
                     {"disc_io_ns",number(sample.disc_io_ns)},
                     {"audio_submit_ns",number(sample.work.audio_submit_ns)},
