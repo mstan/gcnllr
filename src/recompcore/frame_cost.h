@@ -115,6 +115,12 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
         fprintf(file,",\"timeline\":{\"field_cycles\":%llu,\"field_time_ns\":%llu,\"field_xfb_address\":%u,\"field_xfb_generation\":%llu",
             (unsigned long long)s->timeline.field_cycles,(unsigned long long)s->timeline.field_time_ns,
             s->timeline.field_xfb_address,(unsigned long long)s->timeline.field_xfb_generation);
+#if GCN_FRAME_TIMELINE_VERSION >= 2
+        fprintf(file,",\"scanout_cycles\":%llu,\"scanout_time_ns\":%llu,\"scanout_xfb_address\":%u,\"scanout_xfb_generation\":%llu,\"scanout_token\":%llu,\"scanout_display_copies\":%llu",
+            (unsigned long long)s->timeline.scanout_cycles,(unsigned long long)s->timeline.scanout_time_ns,
+            s->timeline.scanout_xfb_address,(unsigned long long)s->timeline.scanout_xfb_generation,
+            (unsigned long long)s->timeline.scanout_token,(unsigned long long)s->timeline.scanout_display_copies);
+#endif
         for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
             const GcnFieldMarks* marks=&s->timeline.marks[kind];
             const uint64_t first_mark=marks->count>GCN_FIELD_MARK_CAPACITY?marks->count-GCN_FIELD_MARK_CAPACITY:0;

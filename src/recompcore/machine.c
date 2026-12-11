@@ -885,12 +885,30 @@ static void field_present(void* user,double seconds) {
 #endif
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
     const GcnFrameCost* published=&m->frame_cost.samples[gcn_vi_get_field_count()%GCN_FRAME_COST_CAPACITY];
+#if defined(GCN_FRAME_TIMELINE_VERSION) && GCN_FRAME_TIMELINE_VERSION >= 2
+    // Active-video scanout annotates the preceding published field. Report
+    // that actual latch outcome without relabeling physical retrace copies.
+    if(published->field>2) {
+        const GcnFrameCost* shown=&m->frame_cost.samples[(published->field-1)%GCN_FRAME_COST_CAPACITY];
+        const GcnFrameCost* before=&m->frame_cost.samples[(published->field-2)%GCN_FRAME_COST_CAPACITY];
+        if(shown->field+1==published->field && before->field+1==shown->field &&
+           shown->timeline.scanout_time_ns && before->timeline.scanout_time_ns &&
+           shown->timeline.scanout_xfb_address==before->timeline.scanout_xfb_address &&
+           shown->timeline.scanout_xfb_generation==before->timeline.scanout_xfb_generation &&
+           shown->timeline.scanout_token==before->timeline.scanout_token) {
+            gcn_hitch_context(shown->field,m->host_graphics.presents);
+            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,shown->timeline.scanout_xfb_generation,
+                shown->timeline.scanout_time_ns,shown->timeline.scanout_time_ns,m->host_graphics.presents);
+        }
+    }
+#else
     if(gcn_vi_get_field_count()>1 && published->work.display_copies==0) {
         const GcnFrameCost* previous_sample=&m->frame_cost.samples[(gcn_vi_get_field_count()-1)%GCN_FRAME_COST_CAPACITY];
         if(previous_sample->field+1==published->field && previous_sample->xfb_generation==published->xfb_generation)
             gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,published->xfb_generation,
                 published->time_ns,published->time_ns,m->host_graphics.presents);
     }
+#endif
     gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     GCN_DEV(dev_counters_publish(m,gcn_vi_get_field_count()));
 }
