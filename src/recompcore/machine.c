@@ -1850,6 +1850,11 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[system-graphics] provider=%s display=%s\n",
             gcnllr_software_gx_identity_v1(),gcnllr_sdl_display_identity_v1());
 #endif
+#ifndef GCNLLR_SOFTWARE_GRAPHICS
+        // This executable owns provider selection; the shared graphics library
+        // is deliberately compiled without a native-renderer selection macro.
+        gcnllr_native_gx_set_hitch_sink(gcn_hitch_record,gcn_hitch_count);
+#endif
         if (!gcn_native_graphics_start(&machine.graphics,gcnllr_native_gx_get_api(GCNLLR_NATIVE_GX_ABI),data,cache,hidden)) {
             fprintf(stderr,"[system-native] native renderer initialization failed\n");
             gcn_native_peripherals_close(&machine.peripherals);
