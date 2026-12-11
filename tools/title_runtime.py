@@ -62,11 +62,24 @@ def retain_legacy_device_cache(directory: Path) -> None:
 
 PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 
-def pipeline_cache_seed(executable: Path) -> Path | None:
+def pipeline_cache_seed(executable: Path, directory: Path) -> Path | None:
     """A package ships the seed beside its executable; a source checkout
     uses the cache its title declares."""
+    if PROFILE["application"].get("pipeline_cache") and PROFILE["application"].get("pipeline_manifest"):
+        raise ValueError("Declare a graphics recipe manifest or a legacy cache, not both")
     seed = executable.with_name(PIPELINE_CACHE_SEED)
     if seed.is_file():
+        return seed
+    manifest = PROFILE["application"].get("pipeline_manifest")
+    if manifest:
+        from pipeline_cache import digest, read_manifest, write
+        source = (ROOT / manifest).resolve(strict=True)
+        if not source.is_relative_to(ROOT.resolve()):
+            raise ValueError("The graphics recipe manifest must be inside the title")
+        rows = read_manifest(source, PROFILE)
+        seed = directory / "manifests" / (digest(source) + ".db")
+        if not seed.is_file():
+            write(seed, rows)
         return seed
     declared = PROFILE["application"].get("pipeline_cache")
     return ROOT / declared if declared and (ROOT / declared).is_file() else None
@@ -117,7 +130,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     device_cache.mkdir(exist_ok=True)
     retain_legacy_device_cache(device_cache)
     executable = Path(inputs["executable"]["path"])
-    seed = pipeline_cache_seed(executable)
+    seed = pipeline_cache_seed(executable, device_cache)
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))

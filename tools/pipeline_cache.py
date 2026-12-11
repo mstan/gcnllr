@@ -77,6 +77,11 @@ def read(path: Path) -> list[tuple]:
                               "FROM pipeline_cache").fetchall()
     except sqlite3.Error as error:
         raise CacheError(f"{path}: {error}") from error
+    return validate_rows(path, rows)
+
+
+def validate_rows(path: Path, rows: list[tuple]) -> list[tuple]:
+    """Shared validation for observed databases and portable JSON recipes."""
     result, sizes = [], {}
     for kind, key, version, size, config, first in rows:
         if (not all(isinstance(value, int) for value in (kind, key, version, size, first))
@@ -91,6 +96,61 @@ def read(path: Path) -> list[tuple]:
             raise CacheError(f"{path}: {TYPES[kind]} version {version} has differing configuration sizes")
         result.append((kind, key, version, config, first))
     return result
+
+
+def target_identity(profile: dict) -> dict:
+    return {name: profile[name] for name in ("disc_id", "revision", "disc_sha256")}
+
+
+def read_manifest(path: Path, profile: dict | None = None) -> list[tuple]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if document.get("format") != "gcnllr.pipeline-recipes" or document.get("version") != 1:
+            raise CacheError(f"{path}: unsupported recipe manifest")
+        if profile is not None and document.get("target") != target_identity(profile):
+            raise CacheError(f"{path}: recipe manifest belongs to another disc revision")
+        rows = []
+        for entry in document["pipelines"]:
+            key = entry["hash"]
+            if not isinstance(key, str) or len(key) != 16 or any(c not in "0123456789abcdef" for c in key):
+                raise CacheError(f"{path}: expected a 64-bit pipeline key")
+            key = int(key, 16)
+            if key >= 1 << 63:
+                key -= 1 << 64
+            config = bytes.fromhex(entry["config"])
+            rows.append((entry["type"], key, entry["config_version"], len(config), config,
+                         entry["first_frame_used"]))
+        checked = validate_rows(path, rows)
+        return union([(path, checked)])[0]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise CacheError(f"{path}: invalid recipe manifest: {error}") from error
+
+
+def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_older: bool = False) -> dict:
+    """Commit portable state recipes; database files remain generated outputs."""
+    rows, notes = union([(path, read(path)) for path in inputs], drop_older=drop_older)
+    document = {"format": "gcnllr.pipeline-recipes", "version": 1,
+                "target": target_identity(profile), "pipelines": [
+                    {"type": kind, "hash": f"{key & ((1 << 64) - 1):016x}",
+                     "config_version": version, "config": config.hex(), "first_frame_used": first}
+                    for kind, key, version, config, first in rows]}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=output.name + ".", suffix=".pending", dir=output.parent)
+    os.close(handle)
+    pending = Path(temporary)
+    try:
+        pending.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        pending.replace(output)
+    finally:
+        pending.unlink(missing_ok=True)
+    return {"output": str(output), "sha256": digest(output), "rows": len(rows),
+            "pipelines": counts(rows), **notes}
+
+
+def compile_manifest(source: Path, output: Path, profile: dict | None = None) -> dict:
+    rows = read_manifest(source, profile)
+    write(output, rows)
+    return {**describe(output), "manifest_sha256": digest(source)}
 
 
 def counts(rows) -> dict:
@@ -191,12 +251,27 @@ def main(argv=None) -> int:
                          help="keep only the newest configuration version of each pipeline type")
     inspecting = commands.add_parser("inspect", help="validate one cache and print its counts")
     inspecting.add_argument("cache", type=Path)
+    exporting = commands.add_parser("export", help="write reproducible portable JSON recipes from observed caches")
+    exporting.add_argument("output", type=Path)
+    exporting.add_argument("inputs", type=Path, nargs="+")
+    exporting.add_argument("--title", type=Path, required=True)
+    exporting.add_argument("--drop-older-config-versions", action="store_true")
+    compiling = commands.add_parser("compile", help="build a SQLite preparation cache from portable JSON recipes")
+    compiling.add_argument("manifest", type=Path)
+    compiling.add_argument("output", type=Path)
+    compiling.add_argument("--title", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "merge":
             report = merge(args.output, args.inputs, drop_older=args.drop_older_config_versions)
-        else:
+        elif args.command == "inspect":
             report = describe(args.cache)
+        elif args.command == "export":
+            report = export_manifest(args.output, args.inputs, json.loads(args.title.read_text(encoding="utf-8")),
+                                     drop_older=args.drop_older_config_versions)
+        else:
+            profile = json.loads(args.title.read_text(encoding="utf-8")) if args.title else None
+            report = compile_manifest(args.manifest, args.output, profile)
     except CacheError as error:
         parser.exit(2, f"pipeline cache: {error}\n")
     print(json.dumps(report, indent=2))

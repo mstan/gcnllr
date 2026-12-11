@@ -52,12 +52,16 @@ def stage_pipeline_cache(title_root,profile,binary):
     """Ship the title's declared initial pipeline cache where Aurora and the
     launcher read it, beside the runtime executable. Returns its receipt."""
     declared=profile['application'].get('pipeline_cache')
-    if not declared:return None
+    manifest=profile['application'].get('pipeline_manifest')
+    if not declared and not manifest:return None
+    if declared and manifest:raise ValueError('Declare a graphics recipe manifest or a legacy cache, not both')
     if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<4:
         raise ValueError('A bundled pipeline cache requires the shared payload policy that admits it')
-    source=(title_root/declared).resolve(strict=True)
+    source=(title_root/(manifest or declared)).resolve(strict=True)
     if not source.is_relative_to(title_root.resolve()):raise ValueError('The pipeline cache must be inside the title')
     target=binary/title_runtime.PIPELINE_CACHE_SEED
+    if manifest:
+        return {'path':'runtime/bin/'+target.name,**pipeline_cache.compile_manifest(source,target,profile)}
     shutil.copyfile(source,target)
     return {'path':'runtime/bin/'+target.name,**pipeline_cache.describe(target)}
 
