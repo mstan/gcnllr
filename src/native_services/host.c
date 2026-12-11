@@ -75,10 +75,17 @@ void gcn_native_gx_machine_shutdown(void) {
     if (library) FreeLibrary(library);
     library=NULL;
 }
-static void poll(void) {
-    if (!api) return;
+static GcnllrNativeGxStatus poll_status(void) {
     GcnllrNativeGxStatus status={0};api->status(&status);
     failed|=status.failed;quit|=status.quit;
+    return status;
+}
+/* Input is observed where vi.c asks for window status: at the retrace
+ * boundary and on the dispatch loop's periodic quit check. Presentation at
+ * active video only refreshes failure/quit status. */
+static void poll(void) {
+    if (!api) return;
+    const GcnllrNativeGxStatus status=poll_status();
     GcnllrGameCubeInput pads;
     if (gamecube_input && gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI, &pads)) {
         for (u32 port = 0; port < GCN_SI_CHANNELS; ++port) {
@@ -156,7 +163,8 @@ void gcn_host_window_start(CPUState* cpu) {
     atexit(gcn_native_gx_machine_shutdown);
 }
 void gcn_host_window_present(const u8* xfb,u32 width,u32 height,u32 stride) {
-    ++posts;if (!api || !api->present(xfb,width,height,stride)) failed=1;poll();
+    ++posts;if (!api || !api->present(xfb,width,height,stride)) failed=1;
+    if (api) (void)poll_status();
 }
 int gcn_host_window_quit_requested(void) {
     poll();
