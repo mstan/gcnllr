@@ -1623,6 +1623,43 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 #include "function_cpu.inc"
 #endif
 
+/* Bounded exit records go to the launcher's session directory
+ * (GCNLLR_SESSION_DIRECTORY; the working directory only when unset). Each is
+ * written under a pending name and renamed, so no reader sees a partial file. */
+typedef int (*SessionRecordWriter)(FILE*,const GcnNativeMachine*);
+static int write_hitch_record(FILE* file,const GcnNativeMachine* m) {
+    (void)m;return gcn_hitch_dump(file);
+}
+static int write_frame_cost_record(FILE* file,const GcnNativeMachine* m) {
+    gcn_frame_cost_dump(file,&m->frame_cost);return !ferror(file);
+}
+static void write_session_record(const GcnNativeMachine* m,const char* name,SessionRecordWriter writer) {
+    const char* directory=getenv("GCNLLR_SESSION_DIRECTORY");
+    char path[4096],pending[4096+16];
+    const int length=directory && *directory ? snprintf(path,sizeof(path),"%s/%s",directory,name)
+                                              : snprintf(path,sizeof(path),"%s",name);
+    if(length<0 || (size_t)length>=sizeof(path)) {
+        fprintf(stderr,"[system-records] %s: session path is too long\n",name);return;
+    }
+    snprintf(pending,sizeof(pending),"%s.pending",path);
+    FILE* file=fopen(pending,"wb");
+    if(!file) {fprintf(stderr,"[system-records] cannot create %s\n",pending);return;}
+    const int written=writer(file,m);
+    if(fclose(file)!=0 || !written) {
+        remove(pending);fprintf(stderr,"[system-records] cannot write %s\n",path);return;
+    }
+#ifdef _WIN32
+    const bool replaced=MoveFileExA(pending,path,MOVEFILE_REPLACE_EXISTING)!=0;
+#else
+    const bool replaced=rename(pending,path)==0;
+#endif
+    if(!replaced) {remove(pending);fprintf(stderr,"[system-records] cannot publish %s\n",path);}
+}
+static void write_session_records(const GcnNativeMachine* m) {
+    write_session_record(m,"hitches.json",write_hitch_record);
+    write_session_record(m,"frame-costs.json",write_frame_cost_record);
+}
+
 int main(int argc, char** argv) {
     mmio_profile_init();
     const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
@@ -1935,6 +1972,7 @@ int main(int argc, char** argv) {
     bluewake_cycle_domain_init(&machine.clock, GCNLLR_NATIVE_CYCLE_CAP, advance, deadline, &machine);
     if(!audio_start(&machine,argv[1])) {
         fprintf(stderr,"[system-native] common audio/DSP initialization failed\n");
+        write_session_records(&machine);
         gcn_native_peripherals_close(&machine.peripherals);
         audio_stop(&machine);gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
     }
@@ -2333,10 +2371,7 @@ int main(int argc, char** argv) {
 #endif
     gcn_native_module_set_fast_paths(machine.module,NULL);
     gcn_native_graphics_stop(&machine.graphics);
-    FILE* hitch_file=fopen("hitches.json","w");
-    if(hitch_file) {gcn_hitch_dump(hitch_file);fclose(hitch_file);}
-    FILE* cost_file=fopen("frame-costs.json","w");
-    if(cost_file) {gcn_frame_cost_dump(cost_file,&machine.frame_cost);fclose(cost_file);}
+    write_session_records(&machine);
     if(machine.graphics.failed)machine.failed=true;
     gcn_native_peripherals_close(&machine.peripherals);
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
