@@ -176,7 +176,6 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         from pipeline_cache import read_manifest
         source=(title.parent/manifest).resolve(strict=True)
         if not source.is_relative_to(title.parent):raise ValueError('The recipe manifest must be inside the title')
-        read_manifest(source,profile)
     title_generation.configure(title)
     recipe=profile['build']['recipe']
     import title_selections
@@ -194,6 +193,16 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     elif recipe=='block-native':
         import native_title
         forwarded=title_selections.block_argv(selections,native_title.parser())
+    if manifest:
+        from recompcore_build import renderer_recipe_contract
+        # Block-native exposes no frame-packet or game-state selection. Its
+        # Aurora default is the retail renderer without frame packets.
+        options=keywords if recipe in ('function-native','firmware-native') else {
+            'graphics':selections.get('graphics','aurora'),
+            'render_pipeline':selections.get('render_pipeline','auto')}
+        selected=renderer_recipe_contract(**options)
+        if selected is None:raise ValueError('The selected renderer has no portable recipe ABI')
+        read_manifest(source,profile,runtime_abi=selected)
     if recipe!='firmware-native':title_generation.prepare(disc,work,include_rels=True)
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':

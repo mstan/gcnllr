@@ -14,6 +14,7 @@ import pipeline_cache
 import release_policy
 import title_package
 import title_runtime
+import recompcore_build
 
 
 def config(version, marker, size=32):
@@ -54,6 +55,49 @@ class PipelineCache(unittest.TestCase):
 
     def tearDown(self):
         self.directory.cleanup()
+
+    def test_selected_contract_comes_from_the_renderer(self):
+        core = self.root / "core"
+        selector = core / "native/gx/recipe_abi.py"
+        selector.parent.mkdir(parents=True)
+        selector.write_text("# Renderer fixture; invocation is mocked.\n", encoding="utf-8")
+        selected = {**self.abi, "variant": "retail",
+                    "source_sha256": {"native/gx/recipe_abi.json": "a" * 64}}
+        with patch("pipeline_cache.subprocess.check_output", return_value=json.dumps(selected)) as run:
+            actual = pipeline_cache.selected_runtime_recipe_abi("retail", False, core_source=core)
+        self.assertEqual(actual, selected)
+        self.assertEqual(run.call_args.args[0], [sys.executable, "-B", str(selector),
+                         "--render-pipeline", "retail", "--gpu-frame-packets", "OFF"])
+        with self.assertRaisesRegex(pipeline_cache.CacheError, "boolean"):
+            pipeline_cache.selected_runtime_recipe_abi("retail", "OFF", core_source=core)
+        with patch("pipeline_cache.subprocess.check_output", return_value=json.dumps(self.abi)):
+            with self.assertRaisesRegex(pipeline_cache.CacheError, "source identity"):
+                pipeline_cache.selected_runtime_recipe_abi("retail", False, core_source=core)
+
+    def test_configured_contract_rejects_stale_selection_and_sources(self):
+        selected = {**self.abi, "variant": "retail",
+                    "source_sha256": {"native/gx/recipe_abi.json": "a" * 64}}
+        artifact = self.root / "configured.json"
+        artifact.write_text(json.dumps(selected), encoding="utf-8")
+        self.assertEqual(pipeline_cache.configured_recipe_abi(artifact, selected), self.abi)
+        for changed in ({**selected, "variant": "packet"},
+                        {**selected, "source_sha256": {"native/gx/recipe_abi.json": "b" * 64}}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(pipeline_cache.CacheError, "differ"):
+                pipeline_cache.configured_recipe_abi(artifact, changed)
+        with self.assertRaisesRegex(pipeline_cache.CacheError, "cannot read configured"):
+            pipeline_cache.configured_recipe_abi(self.root / "absent.json", selected)
+
+    def test_host_and_preflight_resolve_the_same_renderer_defaults(self):
+        with patch("pipeline_cache.selected_runtime_recipe_abi", return_value=self.abi) as select:
+            self.assertEqual(recompcore_build.renderer_recipe_contract(), self.abi)
+            select.assert_called_with("retail", False, core_source=None)
+            recompcore_build.renderer_recipe_contract(game_state=True)
+            select.assert_called_with("packet", False, core_source=None)
+            recompcore_build.renderer_recipe_contract(render_pipeline="retail", gpu_frame_packets=True)
+            select.assert_called_with("retail", True, core_source=None)
+            select.reset_mock()
+            self.assertIsNone(recompcore_build.renderer_recipe_contract(graphics="software"))
+            select.assert_not_called()
 
     def test_union_keeps_earliest_frame_in_load_order(self):
         a = make(self.root / "a.db", [(1, 7, 20, config(20, 1), 50), (1, 3, 20, config(20, 2), 9),

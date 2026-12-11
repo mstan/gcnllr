@@ -27,6 +27,8 @@ import os
 from pathlib import Path
 import sqlite3
 import struct
+import subprocess
+import sys
 import tempfile
 
 SCHEMA = 1
@@ -90,6 +92,40 @@ def runtime_recipe_abi(source: Path | dict | None = None) -> dict:
         return validate_abi(json.loads(Path(source).read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
         raise CacheError(f"{source}: cannot read renderer recipe ABI: {error}") from error
+
+
+def selected_runtime_recipe_abi(render_pipeline: str, gpu_frame_packets: bool, *,
+                                core_source: Path | None = None) -> dict:
+    """Ask the renderer for its selected ABI and metadata source identity."""
+    if type(gpu_frame_packets) is not bool:
+        raise CacheError("The frame-packet recipe ABI selection must be a boolean")
+    if core_source is None:
+        from shared_tools import ROOT as shared_tool_root
+        core_source = shared_tool_root.parent
+    selector = core_source / "native/gx/recipe_abi.py"
+    if not selector.is_file():
+        raise CacheError(f"{selector}: initialize the matching renderer recipe ABI selector")
+    try:
+        document = json.loads(subprocess.check_output(
+            [sys.executable, "-B", str(selector), "--render-pipeline", render_pipeline,
+             "--gpu-frame-packets", "ON" if gpu_frame_packets else "OFF"], text=True))
+        validate_abi(document)
+        if not isinstance(document.get("variant"), str) or not document.get("source_sha256"):
+            raise ValueError("renderer recipe ABI lacks its selected source identity")
+        return document
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise CacheError(f"{selector}: cannot select renderer recipe ABI: {error}") from error
+
+
+def configured_recipe_abi(path: Path, selected: dict) -> dict:
+    """Use the configured contract only when it matches the selected sources."""
+    try:
+        configured = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CacheError(f"{path}: cannot read configured renderer recipe ABI: {error}") from error
+    if configured != selected:
+        raise CacheError(f"{path}: configured renderer recipe ABI or sources differ from the build selection")
+    return validate_abi(configured)
 
 
 def validate_recipe_abi(path: Path, rows: list[tuple], abi: dict) -> None:
