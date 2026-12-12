@@ -145,7 +145,10 @@ def package(title,work,output,*,purpose='release'):
     for file in launcher.glob('*.dll'):shutil.copy2(file,stage/file.name)
     closures={}
     if os.name=='nt':
-        closures['launcher']=artifact_closure.windows_closure([stage/app.name],stage,[launcher,*libraries],'x86_64')
+        # The launcher's compiler runtime comes from its own compiler, not PATH.
+        from native_toolchain import cmake_compilers,toolchain_directories
+        closures['launcher']=artifact_closure.windows_closure([stage/app.name],stage,[launcher,*libraries],'x86_64',
+            toolchain=toolchain_directories(cmake_compilers(launcher)))
         closures['runtime']=artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
     notices=stage/'LICENSES';notices.mkdir()
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):

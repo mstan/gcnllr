@@ -15,8 +15,11 @@ def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -
     CMake's executable DLL list does not include this service's private DLL
     imports. Its own post-build step puts those beside the service library.
     Never depend on another build directory being present on the host PATH.
+    The compiler runtime (libwinpthread-1, libstdc++-6, libgcc_s_seh-1) comes
+    from the directory of the compiler this tree was configured with, never
+    from whichever MinGW installation the host PATH lists first.
     """
-    from native_toolchain import runtime_directories
+    from native_toolchain import cmake_compilers, runtime_directories, toolchain_directories
     import artifact_closure
     if graphics=='software':
         service=directory/'gcnllr-software-gx'
@@ -35,7 +38,11 @@ def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -
             shutil.copyfile(source,target)
     seeds=[destination/source.name for source in sources]
     seeds+=list(destination.glob('*.exe'))
-    artifact_closure.windows_closure(seeds,destination,[service,directory/'_deps/dawn_prebuilt-src/bin',*runtime_directories()],'x86_64')
+    compilers=cmake_compilers(directory)
+    if not compilers:raise FileNotFoundError('The native build tree records no compiler: '+str(directory/'CMakeCache.txt'))
+    artifact_closure.windows_closure(seeds,destination,
+        [service,directory/'_deps/dawn_prebuilt-src/bin',*runtime_directories(compilers=compilers)],'x86_64',
+        toolchain=toolchain_directories(compilers))
     return {path.name:digest(path) for path in sorted(destination.glob('*.dll'))}
 
 
