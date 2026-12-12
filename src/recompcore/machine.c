@@ -1840,6 +1840,14 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[session] --session-replay needs a --play disc session and excludes --session-record; replay options need --session-replay\n");
         return 2;
     }
+    /* Playback reports (and the replay's new renderer cache) go to the
+     * launcher's session directory, as the exit records do. Without one the
+     * session creates <profile>/sessions/replay-<id> beside the recording;
+     * never the working directory. */
+    if(session.replay) {
+        const char* reports=getenv("GCNLLR_SESSION_DIRECTORY");
+        if(reports && *reports)session.options.report_directory=reports;
+    }
     if(session.record && (!play || !disc)) {
         fprintf(stderr,"[session-record] firmware-only sessions are not recorded\n");
         session.record=NULL;

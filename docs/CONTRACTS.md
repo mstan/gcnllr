@@ -315,7 +315,12 @@ It is host-only observation: guest execution is identical with it on or off.
   `session.replay.state`, `disc.sha256`) of the newest 20 earlier Play
   sessions while they total at most 2 GiB, whichever limit is reached first,
   and deletes only those files of older sessions. Logs, hitch records and
-  saves are kept.
+  saves are kept. Replay sessions (`replay-*`) are a separate pool with the
+  same limits, applied by Play and by each replay: older ones lose their
+  `render-cache[-n]` directories and `replay-full.log`; reports and logs are
+  kept. Links are never followed. A replay writes its reports to
+  `GCNLLR_SESSION_DIRECTORY`, or else to a new `replay-<id>` beside the
+  recording's session, never the working directory.
 
 The existing newline-delimited localhost TCP interface is compiled and linked
 only when `GCNLLR_DEVELOPMENT=ON`. It starts only for an explicit nonzero control

@@ -148,7 +148,11 @@ typedef struct GcnSessionOptions {
     bool inputs_only;
     uint64_t byte_cap;         /* 0: 256 MiB per session */
     size_t queue_bytes;        /* 0: writer default */
-    const char* report_directory; /* playback reports; NULL: current directory */
+    /* Playback reports and the replay's renderer cache. NULL: a new
+     * replay-<id> directory in the recording's sessions directory
+     * (<profile>/sessions/play-<id>/replay -> <profile>/sessions/replay-<id>,
+     * bounded by title_runtime retention); never the working directory. */
+    const char* report_directory;
 } GcnSessionOptions;
 
 enum GcnSessionMode { GCN_SESSION_OFF = 0, GCN_SESSION_RECORDING = 1, GCN_SESSION_PLAYING = 2 };

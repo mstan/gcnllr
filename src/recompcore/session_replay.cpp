@@ -421,8 +421,34 @@ std::string json_escape(const std::string& s) {
     }
     return out;
 }
+// Empty when playback has no report directory (it could not create one);
+// reports are then skipped, never written to the working directory.
 std::string report_path(const char* name) {
-    return utf8(from_utf8(S.report_dir) / name);
+    return S.report_dir.empty() ? std::string() : utf8(from_utf8(S.report_dir) / name);
+}
+// Playback without --report-directory: a new replay-<id> directory in the
+// recording player's sessions directory (<profile>/sessions/play-<id>/replay
+// -> <profile>/sessions/replay-<id>), where retention bounds it. Never the
+// working directory.
+bool default_report_directory() {
+    std::error_code error;
+    fs::path recording = fs::absolute(from_utf8(S.dir), error).lexically_normal();
+    if (error) return false;
+    if (recording.filename().empty()) recording = recording.parent_path();
+    const fs::path sessions = recording.parent_path().parent_path();
+    if (sessions.empty() || sessions == recording.root_path()) return false;
+    const uint64_t stamp = uint64_t(std::chrono::system_clock::now().time_since_epoch().count());
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        std::string name = "replay-" + hex64(stamp);
+        if (attempt) name += "-" + std::to_string(attempt);
+        const fs::path candidate = sessions / name;
+        if (fs::create_directories(candidate, error)) {
+            S.report_dir = utf8(candidate);
+            return true;
+        }
+        if (error) return false;
+    }
+    return false;
 }
 void write_blocks(std::FILE* f, const char* name, const GcnSessionRegion& r) {
     std::fprintf(f, "  \"%s\": [", name);
@@ -438,6 +464,7 @@ void report_divergence(uint64_t field, const std::vector<Part>& parts, const std
         std::fprintf(stderr, "[session-replay] inputs-only: recorded inputs keep playing; later divergences are "
                      "counted per part in replay-result.json, not reported\n");
     const std::string path = report_path("replay-divergence.json");
+    if (path.empty()) return;
     if (std::FILE* f = open_file(path, "wb")) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"field\": %" PRIu64 ",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"inputs_only\": %s,\n  \"detail\": \"%s\",\n  \"parts\": [", json_escape(S.dir).c_str(),
@@ -799,7 +826,6 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     reset_session();
     S.mode = Mode::Play;
     S.options = options ? *options : GcnSessionOptions{};
-    S.report_dir = S.options.report_directory ? S.options.report_directory : ".";
     S.dir = dir ? dir : "";
     S.path = utf8(from_utf8(S.dir) / "session.replay");
     auto refuse = [](const std::string& why) {
@@ -807,6 +833,13 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         set_failure(Failure::Refused, why);
         return false;
     };
+    if (S.options.report_directory && *S.options.report_directory) {
+        S.report_dir = S.options.report_directory;
+    } else if (!default_report_directory()) {
+        return refuse("no report directory: pass one or keep the recording in <profile>/sessions/<session>/replay");
+    } else {
+        std::fprintf(stderr, "[session-replay] reports and the replay renderer cache go to %s\n", S.report_dir.c_str());
+    }
     // A damaged recording: a record or media blob that does not parse or
     // does not match its recorded identity.
     auto corrupt = [](const std::string& why) {
@@ -1041,6 +1074,7 @@ extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t fi
 
 extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, const char* seed_in, char* seed, size_t seed_size) {
     if (S.mode != Mode::Play || S.closed) return 0;
+    if (S.report_dir.empty()) return -1;
     std::error_code error;
     const fs::path base = from_utf8(S.report_dir);
     fs::path root = base / "render-cache";
@@ -1356,7 +1390,7 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
                      "waits_for_compile=%" PRIu64 "\n", S.stats.render_draws, S.stats.render_transitions,
                      RP.transitions.size(), S.stats.render_waits);
     const std::string path = report_path("replay-result.json");
-    if (std::FILE* f = open_file(path, "wb")) {
+    if (std::FILE* f = path.empty() ? nullptr : open_file(path, "wb")) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"outcome\": \"%s\",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64

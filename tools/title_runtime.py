@@ -67,12 +67,17 @@ PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 # whichever limit is reached first; older sessions lose only those files. One
 # recording is capped at 256 MiB by the runtime, so the newest eight always
 # fit. Everything else in a session (run.log, hitches.json, saves) is kept.
+# Replay sessions (replay-*) are a separate pool under the same limits: their
+# regenerable data (the new render-cache[-n] directories each replay creates
+# and the --replay-verify-full block log) goes; their reports stay.
 # title.py replay exit status; the runtime's values match session_replay.h.
 REPLAY_COMPLETE, REPLAY_HOST_FAILURE, REPLAY_FAILED, REPLAY_DIVERGED, REPLAY_INCOMPLETE, REPLAY_NOT_STARTED = range(6)
 
 RETAIN_SESSIONS = 20
 RETAIN_BYTES = 2 * 1024 ** 3
 RECORDER_FILES = ("session.replay", "session.replay.state", "disc.sha256")
+REPLAY_DATA_FILES = ("replay-full.log",)
+REPLAY_CACHE_PREFIX = "render-cache"
 
 # Settings Play passes in the environment that reach guest-visible state or
 # select the same renderer/view path; a replay applies the recorded values.
@@ -83,55 +88,117 @@ REPLAY_ENVIRONMENT = ("GCNLLR_EFB_SCALE", "GCNLLR_DISPLAY_PIXEL_ASPECT", "GCNLLR
                       "GCNLLR_NETPLAY_ASPECT", "GCN_WINDOW_TITLE")
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(os.path, "isjunction", lambda _: False)(path))
+
+
+def _tree_stats(root: Path) -> tuple[int, int]:
+    """Total bytes and newest mtime of a directory tree; links are not followed."""
+    size = newest = 0
+    for directory, directories, files in os.walk(root, followlinks=False):
+        directories[:] = [name for name in directories if not _is_link(Path(directory) / name)]
+        for name in files:
+            try:
+                stat = os.lstat(os.path.join(directory, name))
+            except OSError:
+                continue
+            size += stat.st_size
+            newest = max(newest, stat.st_mtime_ns)
+    return size, newest
+
+
+def _bounded_data(session: Path):
+    """(files, directories, size, newest mtime, owner) of the retention data
+    of one session, or None. owner is the directory that holds it."""
+    files, directories = [], []
+    if session.name.startswith("play-"):
+        owner = session / "replay"
+        if _is_link(owner) or not owner.is_dir():
+            return None
+        files = [owner / name for name in RECORDER_FILES
+                 if (owner / name).is_file() and not _is_link(owner / name)]
+    elif session.name.startswith("replay-"):
+        owner = session
+        files = [session / name for name in REPLAY_DATA_FILES
+                 if (session / name).is_file() and not _is_link(session / name)]
+        try:
+            directories = [entry for entry in session.iterdir()
+                           if (entry.name == REPLAY_CACHE_PREFIX or entry.name.startswith(REPLAY_CACHE_PREFIX + "-"))
+                           and not _is_link(entry) and entry.is_dir()]
+        except OSError:
+            directories = []
+    else:
+        return None
+    if not files and not directories:
+        return None
+    stats = [path.stat() for path in files]
+    size = sum(stat.st_size for stat in stats)
+    newest = max((stat.st_mtime_ns for stat in stats), default=0)
+    for directory in directories:
+        tree_size, tree_newest = _tree_stats(directory)
+        size += tree_size
+        # An empty cache directory still dates its replay.
+        newest = max(newest, tree_newest, directory.stat().st_mtime_ns)
+    return files, directories, size, newest, owner
+
+
 def retain_replays(profile: Path, keep: str | None = None, *, sessions: int = RETAIN_SESSIONS,
                    limit: int = RETAIN_BYTES) -> list[Path]:
-    """Delete the recorder's files of older Play sessions beyond the retention
-    limits. Only RECORDER_FILES directly inside <session>/replay/ are removed
-    (then the directory when that leaves it empty); links are never followed."""
+    """Delete the bounded Gameplay Diagnostics data of older sessions beyond
+    the retention limits, for Play sessions and replay sessions separately.
+    Play sessions lose only RECORDER_FILES directly inside <session>/replay/
+    (then that directory when it is left empty); replay sessions lose only
+    their render-cache[-n] directories and REPLAY_DATA_FILES. Links are never
+    followed. Returns the data owner of each pruned session (<play>/replay or
+    the replay session directory)."""
     root = profile / "sessions"
-    entries = []
     try:
-        candidates = list(root.iterdir()) if root.is_dir() and not root.is_symlink() else []
+        candidates = list(root.iterdir()) if root.is_dir() and not _is_link(root) else []
     except OSError:
         return []
+    pools: dict[str, list] = {"play-": [], "replay-": []}
     for session in candidates:
-        if session.name == keep or not session.name.startswith("play-") or session.is_symlink() or not session.is_dir():
+        if session.name == keep or _is_link(session) or not session.is_dir():
             continue
-        replay = session / "replay"
-        if replay.is_symlink() or not replay.is_dir():
+        data = _bounded_data(session)
+        if data is None:
             continue
-        files = [replay / name for name in RECORDER_FILES
-                 if (replay / name).is_file() and not (replay / name).is_symlink()]
-        if not files:
-            continue
-        stats = [path.stat() for path in files]
-        entries.append((max(stat.st_mtime_ns for stat in stats), session.name, replay, files,
-                        sum(stat.st_size for stat in stats)))
-    entries.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
-    kept = total = 0
+        files, directories, size, newest, owner = data
+        pools["play-" if session.name.startswith("play-") else "replay-"].append(
+            (newest, session.name, owner, files, directories, size))
     removed = []
-    freed = 0
-    full = False  # once a limit is reached, every older session goes
-    for _, _, replay, files, size in entries:
-        full = full or kept >= sessions or total + size > limit
-        if not full:
-            kept += 1
-            total += size
-            continue
-        for path in files:
-            try:
-                path.unlink()
-            except OSError as error:
-                print(f"Could not remove old Gameplay Diagnostics data {path}: {error}", file=sys.stderr)
-        try:
-            replay.rmdir()
-        except OSError:
-            pass  # other files remain; they are not the recorder's
-        removed.append(replay)
-        freed += size
-    if removed:
-        print(f"Gameplay Diagnostics: removed the recordings of {len(removed)} older session(s) "
-              f"({freed / 1048576:.1f} MiB); kept {kept} ({total / 1048576:.1f} MiB)", file=sys.stderr)
+    for prefix, entries in pools.items():
+        entries.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        kept = total = freed = pruned = 0
+        full = False  # once a limit is reached, every older session goes
+        for _, _, owner, files, directories, size in entries:
+            full = full or kept >= sessions or total + size > limit
+            if not full:
+                kept += 1
+                total += size
+                continue
+            for path in files:
+                try:
+                    path.unlink()
+                except OSError as error:
+                    print(f"Could not remove old Gameplay Diagnostics data {path}: {error}", file=sys.stderr)
+            for directory in directories:
+                try:
+                    shutil.rmtree(directory)
+                except OSError as error:
+                    print(f"Could not remove old replay data {directory}: {error}", file=sys.stderr)
+            if prefix == "play-":
+                try:
+                    owner.rmdir()
+                except OSError:
+                    pass  # other files remain; they are not the recorder's
+            removed.append(owner)
+            freed += size
+            pruned += 1
+        if pruned:
+            what = "recordings" if prefix == "play-" else "replay caches"
+            print(f"Gameplay Diagnostics: removed the {what} of {pruned} older session(s) "
+                  f"({freed / 1048576:.1f} MiB); kept {kept} ({total / 1048576:.1f} MiB)", file=sys.stderr)
     return removed
 
 def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None,
@@ -520,6 +587,8 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
             raise ValueError("Choose your original disc image")
         inputs["disc"] = workflow.validate_original_identity(disc, PROFILE)
         out = workflow.prepare_session(profile, name, fresh=True)["session"]
+        # Replays create a new render cache each; keep this profile bounded.
+        retain_replays(profile, keep=name)
         device_cache = profile / "display-cache"
         device_cache.mkdir(exist_ok=True)
         executable = Path(inputs["executable"]["path"])

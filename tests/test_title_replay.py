@@ -179,6 +179,13 @@ class ReplayStagingTests(unittest.TestCase):
         code, _, _ = self.run_replay(self.root / "replays-incomplete", result=("incomplete", 4))
         self.assertEqual(code, title_runtime.REPLAY_INCOMPLETE)
 
+    def test_replay_prunes_its_own_profile(self):
+        with patch.object(title_runtime, "retain_replays") as retain:
+            code, calls, _ = self.run_replay(self.root / "replays-retained")
+        self.assertEqual(code, 2)
+        self.assertEqual(retain.call_args.args[0], (self.root / "replays-retained").resolve())
+        self.assertEqual(retain.call_args.kwargs["keep"], calls["cwd"].name)
+
     def test_empty_render_cache_passes_no_seed(self):
         code, calls, seed = self.run_replay(self.root / "replays-empty", empty_render_cache=True)
         self.assertEqual(code, 2)
@@ -224,7 +231,7 @@ class RetentionTests(unittest.TestCase):
     def test_keeps_newest_sessions_and_byte_limit_deleting_only_recorder_files(self):
         sessions = [self.session(f"play-{i}", 100, i) for i in range(6)]  # play-5 is the newest
         current = self.session("play-current", 1, 100)
-        other = self.session("replay-x", 100, 50)  # a replay session, never pruned
+        other = self.session("replay-x", 100, 50)  # replay sessions are their own pool
         removed = title_runtime.retain_replays(self.profile, keep="play-current", sessions=3, limit=10_000)
         self.assertEqual(sorted(path.parent.name for path in removed), ["play-0", "play-1", "play-2"])
         for root in sessions[:3]:
@@ -238,6 +245,62 @@ class RetentionTests(unittest.TestCase):
         removed = title_runtime.retain_replays(self.profile, keep="play-current", sessions=20, limit=230)
         self.assertEqual([path.parent.name for path in removed], ["play-3"])
         self.assertTrue((sessions[5] / "replay" / "session.replay").exists())
+
+    def replay_session(self, name, cache_bytes, age, *, full_log=0):
+        root = self.profile / "sessions" / name
+        cache = root / "render-cache" / "pipelines"
+        cache.mkdir(parents=True)
+        (cache / "cache.db").write_bytes(b"c" * cache_bytes)
+        (root / "render-cache-2").mkdir()
+        (root / "render-cache-2" / "seed.db").write_bytes(b"s" * 10)
+        if full_log:
+            (root / "replay-full.log").write_bytes(b"f" * full_log)
+        for report in ("replay-result.json", "run.log", "hitches.json"):
+            (root / report).write_text("{}", encoding="utf-8")
+        stamp = 1_700_000_000 + age
+        for path in (cache / "cache.db", root / "render-cache-2" / "seed.db", root / "replay-full.log"):
+            if path.exists():
+                os.utime(path, (stamp, stamp))
+        return root
+
+    def test_replay_sessions_are_bounded_by_count_and_size_keeping_reports(self):
+        replays = [self.replay_session(f"replay-{i}", 100, i, full_log=20 if i == 0 else 0) for i in range(5)]
+        current = self.replay_session("replay-current", 100, 0)  # the replay running now is never pruned
+        plays = [self.session(f"play-{i}", 100, i) for i in range(2)]
+        removed = title_runtime.retain_replays(self.profile, keep="replay-current", sessions=2, limit=10_000)
+        self.assertEqual(sorted(path.name for path in removed), ["replay-0", "replay-1", "replay-2"])
+        for root in replays[:3]:
+            self.assertFalse((root / "render-cache").exists())
+            self.assertFalse((root / "render-cache-2").exists())
+            self.assertFalse((root / "replay-full.log").exists())
+            for report in ("replay-result.json", "run.log", "hitches.json"):
+                self.assertTrue((root / report).exists())  # evidence stays
+        for root in (*replays[3:], current):
+            self.assertTrue((root / "render-cache" / "pipelines" / "cache.db").exists())
+        for root in plays:  # a separate pool: replays never evict Play recordings
+            self.assertTrue((root / "replay" / "session.replay").exists())
+        # Byte limit: 110 bytes of cache per replay session.
+        removed = title_runtime.retain_replays(self.profile, keep="replay-current", sessions=20, limit=150)
+        self.assertEqual([path.name for path in removed if path.name.startswith("replay-")], ["replay-3"])
+        self.assertTrue((replays[4] / "render-cache").exists())
+
+    def test_replay_cache_links_are_not_followed(self):
+        outside = self.profile / "outside"
+        outside.mkdir()
+        (outside / "keep.db").write_bytes(b"k")
+        root = self.profile / "sessions" / "replay-linked"
+        root.mkdir(parents=True)
+        try:
+            os.symlink(outside, root / "render-cache", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            try:  # Windows without the symlink privilege: a junction
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(root / "render-cache"))
+            except (ImportError, OSError, AttributeError):
+                self.skipTest("directory links are unavailable")
+        self.replay_session("replay-new", 10, 10)
+        title_runtime.retain_replays(self.profile, sessions=1)
+        self.assertTrue((outside / "keep.db").exists())
 
     def test_empty_recorder_directory_is_removed(self):
         root = self.profile / "sessions" / "play-old"

@@ -863,6 +863,33 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 17. Without a report directory, playback reports go to a new
+    // replay-<id> directory in the recording's sessions directory (where
+    // retention bounds them), never the working directory.
+    {
+        const fs::path sessions = work / "profile" / "sessions";
+        const fs::path rec = sessions / "play-1" / "replay";
+        record(rec, 20, GcnSessionOptions{}, &media.media);
+        const auto lines = header();
+        GcnSessionOptions o{};  // no report_directory
+        REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines.data(), lines.size(), &o, nullptr));
+        char dir[1024], seed[1024];
+        CHECK(gcn_session_render_cache(dir, sizeof dir, "", seed, sizeof seed) == 1);
+        Machine m;
+        while (step(m, true)) {}
+        gcn_session_close(m.field, m.cycles);
+        CHECK(gcn_session_exit_code(0) == 0 && m.field == 20);
+        size_t replays = 0;
+        fs::path made;
+        for (const auto& entry : fs::directory_iterator(sessions))
+            if (entry.path().filename().string().rfind("replay-", 0) == 0) { ++replays; made = entry.path(); }
+        CHECK(replays == 1);
+        CHECK(fs::exists(made / "replay-result.json") && fs::is_directory(made / "render-cache"));
+        CHECK(fs::equivalent(fs::path(dir), made / "render-cache"));
+        CHECK(!fs::exists(fs::current_path() / "replay-result.json"));
+        CHECK(!fs::exists(fs::current_path() / "render-cache"));
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
@@ -870,6 +897,7 @@ int main(int argc, char** argv) {
               "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
               "(refused, corrupt, diverged, incomplete, host failure), unavailable identities, "
-              "architectural state digest, format 2 refusal");
+              "architectural state digest, format 2 refusal, "
+              "default report directory");
     return 0;
 }
