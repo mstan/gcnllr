@@ -78,6 +78,17 @@ GcnNativeCard* gcn_native_card_open_volatile_blank(void) {
     gcn_memcard_init(&card->device,data,size);
     return card;
 }
+GcnNativeCard* gcn_native_card_open_volatile_image(const u8* bytes,u32 size) {
+    if(!bytes || size<0x80000 || size>0x1000000 || (size&(size-1)))return NULL;
+    GcnNativeCard* card=calloc(1,sizeof(*card));
+    if(!card)return NULL;
+    card->lock=NO_LOCK;
+    u8* data=malloc(size);
+    if(!data){free(card);return NULL;}
+    memcpy(data,bytes,size);
+    gcn_memcard_init(&card->device,data,size);
+    return card;
+}
 bool gcn_native_persist_bytes(const char* path, const u8* bytes, u32 size) {
     return recomp_atomic_file_store(path,bytes,size)!=0;
 }

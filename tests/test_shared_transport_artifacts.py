@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from debug_transport import JsonLineClient
 import artifact_closure as artifacts
+import native_toolchain
 from workflow_support import DebugClient
 
 
@@ -88,7 +89,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(seen, [b'write 80005000 12345678\n', b''])
 
 
-def pe(path, *, imports=False, symbol=b'foo', arch=0x8664):
+def pe(path, *, imports=False, symbol=b'foo', arch=0x8664, dll=b'service.dll', marker=0):
     data = bytearray(0x800)
     data[:2] = b'MZ'
     struct.pack_into('<I', data, 60, 0x80)
@@ -101,7 +102,7 @@ def pe(path, *, imports=False, symbol=b'foo', arch=0x8664):
         struct.pack_into('<II', data, 0x110, 0x1100, 40)
         struct.pack_into('<IIIII', data, 0x300, 0x1140, 0, 0, 0x1180, 0x1140)
         struct.pack_into('<Q', data, 0x340, 0x11c0)
-        data[0x380:0x38c] = b'service.dll\0'
+        data[0x380:0x380+len(dll)+1] = dll+b'\0'
         data[0x3c2:0x3c2+len(symbol)+1] = symbol+b'\0'
     else:
         struct.pack_into('<II', data, 0x108, 0x1000, 0x80)
@@ -109,6 +110,7 @@ def pe(path, *, imports=False, symbol=b'foo', arch=0x8664):
         struct.pack_into('<I', data, 0x280, 0x1300)
         struct.pack_into('<I', data, 0x288, 0x10c0)
         data[0x2c0:0x2c0+len(symbol)+1] = symbol+b'\0'
+    data[0x7ff] = marker  # distinguishes otherwise identical builds
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
@@ -132,6 +134,56 @@ class ArtifactTests(unittest.TestCase):
         pe(exe.parent/'service.dll', symbol=b'bar')
         with self.assertRaisesRegex(artifacts.ReleaseError, 'Missing import'):
             artifacts.windows_closure([exe], exe.parent, [], 'x86_64')
+
+    def test_toolchain_runtime_comes_from_the_building_compiler(self):
+        # Git for Windows ships an older libwinpthread-1.dll; an earlier closure
+        # resolved through PATH left it beside the executable.
+        exe = pe(self.root/'runtime/game.exe', imports=True, dll=b'libwinpthread-1.dll')
+        toolchain = pe(self.root/'mingw64/bin/libwinpthread-1.dll', marker=1)
+        stale = pe(self.root/'git/mingw64/bin/libwinpthread-1.dll', marker=2)
+        (exe.parent/'libwinpthread-1.dll').write_bytes(stale.read_bytes())
+        artifacts.windows_closure([exe], exe.parent, [stale.parent, toolchain.parent], 'x86_64',
+                                  toolchain=[toolchain.parent])
+        self.assertEqual((exe.parent/'libwinpthread-1.dll').read_bytes(), toolchain.read_bytes())
+        # Without the toolchain the existing copy wins: the defect this fixes.
+        (exe.parent/'libwinpthread-1.dll').write_bytes(stale.read_bytes())
+        artifacts.windows_closure([exe], exe.parent, [toolchain.parent], 'x86_64')
+        self.assertEqual((exe.parent/'libwinpthread-1.dll').read_bytes(), stale.read_bytes())
+        # A case variant of a stale copy is replaced, not kept beside it.
+        (exe.parent/'libwinpthread-1.dll').unlink()
+        (exe.parent/'LIBWINPTHREAD-1.DLL').write_bytes(stale.read_bytes())
+        artifacts.windows_closure([exe], exe.parent, [], 'x86_64', toolchain=[toolchain.parent])
+        names = [path.name for path in exe.parent.iterdir() if path.name.lower() == 'libwinpthread-1.dll']
+        self.assertEqual(names, ['libwinpthread-1.dll'])
+        self.assertEqual((exe.parent/'libwinpthread-1.dll').read_bytes(), toolchain.read_bytes())
+
+    def test_other_libraries_in_a_compiler_directory_keep_declared_order(self):
+        exe = pe(self.root/'runtime/game.exe', imports=True)
+        declared = pe(self.root/'sdk/service.dll', marker=1)
+        pe(self.root/'mingw64/bin/service.dll', marker=2)
+        artifacts.windows_closure([exe], exe.parent, [declared.parent], 'x86_64',
+                                  toolchain=[self.root/'mingw64/bin'])
+        self.assertEqual((exe.parent/'service.dll').read_bytes(), declared.read_bytes())
+
+    def test_runtime_directories_put_the_recorded_compilers_first(self):
+        compiler = self.root/'mingw64/bin/gcc.exe'
+        compiler.parent.mkdir(parents=True)
+        compiler.write_bytes(b'')
+        (self.root/'mingw64/bin/g++.exe').write_bytes(b'')
+        cache = self.root/'build/CMakeCache.txt'
+        cache.parent.mkdir()
+        cache.write_text(f'CMAKE_C_COMPILER:FILEPATH={compiler.as_posix()}\n'
+                         f'CMAKE_CXX_COMPILER:STRING={(self.root/"mingw64/bin/g++.exe").as_posix()}\n'
+                         'CMAKE_BUILD_TYPE:STRING=Release\n', encoding='utf-8')
+        compilers = native_toolchain.cmake_compilers(cache.parent)
+        self.assertEqual([path.name for path in compilers], ['gcc.exe', 'g++.exe'])
+        self.assertEqual(native_toolchain.cmake_compilers(self.root/'missing'), [])
+        git = self.root/'git/mingw64/bin'
+        git.mkdir(parents=True)
+        directories = native_toolchain.runtime_directories(
+            {'PATH': str(git), 'ProgramFiles(x86)': str(self.root/'none')}, compilers=compilers)
+        self.assertEqual(directories, [compiler.parent.resolve(), git.resolve()])
+        self.assertEqual(native_toolchain.toolchain_directories(compilers), [compiler.parent.resolve()])
 
     def test_truncated_pe_and_missing_dependency_are_errors(self):
         short = self.root/'short.exe'

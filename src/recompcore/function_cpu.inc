@@ -9,8 +9,8 @@ extern const DrNativeCodeSection dr_native_dol_code[];
 extern const size_t dr_native_dol_code_count;
 extern const DrNativeRelCode* const dr_native_rel_codes[];
 extern const size_t dr_native_rel_code_count;
-bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
-                               GcnllrKeyboardMouseInput* output) {
+static bool keyboard_mouse_source(DrNativeCpu* native,u32 port,u32 consume,
+                                  GcnllrKeyboardMouseInput* output) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
     GcnNativeMachine* m=native->host;
 #ifdef GCNLLR_NATIVE_DEBUG
@@ -49,6 +49,19 @@ bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
     (void)native; (void)port; (void)consume; (void)output;
     return false;
 #endif
+}
+/* Title code reads keyboard/mouse at guest-defined points; each read is one
+ * K admission, recorded on change and replaced during session playback. */
+bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
+                               GcnllrKeyboardMouseInput* output) {
+    bool present=keyboard_mouse_source(native,port,consume,output);
+    if(!gcn_session_active())return present;
+    GcnSessionMouse sample={0};
+    if(present)sample=(GcnSessionMouse){output->yaw,output->pitch,output->strafe,output->visor_step,output->lock_on};
+    GcnNativeMachine* m=native->host;
+    if(!gcn_session_mouse(gcn_vi_get_field_count(),port,&present,&sample))session_stop_machine(m);
+    if(present)*output=(GcnllrKeyboardMouseInput){sample.yaw,sample.pitch,sample.strafe,sample.visor_step,sample.lock_on};
+    return present;
 }
 
 enum {
@@ -706,7 +719,6 @@ void dr_native_netplay_scoreboard_split(DrNativeCpu* native,float split,float sh
 }
 #endif
 
-#if defined(GCNLLR_NATIVE_DEBUG) || defined(GCNLLR_RECOMP_NETPLAY) || defined(GCNLLR_NETPLAY_OVERLAY_ENTRY)
 static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
 #ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
@@ -737,8 +749,13 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
             function_clock_commit(m,NATIVE_TIME_REPLAY);
             function_debug_pump(native);
         }
-    }
+    } else
 #endif
+    if(m->session_tick_p) {
+        /* Session playback of title-tick admissions without the queue. */
+        session_title_tick(m);
+        if(m->failed || m->quit)function_leave(m);
+    }
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay)) {
         /* A title-side input boundary runs outside the nested VI/SI device
@@ -748,7 +765,6 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     }
 #endif
 }
-#endif
 
 /* Native work stays in one coordinate across calls and fibers. Advancing
  * an idle device's time does not advance work. A new horizon starts after
@@ -1225,6 +1241,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay))m->function_cpu.observe_entry=function_observe_entry;
 #endif
+    if(m->session_tick_p)m->function_cpu.observe_entry=function_observe_entry;
     m->function_code_dirty=true;
     }
     m->function_cpu.work=m->function_work;

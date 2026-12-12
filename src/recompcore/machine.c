@@ -41,6 +41,7 @@
 #include <string.h>
 #include "mmio_profile.h"
 #include "frame_cost.h"
+#include "session_replay.h"
 /* Function-native builds define this from their generation selection. Other
  * native paths count every retired instruction. */
 #ifndef GCNLLR_NATIVE_INSTRUCTION_STATE
@@ -144,6 +145,11 @@ typedef struct GcnNativeMachine {
 #endif
     u32 pixel_aspect_address;
     u32 controller_overrides;
+    /* Gameplay Diagnostics session; see machine_session.inc. */
+    GcnSessionInput admitted,session_staged;
+    bool session_has_staged,session_tick_p,session_in_tick,session_fast;
+    u64 session_ns,session_ns_max,session_last_field_ticks,session_underruns;
+    struct GcnSessionScript* session_script;
 #if defined(GCNLLR_NATIVE_DEBUG) && defined(GCNLLR_FUNCTION_NATIVE_CPU)
     u32 keyboard_mouse_overrides;
     GcnllrKeyboardMouseInput keyboard_mouse_inputs[4];
@@ -509,31 +515,42 @@ extern int gcnllr_native_gx_ui_transform(float sx,float sy,float ax,float ay);
 #include "sdl_display.h"
 #endif
 
-static bool apply_pad(GcnNativeMachine* m,u32 port,const GcnllrPad* pad,bool legacy_triggers) {
-    if (!pad) return gcn_si_set_port(&m->peripherals.si,port,NULL);
-    const GcnSiPadInput input={(u16)pad->buttons,pad->stick_x,pad->stick_y,
-        pad->substick_x,pad->substick_y,
-        (legacy_triggers && (pad->buttons&GCN_SI_PAD_L)) ? 255:pad->trigger_l,
-        (legacy_triggers && (pad->buttons&GCN_SI_PAD_R)) ? 255:pad->trigger_r};
-    return gcn_si_set_port(&m->peripherals.si,port,&input);
-}
+#include "machine_session.inc"
 
-static void apply_host_pads(GcnNativeMachine* m) {
-#ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&m->netplay))return;
-#endif
+/* Host pads for every port without a development override. */
+static void host_pads_into(GcnNativeMachine* m,GcnSessionInput* input) {
+    GcnSessionInput scripted;
+    if(session_script_pads(m,&scripted)) {
+        for(u32 port=0;port<GCN_SI_CHANNELS;port++) {
+            const u32 bit=1u<<port;
+            if(m->controller_overrides&bit)continue;
+            input->port[port]=scripted.port[port];
+            input->connected=(input->connected&~bit)|(scripted.connected&bit);
+        }
+        return;
+    }
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-    GcnllrGameCubeInput input;
-    if (gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&input)) {
+    GcnllrGameCubeInput host;
+    if (gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&host)) {
         for (u32 port=0;port<GCN_SI_CHANNELS;port++) {
             const u32 bit=1u<<port;
             if (!(m->controller_overrides&bit))
-                apply_pad(m,port,(input.connected&bit) ? &input.ports[port]:NULL,false);
+                session_set_port(input,port,(host.connected&bit) ? &host.ports[port]:NULL,false);
         }
         return;
     }
 #endif
-    if (!(m->controller_overrides&1u)) apply_pad(m,0,&m->host_graphics.pad,true);
+    if (!(m->controller_overrides&1u)) session_set_port(input,0,&m->host_graphics.pad,true);
+}
+
+/* Local host pads enter at the field-edge admission (tick F). */
+static void apply_host_pads(GcnNativeMachine* m) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(gcn_netplay_active(&m->netplay))return;
+#endif
+    GcnSessionInput input=m->admitted;
+    host_pads_into(m,&input);
+    admit_pads(m,'F',&input);
 }
 
 #ifdef GCNLLR_RECOMP_NETPLAY
@@ -591,10 +608,12 @@ static void netplay_pads(GcnNativeMachine* m) {
     }
     gcn_frame_phase(&m->frame_cost,previous);
     if(admission<0)m->failed=true;
-    if(admission==2)m->quit=true;
     if(admission!=1)return;
+    /* Seats enter at the title tick (P). Session playback supplies them. */
+    GcnSessionInput input=m->admitted;
     for(u32 slot=0;slot<net->count;slot++)
-        apply_pad(m,net->ports[slot],&net->pads[slot],false);
+        session_set_port(&input,net->ports[slot],&net->pads[slot],false);
+    admit_pads(m,'P',&input);
     gcn_netplay_advance(net);
 }
 #endif
@@ -854,7 +873,7 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
     }
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
-    m->quit = m->host_graphics.quit;
+    m->quit |= m->host_graphics.quit;
 }
 
 /* VI observes framebuffer ownership when active video starts. Retrace IRQs
@@ -901,6 +920,7 @@ static void field_present(void* user,double seconds) {
     u32 edge_address,edge_width,edge_height,edge_stride;
     (void)gcn_vi_xfb_info(&edge_address,&edge_width,&edge_height,&edge_stride);
     gcn_frame_field_edge(&m->frame_cost,m->video.last_cycles,edge_address,m->graphics.xfb_generation);
+    session_field(m,seconds); /* Gameplay Diagnostics: digest, view latch; before any admission */
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
@@ -964,7 +984,12 @@ static void rollback_debug(GcnNativeMachine*,GcnNativeDebugState*);
 #endif
 static void debug_replay_tick(void* user) {
     GcnNativeMachine* m=user;
+    /* The development replay queue stages its tick-indexed inputs; the P
+     * admission after this call (function_observe_entry) applies them. */
+    m->session_in_tick=true;
     gcn_native_debug_replay_tick(m->debug);
+    m->session_in_tick=false;
+    session_title_tick(m);
 }
 
 static void debug_state(void* user,GcnNativeDebugState* s) {
@@ -1029,13 +1054,15 @@ static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
     }
 #endif
     if(!services_observe(m,GCN_DOMAIN_VIDEO))return;
+    GcnSessionInput input=session_debug_input(m);
     if (enabled) {
         m->controller_overrides|=1u;
-        apply_pad(m,0,pad,true);
+        session_set_port(&input,0,pad,true);
     } else {
         m->controller_overrides&=~1u;
-        apply_host_pads(m);
+        host_pads_into(m,&input);
     }
+    (void)session_debug_admit(m,&input,"development pad input");
 }
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
 static bool debug_keyboard_mouse(void* user,u32 port,const GcnllrKeyboardMouseInput* input) {
@@ -1066,14 +1093,17 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     }
 #endif
     if (port>=GCN_SI_CHANNELS || !services_observe(m,GCN_DOMAIN_VIDEO)) return false;
+    GcnSessionInput input=session_debug_input(m);
     if (!pad) {
         m->controller_overrides&=~(1u<<port);
-        if (port!=0) apply_pad(m,port,NULL,false);
-        apply_host_pads(m);
+        if (port!=0) session_set_port(&input,port,NULL,false);
+        host_pads_into(m,&input);
+        (void)session_debug_admit(m,&input,"development controller release");
         return true;
     }
     m->controller_overrides|=1u<<port;
-    return apply_pad(m,port,connected ? pad:NULL,false);
+    session_set_port(&input,port,connected ? pad:NULL,false);
+    return session_debug_admit(m,&input,"development controller override");
 }
 #ifdef GCNLLR_GAME_STATE
 #include "machine_state.inc"
@@ -1082,6 +1112,7 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
 #endif
 static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxCheckpointApi* renderer,
                                     const char* path,bool fresh) {
+    session_intervention("checkpoint load");
     if(!gcn_machine_checkpoint_load_file(m,renderer,m->checkpoint_build,path,fresh))return false;
     m->controller_overrides=0;
     apply_host_pads(m);
@@ -1115,6 +1146,8 @@ static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&((GcnNativeMachine*)user)->netplay))return false;
 #endif
+    /* The write proceeds; a recording cannot place it at a guest position. */
+    session_intervention("development guest RAM write");
     return host_write_ram(user,offset,data,size);
 }
 static bool debug_resize_window(void* user,u32 width,u32 height) {
@@ -1139,6 +1172,7 @@ static bool debug_disc(void* user,const char* path) {
     if(gcn_netplay_active(&m->netplay))return false;
 #endif
     if(!services_observe(m,GCN_DOMAIN_STORAGE))return false;
+    session_intervention("development disc change");
     if (path && !gcn_native_peripherals_mount(&m->peripherals,path)) return false;
     if (!path) gcn_native_peripherals_close(&m->peripherals);
     if (!path && !m->title_entered) {
@@ -1683,13 +1717,12 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     const char* netplay_args[7]={0};
-    const char* netplay_record=NULL;
-    const char* netplay_playback=NULL;
     bool netplay_blank_card=false;
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
     u32 rollback_pad_entry=0;
 #endif
+    GcnSessionArgs session={0};
     if (argc<2) return 2;
     for (int i=2;i<argc;i++) {
         if (!strcmp(argv[i],"--boot")) boot=true;
@@ -1717,6 +1750,16 @@ int main(int argc, char** argv) {
             if(!*text || *end || value<0x80003100u || value>=0x81800000u || (value&3u))return 2;
             replay_pad_read=(u32)value;
         }
+        else if (!strcmp(argv[i],"--session-record") && i+1<argc && !session.record) session.record=argv[++i];
+        else if (!strcmp(argv[i],"--session-replay") && i+1<argc && !session.replay) session.replay=argv[++i];
+        else if (!strcmp(argv[i],"--replay-verify-full")) session.options.verify_full=true;
+        else if (!strcmp(argv[i],"--replay-inputs-only")) session.options.inputs_only=true;
+        else if ((!strcmp(argv[i],"--replay-until-field") || !strcmp(argv[i],"--replay-paced-from-field")) && i+1<argc) {
+            const bool until=!strcmp(argv[i],"--replay-until-field");
+            char* end;const char* text=argv[++i];unsigned long long value=strtoull(text,&end,10);
+            if(!*text || *end || !value)return 2;
+            if(until)session.options.until_field=value;else session.options.paced_from_field=value;
+        }
         else if (!strcmp(argv[i],"--module") && i+1<argc) module_path=argv[++i];
         else if (!strcmp(argv[i],"--disc") && i+1<argc) disc=argv[++i];
         else if (!strcmp(argv[i],"--sram") && i+1<argc) sram_path=argv[++i];
@@ -1728,10 +1771,6 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
         else if (!strcmp(argv[i],"--netplay-blank-card-a")) netplay_blank_card=true;
-        else if (!strcmp(argv[i],"--netplay-record-input") && i+1<argc && !netplay_record)
-            netplay_record=argv[++i];
-        else if (!strcmp(argv[i],"--netplay-play-input") && i+1<argc && !netplay_playback)
-            netplay_playback=argv[++i];
         else if (!strcmp(argv[i],"--netplay") && i+7<argc && !netplay_args[0]) {
             for(unsigned j=0;j<7;j++)netplay_args[j]=argv[++i];
         }
@@ -1748,7 +1787,7 @@ int main(int argc, char** argv) {
             const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
         }
         else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
-        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--hold-for-query] [--dispatch-limit N] [--guest-seconds N]\n");return 2;}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--hold-for-query] [--dispatch-limit N] [--guest-seconds N] [--session-record DIR | --session-replay DIR [--replay-until-field N] [--replay-paced-from-field N]] [--replay-verify-full] [--replay-inputs-only]\n");return 2;}
     }
     if ((start_paused || hold_for_query) && !debug_port) return 2;
     if (menu && (play || disc || !data || !cache)) {
@@ -1777,18 +1816,60 @@ int main(int argc, char** argv) {
     }
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if((netplay_blank_card || netplay_record || netplay_playback) && !netplay_args[0])return 2;
-    if(netplay_playback && replay_pad_read)return 2;
+    if(netplay_blank_card && !netplay_args[0])return 2;
+    if(netplay_args[0] && session.replay && replay_pad_read)return 2;
     if(netplay_args[0] && (!play || sram_path || card_paths[0] || card_paths[1])) {
         fprintf(stderr,"[netplay] a network match requires its own volatile console settings\n");
         return 2;
     }
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
-    if(netplay_blank_card || netplay_record || netplay_playback ||
+    if(netplay_blank_card || (netplay_args[0] && session.replay) ||
        (netplay_args[0] && (!rollback_pad_entry || replay_pad_read)) ||
        (rollback_pad_entry && !netplay_args[0]))return 2;
 #endif
+    /* Gameplay Diagnostics session (machine_session.inc). */
+    const char* const* session_netplay=NULL;
+    bool session_blank_card=false;
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(netplay_args[0]) {session_netplay=netplay_args;session_blank_card=netplay_blank_card;}
+#endif
+    if((session.record && session.replay) || (session.replay && (!play || !disc)) ||
+       ((session.options.until_field || session.options.paced_from_field || session.options.inputs_only) &&
+        !session.replay)) {
+        fprintf(stderr,"[session] --session-replay needs a --play disc session and excludes --session-record; replay options need --session-replay\n");
+        return 2;
+    }
+    /* Playback reports (and the replay's new renderer cache) go to the
+     * launcher's session directory, as the exit records do. Without one the
+     * session creates <profile>/sessions/replay-<id> beside the recording;
+     * never the working directory. */
+    if(session.replay) {
+        const char* reports=getenv("GCNLLR_SESSION_DIRECTORY");
+        if(reports && *reports)session.options.report_directory=reports;
+    }
+    if(session.record && (!play || !disc)) {
+        fprintf(stderr,"[session-record] firmware-only sessions are not recorded\n");
+        session.record=NULL;
+    }
+    if(session.replay && (sram_path || card_paths[0] || card_paths[1])) {
+        fprintf(stderr,"[session-replay] the recorded console media are used; --sram/--card-a/--card-b are not opened\n");
+        sram_path=card_paths[0]=card_paths[1]=NULL;
+    }
+#ifdef GCNLLR_GAME_STATE
+    if(session.record && start_state) {
+        fprintf(stderr,"[session-record] a session starting from a checkpoint is not recorded (playback starts at power-on)\n");
+        session.record=NULL;
+    }
+#endif
+#ifdef GCNLLR_RECOMP_ROLLBACK
+    if(session.record && netplay_args[0]) {
+        fprintf(stderr,"[session-record] rollback netplay re-simulates past ticks; this match is not recorded\n");
+        session.record=NULL;
+    }
+#endif
+    GcnSessionHeaderLine session_lines[GCN_SESSION_HEADER_LINES+GCN_SESSION_RENDER_LINES];
+    size_t session_line_count=0;
     const char* aspect=getenv("GCNLLR_DISPLAY_PIXEL_ASPECT");
     if(aspect) {
         char* end;
@@ -1844,6 +1925,18 @@ int main(int argc, char** argv) {
         }
 #endif
     }
+    GcnSessionMedia session_media={0};
+    if(session.record || session.replay)
+        session_line_count=session_header(&session,module_path,disc,session_netplay,session_blank_card,
+            replay_pad_read,session_lines);
+    if(session.replay &&
+       (!gcn_session_replay_begin(session.replay,session_lines,session_line_count,&session.options,&session_media) ||
+        !gcn_session_verify_disc(disc) || !session_replay_ticks(&machine,session_netplay!=NULL) ||
+        !session_render_cache(&cache))) {
+        gcn_session_close(0,0);
+        free(raw);machine_cpu_free(&machine);
+        return gcn_session_exit_code(2);
+    }
     GcnFirmwareConfig config = {0};
     config.cpu = machine.cpu;
     config.scrambled_ipl = raw;
@@ -1857,6 +1950,17 @@ int main(int argc, char** argv) {
     if(netplay_args[0])config.fixed_rtc=0x120B1E00u;
     config.volatile_card_a=netplay_blank_card;
 #endif
+    if(session.replay) {
+        /* Recorded console media in volatile stores: nothing is persisted. */
+        for(u32 slot=0;slot<2;slot++) {
+            config.volatile_card_image[slot]=session_media.card[slot].data;
+            config.volatile_card_size[slot]=session_media.card[slot].size;
+        }
+        config.initial_sram=session_media.sram;
+        config.initial_rtc=session_media.rtc_counter;
+        config.initial_rtc_running=session_media.rtc_running!=0;
+        config.fixed_rtc=0;config.volatile_card_a=false;
+    }
     machine.firmware = gcn_recompcore_firmware_create(&config);
     free(raw);
     if (!machine.firmware || !gcn_native_firmware_identity(machine.firmware)) {
@@ -1884,6 +1988,8 @@ int main(int argc, char** argv) {
     machine.peripherals.written_user=&machine;
     machine.host_graphics.pad.stick_x=machine.host_graphics.pad.stick_y=128;
     machine.host_graphics.pad.substick_x=machine.host_graphics.pad.substick_y=128;
+    session_si_input(&machine,&machine.admitted);
+    if(!session.replay)machine.session_script=session_script_open(getenv("GCNLLR_TEST_INPUT_SCRIPT"));
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if (!gcn_native_audio_host_start(muted,unpaced)) {
         fprintf(stderr,"[system-native] audio host initialization failed\n");
@@ -2082,10 +2188,39 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[system-native] no debug transport in this build\n");machine.failed=true;
 #endif
     }
+    if(session.replay && !machine.failed) {
+        /* The adapter (a warning) and the render profile settled at graphics
+         * start, then the hook: draws follow the recorded renderer path from
+         * the first guest draw. */
+        const GcnSessionHeaderLine gpu=session_gpu(&session);
+        const GcnSessionHeaderLine profile=session_render_profile(&session,data!=NULL);
+        if(!gcn_session_check(&gpu) || !gcn_session_check(&profile) || !session_render_hook(true))machine.failed=true;
+    }
+    if(session.record && !machine.failed) {
+        /* Capture the console media exactly as the guest will first see them. */
+        GcnFirmwareMedia opened;
+        GcnSessionMedia media={0};
+        if(gcn_recompcore_firmware_media(machine.firmware,&opened)) {
+            memcpy(media.sram,opened.sram,sizeof(media.sram));
+            media.rtc_counter=opened.rtc_counter;media.rtc_running=opened.rtc_running;
+            for(u32 slot=0;slot<2;slot++) {
+                media.card[slot].data=opened.card[slot];
+                media.card[slot].size=opened.card_size[slot];
+            }
+        }
+        session_lines[session_line_count]=session_gpu(&session);
+        session_lines[session_line_count+1]=session_render_profile(&session,data!=NULL);
+        /* The renderer prepared its cache in graphics start; no guest draw yet. */
+        session_render_start(data!=NULL);
+        if(gcn_session_record_begin(session.record,session_lines,session_line_count+GCN_SESSION_RENDER_LINES,&media,
+                                    &session.options)) {
+            gcn_session_hash_disc_async(disc);
+            (void)session_render_hook(true);  /* a refusal stops the recording (X ... renderer) */
+        }
+    }
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0] && !machine.failed) {
-        if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_blank_card,
-                            netplay_record,netplay_playback)) {
+        if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_blank_card,session.replay!=NULL)) {
             fprintf(stderr,"[netplay] could not open the match input provider\n");
             machine.failed=true;
         } else {
@@ -2093,9 +2228,11 @@ int main(int argc, char** argv) {
 #if !defined(GCNLLR_FUNCTION_NATIVE_CPU) || defined(GCNLLR_RECOMP_ROLLBACK)
             netplay_wait_for_start(&machine);
 #endif
-            for(u32 port=0;port<GCN_SI_CHANNELS;port++)apply_pad(&machine,port,NULL,false);
+            GcnSessionInput seats={0};
+            for(u32 port=0;port<GCN_SI_CHANNELS;port++)session_set_port(&seats,port,NULL,false);
             for(u32 slot=0;slot<machine.netplay.count;slot++)
-                apply_pad(&machine,machine.netplay.ports[slot],&machine.netplay.pads[slot],false);
+                session_set_port(&seats,machine.netplay.ports[slot],&machine.netplay.pads[slot],false);
+            if(!admit_pads(&machine,'S',&seats))machine.failed=true;
 #ifdef GCNLLR_RECOMP_ROLLBACK
             if(!machine.failed && !machine.quit && !rollback_open(&machine,rollback_pad_entry)) {
                 fprintf(stderr,"[netplay-rollback] could not open the verified game tick boundary\n");
@@ -2124,7 +2261,7 @@ int main(int argc, char** argv) {
                 if (machine.graphics.renderer) {
                     machine.graphics.renderer->status(&machine.host_graphics);
                     if (machine.host_graphics.failed) machine.failed=true;
-                    machine.quit = machine.host_graphics.quit;
+                    machine.quit |= machine.host_graphics.quit;
                 }
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_DEBUG);
 #ifdef GCNLLR_RECOMP_NETPLAY
@@ -2261,13 +2398,21 @@ int main(int argc, char** argv) {
         }
         if (!machine.failed) gcn_native_clock_deliver(&machine.clock_registers,cpu);
     }
+    /* Retire earned device work, then every submitted graphics command, before
+     * the session closes: the FIFO translation thread calls the renderer-path
+     * policy, which may still write rows, until the drain returns. No guest
+     * command is in flight when session_finish clears the policy and ends the
+     * writer (the hook itself is a plain store in the core). */
+    if(!machine.failed)(void)scheduler_barrier(&machine);
+    if(!machine.failed && machine.graphics.renderer && !gcn_native_graphics_drain(&machine.graphics))
+        machine.failed=true;
+    session_finish(&machine);
 #ifdef GCNLLR_RECOMP_NETPLAY
 #ifdef GCNLLR_RECOMP_ROLLBACK
     rollback_close(&machine);
 #endif
     gcn_netplay_close(&machine.netplay);
 #endif
-    if(!machine.failed)(void)scheduler_barrier(&machine);
 #if GCNLLR_INDEPENDENT_SERVICES
     fprintf(stderr,"[system-services] provider=%s credits=%llu observations=%llu services=%llu,%llu,%llu,%llu failures=%llu\n",
         gcn_domains_identity(),(unsigned long long)machine.domains.credits,
@@ -2379,5 +2524,5 @@ int main(int argc, char** argv) {
 #endif
     machine_cpu_free(&machine);
     fprintf(stderr,"[system-native-stop] failed=%u\n",machine.failed);
-    return !machine.failed && (machine.quit || passed || (boot && machine.bs1_transferred)) ? 0 : 1;
+    return gcn_session_exit_code(!machine.failed && (machine.quit || passed || (boot && machine.bs1_transferred)) ? 0 : 1);
 }

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,13 +71,20 @@ class ObjectCache(unittest.TestCase):
               patch.object(object_cache, "compiler_identity", return_value="ab" * 32),
               patch("subprocess.run", return_value=completed("ccache version 4.10.2\nmore"))):
             prepared, arguments, record = object_cache.prepare(cache, env, work, stats)
-        self.assertNotIn("CCACHE_SLOPPINESS", prepared)
+        # Inherited settings are gone; the strict ones are pinned, so a shared
+        # cache directory's or the system's ccache.conf cannot loosen hashing.
+        self.assertEqual(prepared["CCACHE_SLOPPINESS"], "")
         self.assertNotIn("ccache_basedir", prepared)
+        self.assertEqual(prepared["CCACHE_BASEDIR"], "")
+        self.assertEqual(prepared["CCACHE_HASHDIR"], "1")
+        self.assertEqual(prepared["CCACHE_IGNOREOPTIONS"], "")
+        self.assertEqual(prepared["CCACHE_IGNOREHEADERS"], "")
+        self.assertEqual(record["strict_environment"], object_cache.STRICT_ENVIRONMENT)
         self.assertEqual(prepared["CCACHE_DIR"], str(self.root / "objects"))
         self.assertEqual(prepared["CCACHE_MAXSIZE"], "12G")
         self.assertEqual(prepared["CCACHE_COMPILERCHECK"], "string:" + "ab" * 32)
         self.assertEqual(prepared["CCACHE_STATSLOG"], str(stats))
-        self.assertNotIn("CCACHE_BASEDIR", prepared)  # only the guest targets set base_dir
+        # Empty: only the guest targets' command-line base_dir sets one.
         self.assertEqual(stats.read_text(), "")
         self.assertTrue((self.root / "objects").is_dir())
         self.assertEqual(arguments, ["-DCMAKE_C_COMPILER_LAUNCHER=C:/tools/ccache.exe",
@@ -85,6 +94,42 @@ class ObjectCache(unittest.TestCase):
         self.assertEqual(record["version"], "ccache version 4.10.2")
         self.assertEqual(record["max_size"], "12G")
         self.assertEqual(env["CCACHE_DIR"], "inherited")  # the caller's environment is untouched
+
+    @unittest.skipUnless(shutil.which("ccache") and shutil.which("gcc"), "needs ccache and gcc")
+    def test_shared_cache_config_cannot_loosen_hashing(self):
+        # A real ccache: a pre-existing cache directory configuration that
+        # loosens hashing is overridden by the prepared environment, and the
+        # guest targets' command-line base_dir still wins over it.
+        directory = self.root / "objects"
+        directory.mkdir()
+        (directory / "ccache.conf").write_text(
+            "sloppiness = time_macros,include_file_mtime\nbase_dir = " + self.root.as_posix() +
+            "\nhash_dir = false\nignore_options = -O2\nignore_headers_in_manifest = " + self.root.as_posix() + "\n",
+            encoding="utf-8")
+        work = self.root / "work"
+        work.mkdir()
+        env, arguments, _ = object_cache.prepare({"directory": directory, "max_size": "1G"}, dict(os.environ), work,
+                                                 work / "stats.log")
+        launcher = arguments[0].split("=", 1)[1]
+        shown = subprocess.run([launcher, "--show-config"], capture_output=True, text=True, env=env,
+                               check=True).stdout
+        settings = {}
+        for line in shown.splitlines():
+            origin, _, setting = line.partition(") ")
+            key, _, value = setting.partition(" = ")
+            settings[key.strip()] = (origin.lstrip("("), value.strip())
+        for key, value in (("sloppiness", ""), ("base_dir", ""), ("hash_dir", "true"), ("ignore_options", ""),
+                           ("ignore_headers_in_manifest", "")):
+            self.assertEqual(settings[key], ("environment", value), key)
+        self.assertEqual(settings["max_size"][1].replace(" ", ""), "1.0GB")
+        # The guest targets' base_dir=<work root> launcher argument outranks it.
+        (work / "unit.c").write_text("int unit(void) { return 1; }\n", encoding="utf-8")
+        log = work / "ccache.log"
+        subprocess.run([launcher, "base_dir=" + work.as_posix(), "gcc", "-c", "unit.c", "-o", "unit.o"], cwd=work,
+                       env={**env, "CCACHE_LOGFILE": str(log)}, check=True, capture_output=True)
+        text = log.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("(command line) base_dir = ", text)
+        self.assertIn("(environment) sloppiness = \n", text.replace("\r\n", "\n"))
 
     def test_size_bound_is_written_to_the_cache_directory_only(self):
         cache = {"directory": self.root / "objects", "max_size": "12G"}

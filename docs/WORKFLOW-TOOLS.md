@@ -75,7 +75,10 @@ tree those passed to configure. When an existing tree's compilers differ from
 the toolchain the build would configure now (for example after a PATH change),
 the build fails rather than filing one compiler's objects under the other's
 identity; restore the toolchain or remove the tree. Inherited `CCACHE_*` settings are
-removed, so ccache's strict defaults apply: the current date joins the hash
+removed, and the build environment pins `CCACHE_SLOPPINESS=`, `CCACHE_BASEDIR=`,
+`CCACHE_HASHDIR=1`, `CCACHE_IGNOREOPTIONS=` and `CCACHE_IGNOREHEADERS=`, which
+outrank a shared cache directory's or the system's `ccache.conf` (the guest
+targets' launcher `base_dir=` argument still outranks them). So ccache's strict defaults apply: the current date joins the hash
 of a `__DATE__` user, and `__TIME__` users and precompiled headers are compiled
 every time rather than reused.
 

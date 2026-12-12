@@ -211,6 +211,138 @@ compatibility does not.
 
 ## Diagnostics and qualification
 
+### Gameplay Diagnostics session recording
+
+Every player links the session recorder (`src/recompcore/session_replay.*`,
+shared `recomp-diagnostics-core` replay writer). With the launcher's Gameplay
+Diagnostics toggle, `title_runtime.py` passes `--session-record <session>/replay`.
+It is host-only observation: guest execution is identical with it on or off.
+
+- One admission (`admit_pads`, `machine_session.inc`) carries every pad sample
+  to SI: host pads at the VI field edge (tick `F`, the established sampling
+  point), netplay seats and the development replay queue at the title pad-read
+  entry (tick `P`), netplay seat setup (`S`). Records name the admission
+  sequence, field index and guest cycles, never host time.
+- `session.replay` is text: `GCNREPLAY 3`, header lines (`BUILD`, `ROM`,
+  `BIOS`, `MODS`, `RECORDS`, `STATE`, `NETPLAY`, `TICK`, `EFB_SCALE`,
+  `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `RPROFILE`, `SRAM`, `RTC`, `CARDA`,
+  `CARDB`, `RSTART`, `DIGEST`), then records: `S` card image and renderer
+  start-set blobs (zlib, in `session.replay.state`), `I` four-port input on
+  change, `K` keyboard/mouse reads on change, `V` host output view on change,
+  `H` per-field digest (CPU, devices, rotating 512 KiB MEM1/ARAM slices; all
+  memory about once per second). The CPU and device parts digest an explicit
+  list of architectural state serialized little-endian (`STATE gcn-arch-1`,
+  `machine_session.inc`): registers, FPR/PS, SPRs, reservation, locked-cache
+  tags and a rotating 16 KiB locked-cache slice, function-native register
+  banks; PI, interrupt lines, decrementer, VI registers and beam, DI, drive,
+  SI. Host padding, pointers and bookkeeping never reach it. Format 2
+  recordings hashed host structs and are refused with a message; `T`
+  slow-field host timeline (never verified), `R` renderer path switch, `E`
+  end, `X <field> <cap|writer|intervention> <reason>` early stop. `disc.sha256`
+  is written beside it (pending name, then renamed) by a background-priority
+  thread; a malformed one is a corrupt recording.
+- Renderer path. A retail draw whose material the specialized builder can
+  create uses its specialized pipeline once compiled and the general fallback
+  while it compiles; that choice depends on host compile progress, and
+  texture-copy bytes the guest reads back from GPU-resident copies follow from
+  it (a Melee replay against a cache with 195 more recipes diverged in MEM1 at
+  field 5351 while CPU and devices matched). The session owns the choice
+  through the core's hook (`gcnllr/native_render_path.h`,
+  `gcnllr_native_gx_set_render_path`; the session's `decide` and `drawn`).
+  The renderer reports every retail draw that reaches pipeline selection,
+  decide first, then drawn with the requested and actual path. `RSTART <n>
+  <xxh3>` stores the pipelines usable when recording began, and `R <draw>
+  <pipeline> <field>` the first specialized use of every other pipeline.
+  `<draw>` counts, from 1, every decide call in FIFO stream order; the stream
+  is a pure function of guest execution and each draw reaches selection once,
+  independent of host capabilities, so the ordinal is the same in every run
+  whatever the translation thread's timing. `<field>` is informational. A
+  recording never changes the live choice (decide returns readiness). A replay
+  draws the general path until the recorded draw, switches there (waiting for
+  the compile when needed) and never specializes a pipeline the recording did
+  not; a different pipeline, or a draw without a choice, at a recorded switch
+  is a `render-path` divergence. `D <draw> <pipeline> <requested> <drawn>
+  <refusal> <host_refusal> <field>` records a draw whose actual path differed
+  from the requested one (the general path refused it, e.g. capacity); a
+  replay must repeat every `D` exactly and add none. `RPROFILE` (capability
+  bits, MSAA samples, internal scale, anisotropy, depth format, ubershader,
+  render path mode, backend) is required: strict playback refuses another,
+  inputs-only warns; vendor/device stay in the `GPU` warning. The hook is
+  installed after graphics start, the header and the start set, before the
+  first guest draw, and cleared before the session closes; a renderer that
+  refuses it stops the recording (`X ... renderer`) or refuses the replay.
+  Replays use a new, empty `render-cache` directory beside their reports (the
+  title's recipe seed is copied in as a compile speed-up only) and never open
+  the player's cache; correctness does not depend on cache contents.
+  `RSTART none <reason>` marks builds without the choice (software renderer,
+  all-blocking renderers); `renderer-ungated` (non-retail GXCore draw modes)
+  warns on replay.
+- Every other renderer decision is a function of the guest command stream:
+  general-variant pipelines and the startup general pipeline are created
+  blocking; general-only materials never request a specialized pipeline and
+  the general path draws or deterministically skips them; copy-cache verified
+  hits compare guest bytes; GPU-owned copy versus readback follows copy formats
+  and the guest reads that materialize them; no texture replacement is
+  registered; frame interpolation and post effects are presentation only.
+- The background writer flushes about every 100 ms. A full queue or the
+  256 MiB per-session cap stops recording with one message (`X ... cap`
+  names a renderer path row that reached it); the game thread never waits on
+  it. Playback reports a cap or writer stop, or a missing end record, as a
+  truncated recording that verified completely. At exit the machine runs its
+  final scheduler barrier and drains graphics before the session closes; E,
+  writer end and shutdown happen under the emit lock and later rows are
+  dropped silently.
+- `--session-replay DIR` checks the header line by line (a GPU/driver
+  difference only warns; an identity either side could not compute is
+  `unavailable` and never matches, so strict playback refuses it), mounts the recorded cards/SRAM/RTC as volatile media
+  with no persistence path, injects the recorded input at the same admission,
+  verifies every `H` and stops at the end (exit 0). A truncated tail (an
+  unterminated final line at the end of the file) is replayed through its
+  last complete record; a line longer than any record before the end is a
+  corrupt recording (exit 2). Every reader uses the same line rule. The first mismatch prints
+  `FIRST DIVERGENCE field=N part=<name>`, writes `replay-divergence.json`
+  (parts plus 1 MiB MEM1/ARAM block hashes) and exits 2.
+  `replay-result.json` names the outcome and its exit status
+  (`verdict_exit_code`): `complete` 0
+  (through the recording's end, its own early stop or the until-field),
+  `refused` 2 (identity, format, disc), `corrupt` 2 (a damaged record),
+  `diverged` 2, `replayed-with-divergence` 3 (inputs-only), `incomplete` 4
+  (the replay stopped first: window closed or a development intervention);
+  a runtime failure keeps 1. `title.py replay` returns 5 when it cannot
+  start and 1 when the runtime wrote no result.
+  `--replay-until-field N`, `--replay-paced-from-field N` (unpaced and silent
+  before N) and `--replay-verify-full` (full MEM1+ARAM per field) apply.
+- Netplay input is recorded through the same admission; the former
+  `GCNRPL01` netplay input file and `--netplay-record-input`/
+  `--netplay-play-input` are retired (`--session-replay` with the match's
+  `--netplay` seats replays a match). Rollback matches are not recorded.
+- Development interventions without a guest position (debugger pad override
+  outside a replay tick, guest RAM write, disc change, checkpoint load) still
+  take effect; they stop the recording, or end a replay (incomplete, exit 4),
+  with one message.
+- `GCNLLR_TEST_INPUT_SCRIPT` (test only) replaces the host controller source
+  with a scripted per-field input file for automated hidden runs.
+- `title.py replay --session <play session> --work-root W --profile P
+  [--until-field N] [--paced-from-field N] [--verify-full] [--hidden] [--mute]
+  [--unpaced] [--empty-render-cache]` stages exactly as Play (verified closure,
+  original IPL and disc, the recorded view settings) into a new profile that
+  must lie outside the recording player's, writes
+  `P/sessions/replay-<id>/` (`run.log`, `hitches.json`, `frame-costs.json`,
+  `replay-result.json`, `replay-divergence.json`) and returns the runtime's
+  exit code.
+  `title.py play --no-recipe-seed` starts without the title's recipe seed
+  (with a new profile, an empty renderer cache) for cold-cache checks.
+- Retention: each Play keeps the recorder's files (`session.replay`,
+  `session.replay.state`, `disc.sha256`) of the newest 20 earlier Play
+  sessions while they total at most 2 GiB, whichever limit is reached first,
+  and deletes only those files of older sessions. Logs, hitch records and
+  saves are kept. Replay sessions (`replay-*`) are a separate pool with the
+  same limits, applied by Play and by each replay: older ones lose their
+  `render-cache[-n]` directories and `replay-full.log`; reports and logs are
+  kept. Links are never followed. A replay writes its reports to
+  `GCNLLR_SESSION_DIRECTORY`, or else to a new `replay-<id>` beside the
+  recording's session, never the working directory.
+
 The existing newline-delimited localhost TCP interface is compiled and linked
 only when `GCNLLR_DEVELOPMENT=ON`. It starts only for an explicit nonzero control
 port. Ordinary players and owner reviews without development enabled contain

@@ -10,6 +10,12 @@ extern "C" {
  * Zero means the native display is not ready. Non-native graphics providers
  * return the identity ratio. This query never writes guest memory. */
 float dr_native_ui_view_pixel_aspect(uint32_t scanout_width,uint32_t scanout_height);
+/* Host side: the machine samples the host output view once per field and
+ * latches it; the ratio above then reads only the latched value. Unmodified
+ * framing yields ratio 1, an unavailable output size ratio 0. */
+enum { GCN_UI_VIEW_UNMODIFIED=0, GCN_UI_VIEW_OUTPUT=1, GCN_UI_VIEW_UNAVAILABLE=2 };
+void gcn_ui_view_sample(uint32_t* mode,uint32_t* width,uint32_t* height);
+void gcn_ui_view_latch(uint32_t mode,uint32_t width,uint32_t height);
 /* Keep UI proportions at a display pixel-aspect ratio; anchor -1/0/1 is
  * left/center/right in the whole EFB. Scissors follow the same transform.
  * Every returned token must be ended, including identity UINT32_MAX. */

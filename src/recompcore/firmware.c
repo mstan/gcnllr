@@ -100,6 +100,10 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     if (!config || !config->cpu || !config->cpu->ram ||
         !config->scrambled_ipl || config->ipl_size != 0x200000u ||
         (config->volatile_card_a && config->memory_card[0])) return NULL;
+    for (u32 slot = 0; slot < 2; slot++)
+        if (config->volatile_card_image[slot] &&
+            (config->memory_card[slot] || (slot == 0 && config->volatile_card_a))) return NULL;
+    if (config->initial_sram && (config->sram_path || config->fixed_rtc)) return NULL;
     GcnRecompcoreFirmware* f = calloc(1, sizeof(*f));
     if (!f) return NULL;
     f->config = *config;
@@ -108,7 +112,13 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     /* Console-device defaults only, borrowed from the donor. The actual IPL
      * still reads these over EXI and initializes every guest RAM global. */
     bluewake_ipl_sram_defaults(f->exi.sram);
-    if(config->fixed_rtc)gcn_exi_set_rtc(&f->exi,config->fixed_rtc);
+    if(config->initial_sram) {
+        /* Recorded console media: the guest's only host-derived clock input
+         * is this start value; afterwards the RTC advances from guest cycles. */
+        gcn_exi_set_sram(&f->exi,config->initial_sram);
+        if(config->initial_rtc_running)gcn_rtc_start(&f->exi.rtc,config->initial_rtc,0);
+        else gcn_exi_set_rtc(&f->exi,config->initial_rtc);
+    } else if(config->fixed_rtc)gcn_exi_set_rtc(&f->exi,config->fixed_rtc);
     else gcn_exi_sync_rtc_from_host(&f->exi,0);
     if (config->sram_path) {
         FILE* saved = fopen(config->sram_path, "rb");
@@ -139,8 +149,10 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     f->exi.trace_user = f;
     for(u32 slot=0;slot<2;slot++) {
         const bool blank=slot==0 && config->volatile_card_a;
-        if(!blank && !config->memory_card[slot])continue;
+        const u8* image=config->volatile_card_image[slot];
+        if(!blank && !image && !config->memory_card[slot])continue;
         f->cards[slot]=blank ? gcn_native_card_open_volatile_blank() :
+            image ? gcn_native_card_open_volatile_image(image,config->volatile_card_size[slot]) :
             gcn_native_card_open(config->memory_card[slot]);
         if(!f->cards[slot]){gcn_recompcore_firmware_destroy(f);return NULL;}
         GcnMemcard* device=gcn_native_card_device(f->cards[slot]);
@@ -148,6 +160,21 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
         gcn_exi_set_memcard(&f->exi,slot,device);
     }
     return f;
+}
+
+bool gcn_recompcore_firmware_media(const GcnRecompcoreFirmware* f,GcnFirmwareMedia* media) {
+    if(!f || !media)return false;
+    memset(media,0,sizeof(*media));
+    media->sram=f->exi.sram;
+    media->rtc_counter=f->exi.rtc.counter;
+    media->rtc_running=f->exi.rtc.running!=0;
+    for(u32 slot=0;slot<2;slot++) {
+        GcnMemcard* device=gcn_native_card_device(f->cards[slot]);
+        if(!device)continue;
+        media->card[slot]=device->data;
+        media->card_size[slot]=device->size_bytes;
+    }
+    return true;
 }
 
 void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* f) {

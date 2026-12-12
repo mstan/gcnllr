@@ -46,6 +46,29 @@ def main(argv=None):
     play.add_argument('--cards',nargs=2)
     play.add_argument('--netplay',nargs=6)
     play.add_argument('--netplay-aspect',choices=('4:3','16:9','21:9','32:9'),default='16:9')
+    play.add_argument('--no-recipe-seed',action='store_true',
+        help='Start without the title graphics recipe seed (cold renderer cache checks)')
+    replay=sub.add_parser('replay',help='Replay a recorded Gameplay Diagnostics session and verify every field')
+    replay.add_argument('--session',type=Path,required=True,help='A Play session directory holding replay/')
+    replay.add_argument('--work-root',type=Path,required=True)
+    replay.add_argument('--profile',type=Path,required=True,
+        help='A new profile directory for the replay (never the recording player\'s)')
+    replay.add_argument('--bios',type=Path,help='Original IPL (default: the one the recording used)')
+    replay.add_argument('--disc',type=Path,help='Original disc (default: the one the recording used)')
+    replay.add_argument('--until-field',type=int,help='Stop after this field')
+    replay.add_argument('--paced-from-field',type=int,help='Unpaced and muted before this field, normal from it')
+    replay.add_argument('--verify-full',action='store_true',help='Log full MEM1/ARAM block digests per field')
+    replay.add_argument('--inputs-only',action='store_true',
+        help='Play the recorded inputs on a different build: accept a BUILD/MODS difference with one warning, '
+             'report the first divergence once and continue (exit 3 when it diverged)')
+    replay.epilog=('exit status: 0 complete, 1 runtime failure, 2 refused/corrupt/diverged, '
+                   '3 inputs-only replayed with divergence, 4 incomplete (stopped before the recording ended), '
+                   '5 could not start')
+    replay.add_argument('--hidden',action='store_true')
+    replay.add_argument('--mute',action='store_true')
+    replay.add_argument('--unpaced',action='store_true')
+    replay.add_argument('--empty-render-cache',action='store_true',
+        help='Do not copy the recipe seed into the replay\'s new renderer cache')
     args=parser.parse_args(argv)
     if args.command=='add':
         from shared_tools import ROOT
@@ -69,6 +92,16 @@ def main(argv=None):
         from decomp_overlay import load,export
         profile=json.loads(args.title.read_text(encoding='utf-8'))
         print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
+    if args.command=='replay':
+        title_runtime.configure(args.title)
+        try:
+            return title_runtime.replay(args.work_root.resolve(),args.bios.resolve() if args.bios else None,
+                args.disc.resolve() if args.disc else None,args.profile,args.session,
+                until_field=args.until_field,paced_from_field=args.paced_from_field,
+                verify_full=args.verify_full,hidden=args.hidden,mute=args.mute,unpaced=args.unpaced,
+                empty_render_cache=args.empty_render_cache,inputs_only=args.inputs_only)
+        except (OSError,ValueError,RuntimeError,KeyError) as error:
+            print(f'Replay could not start: {error}',file=sys.stderr);return title_runtime.REPLAY_NOT_STARTED
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
     return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,
@@ -76,6 +109,7 @@ def main(argv=None):
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
         keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,
-        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect)
+        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect,
+        recipe_seed=not args.no_recipe_seed)
 
 if __name__=='__main__':raise SystemExit(main())
