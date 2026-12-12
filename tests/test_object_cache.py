@@ -181,7 +181,7 @@ class Plumbing(unittest.TestCase):
 
     def test_only_generated_guest_targets_use_a_relative_base_dir(self):
         text = (ROOT / "src/recompcore/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertIn("foreach(_cached_target gcnllr_native_firmware gcnllr-native-reset)", text)
+        self.assertIn("foreach(_cached_target gcnllr_native_firmware gcnllr_native_apploader gcnllr-native-reset)", text)
         self.assertEqual(text.count("base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}"), 2)
         self.assertNotIn("CCACHE_BASEDIR", text)
 

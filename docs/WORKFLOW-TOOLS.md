@@ -72,9 +72,9 @@ of a `__DATE__` user, and `__TIME__` users and precompiled headers are compiled
 every time rather than reused.
 
 Paths. ccache can make paths relative only under one base directory on one
-drive. The generated guest targets (`gcnllr_native_firmware`, the BIOS
-chunks, and `gcnllr-native-reset`, the function-native DOL units and the REL
-catalog) use `base_dir=<work root>`: their work-root sources and headers use
+drive. The generated guest targets (`gcnllr_native_firmware` and
+`gcnllr_native_apploader`, the BIOS and apploader chunks, and
+`gcnllr-native-reset`, the function-native DOL units and the REL catalog) use `base_dir=<work root>`: their work-root sources and headers use
 no `__FILE__`, and GCC writes only the source basename into the object, so the
 relative compile is byte-identical to the plain one. Every other target keeps
 absolute paths, so `__FILE__` strings in dependencies (Abseil, Dawn, Tracy,
@@ -83,11 +83,13 @@ objects hit only when the same work root rebuilds them. Sources outside the
 work root (the clone, the shared `--cache` firmware chunks) stay absolute, so
 cross-work-root reuse needs the same clone and `--cache` paths.
 
-What hits across work roots. BIOS chunks hit when the firmware generation and
-the firmware target's definitions match. DOL units hit only between builds
-whose `gcnllr-native-reset` target-wide definitions match: a different
-renderer mode (for example `gx_frame_packets=false`) changes those
-definitions and so every unit's hash. Debug (`--quality quick`) compiles use
+What hits across work roots. A direct (command-line) lookup misses when a
+target's definitions differ, but ccache then hashes the preprocessed source,
+which excludes `-D`/`-I` options. Measured on Melee: a default build after a
+`gx_frame_packets=false` build in another work root hit all 844 DOL units and
+the 93 BIOS chunks from the preprocessed hash; renderer and engine sources whose
+preprocessed text differs between modes, and dependency sources under the work
+root (absolute paths), compiled again. Debug (`--quality quick`) compiles use
 `-g`, which hashes the build directory, so they reuse only within a work root.
 
 Each build writes its own stats log (`recompcore-system/logs/ccache-stats.log`,

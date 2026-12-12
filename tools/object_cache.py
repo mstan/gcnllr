@@ -9,8 +9,8 @@ share. Without the option nothing changes: no launcher, no ccache variables.
 Exactness rules:
 - The compiler identity is the content of the drivers and the internal
   programs they run (cc1, cc1plus, as) plus their version text, not mtimes.
-- Generated guest code (the firmware chunk library and the function-native
-  executable sources) is hashed with CCACHE_BASEDIR set to the work root, so
+- Generated guest code (the firmware and apploader chunk libraries and the
+  function-native executable sources) is hashed with CCACHE_BASEDIR set to the work root, so
   work-root paths become relative and other work roots hit. Those units use no
   __FILE__/__DATE__/__TIME__, and GCC writes only the source basename into a
   COFF object, so a relative compile is byte-identical to an absolute one.

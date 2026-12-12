@@ -292,21 +292,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
     list(APPEND _machine_sources "${CMAKE_CURRENT_LIST_DIR}/machine.c")
   endif()
   add_executable(gcnllr-native-reset ${_machine_sources})
-  # Opt-in shared object cache (tools/object_cache.py). Generated guest code
-  # and its work-root headers use no __FILE__/__DATE__/__TIME__, so these two
-  # targets hash work-root paths relative to the build directory and hit from
-  # other work roots. Every other target keeps the plain launcher.
-  set(GCNLLR_OBJECT_CACHE_LAUNCHER "" CACHE FILEPATH "ccache for the shared object cache")
-  set(GCNLLR_OBJECT_CACHE_BASE_DIR "" CACHE PATH "Work root made relative for generated guest objects")
-  if(GCNLLR_OBJECT_CACHE_LAUNCHER AND GCNLLR_OBJECT_CACHE_BASE_DIR)
-    foreach(_cached_target gcnllr_native_firmware gcnllr-native-reset)
-      if(TARGET ${_cached_target})
-        set_target_properties(${_cached_target} PROPERTIES
-          C_COMPILER_LAUNCHER "${GCNLLR_OBJECT_CACHE_LAUNCHER};base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}"
-          CXX_COMPILER_LAUNCHER "${GCNLLR_OBJECT_CACHE_LAUNCHER};base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}")
-      endif()
-    endforeach()
-  endif()
+
   option(GCNLLR_NATIVE_THP_VIDEO "Use a host THP video decoder at verified title call sites" OFF)
   if(GCNLLR_NATIVE_THP_VIDEO AND NOT GCNLLR_FUNCTION_NATIVE_SOURCES)
     message(FATAL_ERROR "Native THP decoding requires a verified title binding")
@@ -740,4 +726,21 @@ if(BUILD_TESTING)
   add_executable(test_recompcore_clock "${GCNLLR_ROOT}/tests/test_recompcore_clock.c")
   target_link_libraries(test_recompcore_clock PRIVATE gcnllr_recompcore_clock gcnllr_recompcore_video)
   add_test(NAME recompcore_clock_contract COMMAND test_recompcore_clock)
+endif()
+
+# Opt-in shared object cache (tools/object_cache.py). Generated guest code (the
+# BIOS and apploader chunk libraries and the function-native executable) and
+# its work-root headers use no __FILE__/__DATE__/__TIME__, so these targets
+# hash work-root paths relative to the build directory and hit from other work
+# roots. Every other target keeps the plain launcher and absolute paths.
+set(GCNLLR_OBJECT_CACHE_LAUNCHER "" CACHE FILEPATH "ccache for the shared object cache")
+set(GCNLLR_OBJECT_CACHE_BASE_DIR "" CACHE PATH "Work root made relative for generated guest objects")
+if(GCNLLR_OBJECT_CACHE_LAUNCHER AND GCNLLR_OBJECT_CACHE_BASE_DIR)
+  foreach(_cached_target gcnllr_native_firmware gcnllr_native_apploader gcnllr-native-reset)
+    if(TARGET ${_cached_target})
+      set_target_properties(${_cached_target} PROPERTIES
+        C_COMPILER_LAUNCHER "${GCNLLR_OBJECT_CACHE_LAUNCHER};base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}"
+        CXX_COMPILER_LAUNCHER "${GCNLLR_OBJECT_CACHE_LAUNCHER};base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}")
+    endif()
+  endforeach()
 endif()
