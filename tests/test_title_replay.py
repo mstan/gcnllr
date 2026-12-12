@@ -97,7 +97,7 @@ class ReplayStagingTests(unittest.TestCase):
         self.owner = self.root / "owner-profile"
         self.recording = self.owner / "sessions" / "play-abc"
         (self.recording / "replay").mkdir(parents=True)
-        (self.recording / "replay" / "session.replay").write_text("GCNREPLAY 2\n", encoding="utf-8")
+        (self.recording / "replay" / "session.replay").write_text("GCNREPLAY 3\n", encoding="utf-8")
         self.recorded_env = {"GCNLLR_EFB_SCALE": "2", "GCNLLR_DISPLAY_FILL_WINDOW": "1",
                              "GCNLLR_DISPLAY_PIXEL_ASPECT": "0x80001234", "GCNLLR_FRAME_INTERPOLATION": "60",
                              "GCN_WINDOW_TITLE": "Test Title"}

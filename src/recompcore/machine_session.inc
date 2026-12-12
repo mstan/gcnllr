@@ -355,29 +355,112 @@ static bool session_script_pads(const GcnNativeMachine* m,GcnSessionInput* out) 
     return true;
 }
 
-/* Field-edge digest. The CPU part reuses the rollback digest layout (the
- * architectural CPUState prefix seeded with the guest cycle count) plus the
- * function-native published register banks; the device part reuses its
- * peripheral capture plus interrupt, PI, VI and decrementer state. */
-static void session_digest(const GcnNativeMachine* m,GcnSessionDigest* d) {
-    d->cycles=m->clock.absolute_cycles;
-    u64 cpu=gcn_session_hash(m->cpu,offsetof(CPUState,external_read),d->cycles);
+/* Field-edge digest, layout GCN_SESSION_STATE_LAYOUT. Each part is a
+ * GcnSessionDigestBuilder stream over an explicit list of architectural
+ * guest state, serialized little-endian at its architectural width. Never a
+ * host struct: padding, host pointers and bookkeeping (TLB lookup caches,
+ * MMIO trace counters, cycle budgets, interrupt statistics) are excluded, so
+ * the value is the same for the same guest state on every host and build
+ * layout. Guest cycles are the H row's own part. Changing this list changes
+ * the layout name, and a recording with another layout is refused. */
+#define GCN_SESSION_STATE_LAYOUT "gcn-arch-1"
+enum { SESSION_LOCKED_CACHE_SLICE = 16u*1024u };
+static u64 session_cpu_digest(const GcnNativeMachine* m,u64 field) {
+    const CPUState* c=m->cpu;
+    GcnSessionDigestBuilder b;
+    gcn_session_digest_begin(&b,0);
+    gcn_session_digest_u32s(&b,c->gpr,32);
+    gcn_session_digest_f64s(&b,c->fpr,32);
+    gcn_session_digest_f64s(&b,c->ps1,32);
+    const u32 registers[]={c->pc,c->lr,c->ctr,c->cr,c->xer,c->fpscr,c->msr,c->srr0,c->srr1,
+        c->dar,c->dsisr,c->ear,c->hid2};
+    gcn_session_digest_u32s(&b,registers,sizeof(registers)/sizeof(registers[0]));
+    gcn_session_digest_u64(&b,c->timebase);
+    gcn_session_digest_u32s(&b,c->sr,16);
+    gcn_session_digest_u32s(&b,c->gqr,8);
+    /* Every other SPR the guest reads through mfspr/mtspr (HIDs, BATs, WPAR,
+     * DMA, performance monitors, L2CR, ...). DEC and TB live in the clock
+     * registers and the timebase above. */
+    gcn_session_digest_u32s(&b,m->spr,sizeof(m->spr)/sizeof(m->spr[0]));
+    gcn_session_digest_u32(&b,c->reserve_addr);
+    gcn_session_digest_bools(&b,&c->reserve_valid,1);
+    gcn_session_digest_u32s(&b,c->locked_cache_tag,sizeof(c->locked_cache_tag)/sizeof(c->locked_cache_tag[0]));
+    gcn_session_digest_bools(&b,c->locked_cache_valid,sizeof(c->locked_cache_valid)/sizeof(c->locked_cache_valid[0]));
+    /* Locked-cache data: one rotating 16 KiB slice per field, like MEM1. */
+    const u32 slices=(u32)(sizeof(m->locked_cache)/SESSION_LOCKED_CACHE_SLICE);
+    const u32 slice=(u32)(field%slices);
+    gcn_session_digest_u32(&b,slice);
+    gcn_session_digest_u8s(&b,m->locked_cache+(size_t)slice*SESSION_LOCKED_CACHE_SLICE,SESSION_LOCKED_CACHE_SLICE);
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    /* Function-native published register banks (volatile and per-thread
+     * nonvolatile), lane by lane. */
     const DrNativeCpu* n=&m->function_cpu;
-    cpu=gcn_session_hash(n->gpr,offsetof(DrNativeCpu,fpscr)+sizeof(n->fpscr)-offsetof(DrNativeCpu,gpr),cpu);
-    cpu=gcn_session_hash(n->nonvolatile_gpr,sizeof(n->nonvolatile_gpr),cpu);
-    cpu=gcn_session_hash(n->nonvolatile_fpr,sizeof(n->nonvolatile_fpr),cpu);
+    gcn_session_digest_u32s(&b,n->gpr,14);
+    const u32 native_registers[]={n->cr,n->lr,n->ctr,n->xer,n->fpscr};
+    gcn_session_digest_u32s(&b,native_registers,5);
+    for(u32 i=0;i<14;i++)gcn_session_digest_f64s(&b,n->fpr[i].lane,2);
+    gcn_session_digest_u32s(&b,n->nonvolatile_gpr,18);
+    for(u32 i=0;i<18;i++)gcn_session_digest_f64s(&b,n->nonvolatile_fpr[i].lane,2);
 #endif
-    d->cpu=cpu;
-    GcnNativePeripheralsState peripherals;
-    gcn_native_peripherals_capture(&m->peripherals,&peripherals);
-    u64 devices=gcn_session_hash(&peripherals,sizeof(peripherals),0);
-    const u32 words[4]={dol_interrupts_pi_cause(&m->interrupts),dol_interrupts_pi_mask(&m->interrupts),
-        m->clock_registers.decrementer,m->clock_registers.decrementer_pending};
-    devices=gcn_session_hash(words,sizeof(words),devices);
-    devices=gcn_session_hash(m->pi,sizeof(m->pi),devices);
-    devices=gcn_session_hash(m->video.reg,sizeof(m->video.reg),devices);
-    d->devices=devices;
+    return gcn_session_digest_end(&b);
+}
+static u64 session_device_digest(const GcnNativeMachine* m) {
+    GcnSessionDigestBuilder b;
+    gcn_session_digest_begin(&b,0);
+    /* Processor interface and interrupt lines; decrementer with its
+     * prescaler phase. */
+    gcn_session_digest_u32s(&b,m->pi,sizeof(m->pi)/sizeof(m->pi[0]));
+    gcn_session_digest_u32(&b,dol_interrupts_pi_cause(&m->interrupts));
+    gcn_session_digest_u32(&b,dol_interrupts_pi_mask(&m->interrupts));
+    gcn_session_digest_u32(&b,m->clock_registers.decrementer);
+    gcn_session_digest_bools(&b,&m->clock_registers.decrementer_pending,1);
+    gcn_session_digest_u64(&b,m->clock_registers.remainder);
+    /* VI registers and beam position. */
+    gcn_session_digest_u16s(&b,m->video.reg,sizeof(m->video.reg)/sizeof(m->video.reg[0]));
+    gcn_session_digest_u32(&b,m->video.half_line_count);
+    /* DI registers and drive. */
+    const GcnNativePeripherals* p=&m->peripherals;
+    const DolDi* di=&p->di;
+    const u32 drive[]={di->status,di->cover,di->command[0],di->command[1],di->command[2],di->dma_address,
+        di->dma_length,di->control,di->immediate_data,di->config,p->drive_error};
+    gcn_session_digest_u32s(&b,drive,sizeof(drive)/sizeof(drive[0]));
+    gcn_session_digest_u8(&b,p->drive_state);
+    gcn_session_digest_bools(&b,&p->streaming_enabled,1);
+    gcn_session_digest_u8(&b,p->disc!=NULL);
+    gcn_session_digest_u64(&b,p->disc_size);
+    const GcnNativeDiscRead* r=&p->read;
+    const u64 read_timing[]={r->timing.core_clock,r->timing.now_cycles,r->timing.read_buffer_start_offset,
+        r->timing.read_buffer_end_offset,r->timing.read_buffer_start_time,r->timing.read_buffer_end_time,r->due};
+    gcn_session_digest_u64s(&b,read_timing,sizeof(read_timing)/sizeof(read_timing[0]));
+    const u32 read_request[]={r->command[0],r->command[1],r->command[2],r->address,r->length};
+    gcn_session_digest_u32s(&b,read_request,sizeof(read_request)/sizeof(read_request[0]));
+    gcn_session_digest_u8(&b,r->pending);
+    /* SI channels, control registers, I/O buffer, interrupt line, admitted
+     * pads and the beam poll schedule. */
+    const GcnSi* si=&p->si;
+    for(u32 i=0;i<GCN_SI_CHANNELS;i++) {
+        const GcnSiChannel* ch=&si->ch[i];
+        const u32 words[]={ch->out,ch->in_hi,ch->in_lo};
+        const u8 bytes[]={ch->connected,ch->rdst,ch->norep,ch->mode};
+        gcn_session_digest_u32s(&b,words,3);
+        gcn_session_digest_u8s(&b,bytes,4);
+    }
+    const u32 control[]={si->poll,si->comcsr,si->sisr,si->exilk,(u32)si->irq_level,si->next_poll_halfline};
+    gcn_session_digest_u32s(&b,control,sizeof(control)/sizeof(control[0]));
+    gcn_session_digest_u8s(&b,si->iobuf,sizeof(si->iobuf));
+    for(u32 i=0;i<GCN_SI_CHANNELS;i++) {
+        const GcnSiPadInput* in=i==0 ? &si->input : &si->other_inputs[i-1];
+        const u8 pad[]={in->stick_x,in->stick_y,in->substick_x,in->substick_y,in->trigger_l,in->trigger_r};
+        gcn_session_digest_u16s(&b,&in->buttons,1);
+        gcn_session_digest_u8s(&b,pad,6);
+    }
+    return gcn_session_digest_end(&b);
+}
+static void session_digest(const GcnNativeMachine* m,GcnSessionDigest* d) {
+    const u64 field=gcn_vi_get_field_count();
+    d->cycles=m->clock.absolute_cycles;
+    d->cpu=session_cpu_digest(m,field);
+    d->devices=session_device_digest(m);
     d->mem1=(GcnSessionRegion){m->cpu->ram,m->cpu->ram_size};
     d->aram=m->aram_live ? (GcnSessionRegion){aram_buffer(),ARAM_SIZE} : (GcnSessionRegion){NULL,0};
 }
@@ -568,7 +651,7 @@ typedef struct GcnSessionArgs {
     GcnSessionOptions options;
     char build[96],rom[64],bios[80],tick[48],netplay[160],efb[24],aspect[48],gpu[256],host[16],view[224];
 } GcnSessionArgs;
-enum { GCN_SESSION_HEADER_LINES = 12 };
+enum { GCN_SESSION_HEADER_LINES = 13 };
 
 static const char* session_env(const char* name) {
     const char* value=getenv(name);
@@ -599,6 +682,8 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
     lines[n++]=(GcnSessionHeaderLine){"MODS","none",GCN_SESSION_REQUIRED,"different runtime mod plan"};
     lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X R",GCN_SESSION_REQUIRED,
         "different replay record layout"};
+    lines[n++]=(GcnSessionHeaderLine){"STATE",GCN_SESSION_STATE_LAYOUT,GCN_SESSION_REQUIRED,
+        "different field-edge state digest layout; the recorded digests cannot be compared"};
     snprintf(a->netplay,sizeof a->netplay,"none");
     if(netplay_args && netplay_args[0])
         snprintf(a->netplay,sizeof a->netplay,"ports=%s identity=%s blank-card-a=%u",netplay_args[3],

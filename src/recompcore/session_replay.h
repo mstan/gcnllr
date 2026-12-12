@@ -13,7 +13,7 @@
  * admission calls below and is identical with recording on or off.
  *
  * Grammar (one line per record; header keys are words, records one letter):
- *   GCNREPLAY <format>
+ *   GCNREPLAY <format>                     3 (see GCN_SESSION_FORMAT)
  *   BUILD ... ROM ... MODS ... RECORDS ... <GameCube keys, see machine glue>
  *   SRAM <hex> / RTC <counter> <running> / CARDA|CARDB <none|image size xxh3>
  *   RSTART <count> <xxh3> | RSTART none <reason>
@@ -44,7 +44,11 @@
 extern "C" {
 #endif
 
-enum { GCN_SESSION_PORTS = 4, GCN_SESSION_FORMAT = 2 };
+/* Format 3: the H row's cpu/devices parts are digests of explicitly
+ * enumerated architectural state (GcnSessionDigestBuilder), never host
+ * struct bytes. Format 2 recordings hashed raw structs (padding, host
+ * bookkeeping) and are refused with a message asking for a new recording. */
+enum { GCN_SESSION_PORTS = 4, GCN_SESSION_FORMAT = 3 };
 
 /* Playback exit status (gcn_session_exit_code; replay-result.json "outcome"):
  *   0 complete        every recorded field replayed and verified (through the
@@ -240,6 +244,29 @@ int gcn_session_render_cache(char* dir, size_t dir_size, const char* seed_in, ch
 
 /* Shared digest (XXH3-64); machine parts and tests use the same function. */
 uint64_t gcn_session_hash(const void* data, size_t size, uint64_t seed);
+
+/* State digest over an explicit field list. Every value is serialized
+ * little-endian at its architectural width (bool as one byte 0/1, f64 as its
+ * IEEE-754 bits), so padding, host pointers and bookkeeping never reach the
+ * digest and the value is the same on every host. The stream is folded in
+ * 1024-byte blocks: seed = XXH3_64(block, seed); end folds the remainder and
+ * the total length. Callers enumerate fields; never pass a struct to bytes(). */
+typedef struct GcnSessionDigestBuilder {
+    uint64_t seed, length;
+    uint32_t used;
+    uint8_t buffer[1024];
+} GcnSessionDigestBuilder;
+void gcn_session_digest_begin(GcnSessionDigestBuilder* b, uint64_t seed);
+void gcn_session_digest_u8s(GcnSessionDigestBuilder* b, const uint8_t* values, size_t count);
+void gcn_session_digest_bools(GcnSessionDigestBuilder* b, const bool* values, size_t count);
+void gcn_session_digest_u16s(GcnSessionDigestBuilder* b, const uint16_t* values, size_t count);
+void gcn_session_digest_u32s(GcnSessionDigestBuilder* b, const uint32_t* values, size_t count);
+void gcn_session_digest_u64s(GcnSessionDigestBuilder* b, const uint64_t* values, size_t count);
+void gcn_session_digest_f64s(GcnSessionDigestBuilder* b, const double* values, size_t count);
+uint64_t gcn_session_digest_end(GcnSessionDigestBuilder* b);
+static inline void gcn_session_digest_u8(GcnSessionDigestBuilder* b, uint8_t v) { gcn_session_digest_u8s(b, &v, 1); }
+static inline void gcn_session_digest_u32(GcnSessionDigestBuilder* b, uint32_t v) { gcn_session_digest_u32s(b, &v, 1); }
+static inline void gcn_session_digest_u64(GcnSessionDigestBuilder* b, uint64_t v) { gcn_session_digest_u64s(b, &v, 1); }
 /* Writer statistics for the cost report: game-thread nanoseconds spent in
  * the session and records/bytes accepted. */
 typedef struct GcnSessionStats {

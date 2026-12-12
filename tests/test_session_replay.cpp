@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
     const fs::path base = work / "base";
     const fs::path text_path = record(base, 600, record_options, &media.media);
     const std::string text = read_text(text_path);
-    CHECK(text.rfind("GCNREPLAY 2\nBUILD 1.0 engine\nROM GALE01 2 1459978240\n", 0) == 0);
+    CHECK(text.rfind("GCNREPLAY 3\nBUILD 1.0 engine\nROM GALE01 2 1459978240\n", 0) == 0);
     CHECK(text.find("\nCARDA image 524288 ") != std::string::npos);
     CHECK(text.find("\nCARDB none\n") != std::string::npos);
     CHECK(text.find("\nRTC 2a0b1c3d 1\n") != std::string::npos);
@@ -789,12 +789,87 @@ int main(int argc, char** argv) {
         CHECK(gcn_session_build_identity(nullptr, build, sizeof build) && std::strlen(build) == 21);
     }
 
+    // 15. Architectural state digest: little-endian values at their width,
+    // folded in fixed 1024-byte blocks, then the length. Padding and host
+    // bookkeeping cannot reach it because callers enumerate fields.
+    {
+        auto digest_u32s = [](const std::vector<uint32_t>& v) {
+            GcnSessionDigestBuilder b; gcn_session_digest_begin(&b, 0);
+            gcn_session_digest_u32s(&b, v.data(), v.size());
+            return gcn_session_digest_end(&b);
+        };
+        // Known answer from the documented algorithm.
+        std::vector<uint32_t> words(517);
+        for (size_t i = 0; i < words.size(); ++i) words[i] = uint32_t(i * 0x9e3779b9u);
+        std::vector<uint8_t> bytes;
+        for (uint32_t w : words) for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(w >> (8 * i)));
+        uint64_t seed = 0;
+        size_t at = 0;
+        for (; bytes.size() - at > 1024; at += 1024) seed = gcn_session_hash(bytes.data() + at, 1024, seed);
+        seed = gcn_session_hash(bytes.data() + at, bytes.size() - at, seed);
+        uint8_t length[8];
+        for (unsigned i = 0; i < 8; ++i) length[i] = uint8_t(uint64_t(bytes.size()) >> (8 * i));
+        const uint64_t expected = gcn_session_hash(length, 8, seed);
+        CHECK(digest_u32s(words) == expected);
+        // The same byte stream however it is appended.
+        GcnSessionDigestBuilder b; gcn_session_digest_begin(&b, 0);
+        gcn_session_digest_u8s(&b, bytes.data(), 3);
+        gcn_session_digest_u8s(&b, bytes.data() + 3, bytes.size() - 3);
+        CHECK(gcn_session_digest_end(&b) == expected);
+        // Width and representation are part of the value.
+        GcnSessionDigestBuilder narrow; gcn_session_digest_begin(&narrow, 0);
+        const uint16_t zero16 = 0; gcn_session_digest_u16s(&narrow, &zero16, 1);
+        GcnSessionDigestBuilder wide; gcn_session_digest_begin(&wide, 0); gcn_session_digest_u32(&wide, 0);
+        CHECK(gcn_session_digest_end(&narrow) != gcn_session_digest_end(&wide));
+        GcnSessionDigestBuilder pz, nz; gcn_session_digest_begin(&pz, 0); gcn_session_digest_begin(&nz, 0);
+        const double p0 = 0.0, n0 = -0.0;
+        gcn_session_digest_f64s(&pz, &p0, 1); gcn_session_digest_f64s(&nz, &n0, 1);
+        CHECK(gcn_session_digest_end(&pz) != gcn_session_digest_end(&nz));
+        // A padded host struct: different padding and bookkeeping, same fields,
+        // same digest; a different field, a different digest.
+        struct Host { uint8_t flag; /* padding */ uint32_t gpr; uint64_t host_counter; bool valid; };
+        auto host_digest = [](const Host& h) {
+            GcnSessionDigestBuilder d; gcn_session_digest_begin(&d, 0);
+            gcn_session_digest_u8(&d, h.flag); gcn_session_digest_u32(&d, h.gpr);
+            gcn_session_digest_bools(&d, &h.valid, 1);
+            return gcn_session_digest_end(&d);
+        };
+        Host a, c;
+        std::memset(&a, 0x00, sizeof a); std::memset(&c, 0xa5, sizeof c);
+        a.flag = c.flag = 7; a.gpr = c.gpr = 0x80001234u; a.valid = c.valid = true;
+        a.host_counter = 1; c.host_counter = 99;
+        CHECK(std::memcmp(&a, &c, sizeof a) != 0);
+        CHECK(host_digest(a) == host_digest(c));
+        c.gpr ^= 1;
+        CHECK(host_digest(a) != host_digest(c));
+    }
+
+    // 16. A format 2 recording (raw-struct digests) is refused with a clear
+    // message, in inputs-only playback too.
+    {
+        const fs::path old = work / "format2";
+        fs::create_directories(old);
+        std::string t = text;
+        t.replace(0, std::strlen("GCNREPLAY 3"), "GCNREPLAY 2");
+        std::ofstream(old / "session.replay", std::ios::binary) << t;
+        fs::copy_file(base / "session.replay.state", old / "session.replay.state");
+        GcnSessionOptions io{}; io.inputs_only = true;
+        for (const auto& options : {GcnSessionOptions{}, io}) {
+            const fs::path reports = work / (options.inputs_only ? "reports-format2-inputs" : "reports-format2");
+            const Replay r = replay(old, reports, "1.0 engine", "Test GPU 1", options);
+            CHECK(r.code == 2 && r.failed && r.fields == 0);
+            CHECK(result_has(reports, "\"outcome\": \"refused\""));
+            CHECK(result_has(reports, "recording format 2 predates format 3"));
+        }
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
               "identity reasons, truncated tail, overlong line, until/paced, full digest, cap, blocked writer, disc identity, "
               "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
-              "(refused, corrupt, diverged, incomplete, host failure), unavailable identities");
+              "(refused, corrupt, diverged, incomplete, host failure), unavailable identities, "
+              "architectural state digest, format 2 refusal");
     return 0;
 }

@@ -223,15 +223,21 @@ It is host-only observation: guest execution is identical with it on or off.
   point), netplay seats and the development replay queue at the title pad-read
   entry (tick `P`), netplay seat setup (`S`). Records name the admission
   sequence, field index and guest cycles, never host time.
-- `session.replay` is text: `GCNREPLAY 2`, header lines (`BUILD`, `ROM`,
-  `BIOS`, `MODS`, `RECORDS`, `NETPLAY`, `TICK`, `EFB_SCALE`,
+- `session.replay` is text: `GCNREPLAY 3`, header lines (`BUILD`, `ROM`,
+  `BIOS`, `MODS`, `RECORDS`, `STATE`, `NETPLAY`, `TICK`, `EFB_SCALE`,
   `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `SRAM`, `RTC`, `CARDA`,
   `CARDB`, `RSTART`, `DIGEST`), then records: `S` card image and renderer
   start-set blobs (zlib, in `session.replay.state`), `I` four-port input on
   change, `K` keyboard/mouse reads on change, `V` host output view on change,
   `H` per-field digest (CPU, devices, rotating 512 KiB MEM1/ARAM slices; all
-  memory about once per second), `T` slow-field host timeline (never
-  verified), `R` renderer path switch, `E` end, `X` early stop. `disc.sha256`
+  memory about once per second). The CPU and device parts digest an explicit
+  list of architectural state serialized little-endian (`STATE gcn-arch-1`,
+  `machine_session.inc`): registers, FPR/PS, SPRs, reservation, locked-cache
+  tags and a rotating 16 KiB locked-cache slice, function-native register
+  banks; PI, interrupt lines, decrementer, VI registers and beam, DI, drive,
+  SI. Host padding, pointers and bookkeeping never reach it. Format 2
+  recordings hashed host structs and are refused with a message; `T`
+  slow-field host timeline (never verified), `R` renderer path switch, `E` end, `X` early stop. `disc.sha256`
   is written beside it by a background-priority thread.
 - Renderer path. A retail draw whose material the specialized builder can
   create uses its specialized pipeline once compiled and the general fallback

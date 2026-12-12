@@ -603,6 +603,62 @@ bool inputs_only_catch_up(uint64_t field) {
 extern "C" uint64_t gcn_session_hash(const void* data, size_t size, uint64_t seed) {
     return XXH3_64bits_withSeed(data, size, seed);
 }
+
+// ── Architectural state digest ───────────────────────────────────────────
+namespace {
+void digest_fold(GcnSessionDigestBuilder* b) {
+    b->seed = XXH3_64bits_withSeed(b->buffer, b->used, b->seed);
+    b->used = 0;
+}
+// Appends one value of `width` bytes, least significant byte first.
+// Blocks are always exactly 1024 bytes of the serialized stream, so the
+// digest is a function of the byte stream alone, however it was appended.
+inline void digest_le(GcnSessionDigestBuilder* b, uint64_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i) {
+        if (b->used == sizeof b->buffer) digest_fold(b);
+        b->buffer[b->used++] = uint8_t(value >> (8 * i));
+    }
+    b->length += width;
+}
+} // namespace
+extern "C" void gcn_session_digest_begin(GcnSessionDigestBuilder* b, uint64_t seed) {
+    b->seed = seed; b->length = 0; b->used = 0;
+}
+extern "C" void gcn_session_digest_u8s(GcnSessionDigestBuilder* b, const uint8_t* v, size_t n) {
+    // Bytes have no byte order: copy whole runs (same stream as one at a time).
+    while (n) {
+        if (b->used == sizeof b->buffer) digest_fold(b);
+        const size_t take = std::min(n, sizeof b->buffer - b->used);
+        std::memcpy(b->buffer + b->used, v, take);
+        b->used += uint32_t(take); b->length += take; v += take; n -= take;
+    }
+}
+extern "C" void gcn_session_digest_bools(GcnSessionDigestBuilder* b, const bool* v, size_t n) {
+    for (size_t i = 0; i < n; ++i) digest_le(b, v[i] ? 1u : 0u, 1);
+}
+extern "C" void gcn_session_digest_u16s(GcnSessionDigestBuilder* b, const uint16_t* v, size_t n) {
+    for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 2);
+}
+extern "C" void gcn_session_digest_u32s(GcnSessionDigestBuilder* b, const uint32_t* v, size_t n) {
+    for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 4);
+}
+extern "C" void gcn_session_digest_u64s(GcnSessionDigestBuilder* b, const uint64_t* v, size_t n) {
+    for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 8);
+}
+extern "C" void gcn_session_digest_f64s(GcnSessionDigestBuilder* b, const double* v, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t bits;
+        std::memcpy(&bits, &v[i], 8);
+        digest_le(b, bits, 8);
+    }
+}
+extern "C" uint64_t gcn_session_digest_end(GcnSessionDigestBuilder* b) {
+    const uint64_t length = b->length;
+    digest_fold(b);
+    uint8_t tail[8];
+    for (unsigned i = 0; i < 8; ++i) tail[i] = uint8_t(length >> (8 * i));
+    return XXH3_64bits_withSeed(tail, sizeof tail, b->seed);
+}
 extern "C" int gcn_session_mode(void) {
     return S.mode == Mode::Record ? GCN_SESSION_RECORDING : S.mode == Mode::Play ? GCN_SESSION_PLAYING : GCN_SESSION_OFF;
 }
@@ -761,7 +817,13 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     S.stream = open_file(S.path, "rb");
     if (!S.stream) return refuse("cannot open " + S.path);
     std::string row;
-    if (!read_line(row) || row != "GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT))
+    const bool magic = read_line(row);
+    unsigned format = 0;
+    if (magic && std::sscanf(row.c_str(), "GCNREPLAY %u", &format) == 1 && format && format < GCN_SESSION_FORMAT)
+        return refuse("recording format " + std::to_string(format) + " predates format " +
+                      std::to_string(GCN_SESSION_FORMAT) + " (its state digest hashed host struct bytes, which this "
+                      "build no longer computes); this build cannot verify it, record the session again");
+    if (!magic || row != "GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT))
         return refuse("not a GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT) + " recording (" + row.substr(0, 64) + ")");
     // Header lines are "<WORD> <value>"; the first one-letter tag starts records.
     for (;;) {
