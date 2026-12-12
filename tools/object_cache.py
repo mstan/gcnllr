@@ -21,7 +21,11 @@ Exactness rules:
   paths are exactly what an uncached build produces. They still go through the
   cache, which hits when the same work root rebuilds them.
 - ccache's own temporal-macro and compiler-option checks stay at their strict
-  defaults; inherited CCACHE_* settings are removed.
+  defaults; inherited CCACHE_* settings are removed. ccache still reads the
+  cache directory's ccache.conf and the system configuration, which a shared
+  cache may carry; STRICT_ENVIRONMENT pins every setting that could loosen
+  hashing (environment outranks both files). The guest targets' command-line
+  base_dir=<work root> outranks the environment and still applies.
 Each build writes its own ccache stats log, so the receipt's hit/miss counts
 belong to that build even while other builds share the cache.
 """
@@ -38,6 +42,12 @@ DEFAULT_MAX_SIZE = "20G"
 _SIZE = re.compile(r"^[1-9][0-9]*(\.[0-9]+)?[KMGT]i?$")
 # Programs the GCC driver runs to produce an object.
 _PROGRAMS = ("cc1", "cc1plus", "as")
+# Settings a pre-existing ccache.conf (shared cache directory or system) could
+# use to loosen hashing, pinned to ccache's strict defaults in the build
+# environment: no sloppiness, no base_dir (absolute paths), the working
+# directory hashed with debug info, no ignored options or manifest headers.
+STRICT_ENVIRONMENT = {"CCACHE_SLOPPINESS": "", "CCACHE_BASEDIR": "", "CCACHE_HASHDIR": "1",
+                      "CCACHE_IGNOREOPTIONS": "", "CCACHE_IGNOREHEADERS": ""}
 # Variables the cache sets for each launch; CMake configure arguments name the
 # launcher. Cached launcher variables that a later build without the option
 # must clear, so that it behaves exactly as before.
@@ -192,6 +202,7 @@ def prepare(cache, env, work, stats_log, cmake_cache=None):
     stats_log = Path(stats_log)
     stats_log.parent.mkdir(parents=True, exist_ok=True)
     stats_log.write_text("", encoding="utf-8")
+    env.update(STRICT_ENVIRONMENT)
     env.update(CCACHE_DIR=str(directory), CCACHE_MAXSIZE=cache["max_size"],
                CCACHE_COMPILERCHECK="string:" + identity, CCACHE_STATSLOG=str(stats_log))
     version = subprocess.run([launcher, "--version"], capture_output=True, text=True, env=env,
@@ -204,7 +215,7 @@ def prepare(cache, env, work, stats_log, cmake_cache=None):
     record = {"directory": str(directory), "max_size": cache["max_size"], "launcher": launcher_path,
               "version": version, "compiler_identity": identity, "stats_log": str(stats_log),
               "compilers": {variable: Path(path).as_posix() for variable, path in compilers.items()},
-              "config": config.as_posix(),
+              "config": config.as_posix(), "strict_environment": dict(STRICT_ENVIRONMENT),
               "guest_base_dir": Path(work).resolve().as_posix()}
     return env, arguments, record
 
