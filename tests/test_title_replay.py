@@ -24,7 +24,7 @@ class ReplayCommandTests(unittest.TestCase):
             Path("E:/w/gcnllr-native-reset.exe"), Path("F:/bios/ipl.bin"), Path("E:/iso/game.iso"),
             Path("E:/r/profile"), Path("E:/r/profile/display-cache"), Path("E:/p/sessions/play-1"),
             "E:/w/module.dll", until_field=900, paced_from_field=800, verify_full=True,
-            hidden=True, mute=True, unpaced=True)
+            hidden=True, mute=True, unpaced=True, inputs_only=True)
         self.assertEqual(command, [
             str(Path("E:/w/gcnllr-native-reset.exe")), str(Path("F:/bios/ipl.bin")), "--play",
             "--disc", str(Path("E:/iso/game.iso")),
@@ -32,7 +32,7 @@ class ReplayCommandTests(unittest.TestCase):
             "--module", "E:/w/module.dll",
             "--session-replay", str(Path("E:/p/sessions/play-1/replay")),
             "--replay-until-field", "900", "--replay-paced-from-field", "800", "--replay-verify-full",
-            "--hidden", "--mute", "--unpaced"])
+            "--replay-inputs-only", "--hidden", "--mute", "--unpaced"])
         for forbidden in ("--card-a", "--card-b", "--sram", "--debug-port", "--session-record"):
             self.assertNotIn(forbidden, command)
 
@@ -41,6 +41,7 @@ class ReplayCommandTests(unittest.TestCase):
                                                Path("p/c"), Path("s"), None)
         self.assertEqual(command[-2:], ["--session-replay", str(Path("s/replay"))])
         self.assertNotIn("--module", command)
+        self.assertNotIn("--replay-inputs-only", command)
 
 
 class TitleEntryTests(unittest.TestCase):
@@ -51,7 +52,8 @@ class TitleEntryTests(unittest.TestCase):
             with patch.object(title_runtime, "replay", return_value=2) as replay:
                 code = title.main(["--title", str(title_json), "replay", "--session", "S", "--work-root", "W",
                                    "--profile", "P", "--until-field", "10", "--paced-from-field", "5",
-                                   "--verify-full", "--hidden", "--mute", "--unpaced", "--empty-render-cache"])
+                                   "--verify-full", "--hidden", "--mute", "--unpaced", "--empty-render-cache",
+                                   "--inputs-only"])
         self.assertEqual(code, 2)
         args, kwargs = replay.call_args
         self.assertEqual(args[0], Path("W").resolve())
@@ -59,7 +61,8 @@ class TitleEntryTests(unittest.TestCase):
         self.assertIsNone(args[2])
         self.assertEqual(args[3:], (Path("P"), Path("S")))
         self.assertEqual(kwargs, {"until_field": 10, "paced_from_field": 5, "verify_full": True, "hidden": True,
-                                  "mute": True, "unpaced": True, "empty_render_cache": True})
+                                  "mute": True, "unpaced": True, "empty_render_cache": True,
+                                  "inputs_only": True})
 
     def test_play_records_by_default_and_can_start_without_the_recipe_seed(self):
         with tempfile.TemporaryDirectory() as root:

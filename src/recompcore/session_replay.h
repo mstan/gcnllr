@@ -110,6 +110,14 @@ typedef struct GcnSessionOptions {
     uint64_t until_field;      /* playback: stop after this field (0: end of recording) */
     uint64_t paced_from_field; /* playback: unpaced and muted before this field */
     bool verify_full;          /* full MEM1+ARAM digest every field */
+    /* Playback on a different build ("does my change alter the simulation?").
+     * A different BUILD or MODS line is accepted with one warning. Recorded
+     * inputs and host-derived values (view, keyboard/mouse, renderer path)
+     * keep driving the guest by admission sequence; the first divergence is
+     * reported once (replay-divergence.json), later ones are counted per
+     * part, and playback continues to the end. Damaged records still fail.
+     * Exit status: 0 no divergence, 3 replayed with divergence, 2 refused. */
+    bool inputs_only;
     uint64_t byte_cap;         /* 0: 256 MiB per session */
     size_t queue_bytes;        /* 0: writer default */
     const char* report_directory; /* playback reports; NULL: current directory */
@@ -141,6 +149,7 @@ bool gcn_session_build_identity(const char* module_path, char* out, size_t size)
 int gcn_session_mode(void);
 bool gcn_session_active(void);   /* recording or playing, not stopped */
 bool gcn_session_failed(void);   /* playback diverged or was refused */
+bool gcn_session_diverged(void); /* inputs-only playback saw a divergence and continued */
 bool gcn_session_finished(void); /* playback reached its end */
 const char* gcn_session_directory(void);
 

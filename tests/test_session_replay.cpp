@@ -59,7 +59,7 @@ static GcnSessionView live_view(uint64_t field, bool scrambled) {
 
 // One field: edge digest, view latch, field admission, then guest work
 // with a title-tick admission and a mouse read every few fields.
-static bool step(Machine& m, bool scrambled, uint64_t diverge_at = 0) {
+static bool step(Machine& m, bool scrambled, uint64_t diverge_at = 0, bool skip_ticks = false) {
     GcnSessionDigest d{};
     d.cycles = m.cycles;
     d.cpu = gcn_session_hash(m.cpu, sizeof m.cpu, m.cycles);
@@ -80,7 +80,7 @@ static bool step(Machine& m, bool scrambled, uint64_t diverge_at = 0) {
     for (unsigned i = 0; i < 64; ++i) m.mem1[(seed + i * 40961u) % MEM1] += uint8_t(seed >> (i % 56));
     m.aram[(seed >> 7) % ARAM] ^= uint8_t(seed);
     m.cpu[0] += seed; m.cpu[1] = seed; m.cpu[2] += m.si.connected;
-    if (m.field % 3 == 1) {
+    if (m.field % 3 == 1 && !skip_ticks) {  // skip_ticks: a build that never reaches the title tick
         GcnSessionInput tick = in;
         tick.port[0].trigger_r = uint8_t(m.field / 9); // a title-tick change
         if (scrambled) tick.port[0].trigger_r ^= 0x55;
@@ -539,10 +539,99 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 12. Inputs-only playback ("does my change alter the simulation?"): a
+    // different BUILD is accepted with a warning, recorded inputs and view
+    // keep driving the guest by sequence, the first divergence is reported
+    // once with per-part counts, playback runs to the end, exit status 3.
+    {
+        struct Run { int code; uint64_t fields; bool finished, failed, diverged; GcnSessionInput si; GcnSessionView view; };
+        auto inputs_only = [&](const fs::path& dir, const fs::path& reports, const char* build, uint64_t diverge_at,
+                               bool skip_ticks, bool enabled = true) {
+            fs::create_directories(reports);
+            const std::string report_dir = reports.string();
+            GcnSessionOptions o{}; o.report_directory = report_dir.c_str(); o.inputs_only = enabled;
+            const auto lines = header(build);
+            Run r{};
+            if (!gcn_session_replay_begin(dir.string().c_str(), lines.data(), lines.size(), &o, nullptr)) {
+                r.failed = true; r.code = gcn_session_exit_code(0);
+                gcn_session_close(0, 0);
+                return r;
+            }
+            Machine m;
+            while (step(m, true, diverge_at, skip_ticks)) {}
+            r.fields = m.field; r.si = m.si; r.view = m.view;
+            r.finished = gcn_session_finished(); r.failed = gcn_session_failed(); r.diverged = gcn_session_diverged();
+            gcn_session_close(m.field, m.cycles);
+            r.code = gcn_session_exit_code(0);
+            return r;
+        };
+        // The recording's final input: field 599 has no title tick (599 % 3 == 2).
+        const GcnSessionInput last = live_input(599, false);
+        auto same = [](const GcnSessionInput& a, const GcnSessionInput& b) {
+            if (a.connected != b.connected) return false;
+            for (unsigned p = 0; p < GCN_SESSION_PORTS; ++p)
+                if (std::memcmp(&a.port[p], &b.port[p], sizeof a.port[p])) return false;
+            return true;
+        };
+        // a. Another build, identical simulation: every field verifies, exit 0.
+        const Run clean = inputs_only(base, work / "reports-inputs-clean", "2.0 engine", 0, false);
+        CHECK(clean.code == 0 && clean.finished && !clean.failed && !clean.diverged && clean.fields == 600);
+        const std::string clean_result = read_text(work / "reports-inputs-clean" / "replay-result.json");
+        CHECK(clean_result.find("\"outcome\": \"complete\"") != std::string::npos);
+        CHECK(clean_result.find("\"inputs_only\": true") != std::string::npos);
+        CHECK(clean_result.find("\"divergent_fields\": 0") != std::string::npos);
+        CHECK(clean_result.find("\"first_divergence_field\": null") != std::string::npos);
+        CHECK(!fs::exists(work / "reports-inputs-clean" / "replay-divergence.json"));
+        // Without the option the same build difference is still refused.
+        const Run refused = inputs_only(base, work / "reports-inputs-refused", "2.0 engine", 0, false, false);
+        CHECK(refused.code == 2 && refused.failed && refused.fields == 0);
+        // b. A state divergence at field 250: reported once at the next edge,
+        // playback continues to the recording's end with the recorded inputs.
+        const Run state = inputs_only(base, work / "reports-inputs-state", "2.0 engine", 250, false);
+        CHECK(state.code == 3 && state.finished && !state.failed && state.diverged && state.fields == 600);
+        CHECK(same(state.si, last));  // the scrambled live input never reached the guest
+        CHECK(state.view.mode == 1 && state.view.width == 2560 && state.view.height == 1080);
+        const std::string state_report = read_text(work / "reports-inputs-state" / "replay-divergence.json");
+        CHECK(state_report.find("\"field\": 251") != std::string::npos);
+        CHECK(state_report.find("\"inputs_only\": true") != std::string::npos);
+        const std::string state_result = read_text(work / "reports-inputs-state" / "replay-result.json");
+        CHECK(state_result.find("\"outcome\": \"replayed-with-divergence\"") != std::string::npos);
+        CHECK(state_result.find("\"first_divergence_field\": 251") != std::string::npos);
+        CHECK(state_result.find("\"fields_replayed\": 600") != std::string::npos);
+        CHECK(state_result.find("\"divergent_fields\": 349") != std::string::npos);  // fields 251..599
+        CHECK(state_result.find("\"fields_verified\": 251") != std::string::npos);
+        CHECK(state_result.find("\"cpu\": 349") != std::string::npos);
+        // c. A build that skips the title-tick admission: those recorded inputs
+        // apply late at the next field edge (counted), never lost.
+        const Run late = inputs_only(base, work / "reports-inputs-late", "2.0 engine", 0, true);
+        CHECK(late.code == 3 && late.finished && !late.failed && late.diverged && late.fields == 600);
+        CHECK(same(late.si, last));
+        const std::string late_result = read_text(work / "reports-inputs-late" / "replay-result.json");
+        CHECK(late_result.find("\"late_events\": 0") == std::string::npos);
+        CHECK(late_result.find("\"events\": ") != std::string::npos);
+        // The same build difference without the option stops at the first event.
+        const Run strict = inputs_only(base, work / "reports-inputs-strict", "1.0 engine", 0, true, false);
+        CHECK(strict.code == 2 && strict.failed && strict.fields < 600);
+        // d. A damaged record still stops inputs-only playback.
+        {
+            const fs::path damaged = work / "inputs-damaged";
+            fs::create_directories(damaged);
+            std::string t = text;
+            const size_t at = t.find("\nH 300 ");
+            REQUIRE(at != std::string::npos);
+            t.replace(at + 1, 6, "H 300 garbage ");
+            std::ofstream(damaged / "session.replay", std::ios::binary) << t;
+            fs::copy_file(base / "session.replay.state", damaged / "session.replay.state");
+            const Run r = inputs_only(damaged, work / "reports-inputs-damaged", "2.0 engine", 0, false);
+            CHECK(r.code == 2 && r.failed && r.fields == 300);
+        }
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
               "identity reasons, truncated tail, until/paced, full digest, cap, blocked writer, disc identity, "
-              "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility");
+              "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
+              "inputs-only playback (other build, continued divergence, late events, damaged record)");
     return 0;
 }

@@ -208,6 +208,10 @@ struct Session {
     std::map<std::string, std::string> header;
     std::vector<std::vector<uint8_t>> media;
     uint64_t verified = 0, last_verified_field = 0;
+    // Inputs-only playback: the first divergence and per-part counts.
+    bool diverged = false, render_reported = false;
+    uint64_t first_divergence = 0, divergent_fields = 0, event_resyncs = 0;
+    std::map<std::string, uint64_t> mismatches;
     std::string end_reason;
     std::FILE* full_log = nullptr;
     GcnSessionRegion mem1{}, aram{};
@@ -281,9 +285,11 @@ RenderPath RP;
 // next field edge on the machine thread.
 std::mutex render_mismatch_mutex;
 std::atomic<bool> render_mismatch{false};
+std::atomic<uint64_t> render_mismatches{0};  // every mismatching switch (inputs-only counts them)
 std::string render_want, render_have, render_detail;
 
 void render_diverged(const std::string& want, const std::string& have, const std::string& detail) {
+    render_mismatches.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(render_mismatch_mutex);
     if (render_mismatch.load(std::memory_order_relaxed)) return;
     render_want = want; render_have = have; render_detail = detail;
@@ -381,17 +387,18 @@ void write_blocks(std::FILE* f, const char* name, const GcnSessionRegion& r) {
         std::fprintf(f, "%s\"%016" PRIx64 "\"", i ? ", " : "", region_hash(r, at, kBlock));
     std::fprintf(f, "]");
 }
-void diverge(uint64_t field, const std::vector<Part>& parts, const std::string& detail) {
-    if (S.failed) return;
-    S.failed = true;
+void report_divergence(uint64_t field, const std::vector<Part>& parts, const std::string& detail) {
     std::fprintf(stderr, "[session-replay] FIRST DIVERGENCE field=%" PRIu64 " part=%s\n", field,
                  parts.empty() ? "record" : parts[0].name);
     if (!detail.empty()) std::fprintf(stderr, "[session-replay] %s\n", detail.c_str());
+    if (S.options.inputs_only)
+        std::fprintf(stderr, "[session-replay] inputs-only: recorded inputs keep playing; later divergences are "
+                     "counted per part in replay-result.json, not reported\n");
     const std::string path = report_path("replay-divergence.json");
     if (std::FILE* f = open_file(path, "wb")) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"field\": %" PRIu64 ",\n  \"fields_verified\": %" PRIu64
-                     ",\n  \"detail\": \"%s\",\n  \"parts\": [", json_escape(S.dir).c_str(), field, S.verified,
-                     json_escape(detail).c_str());
+                     ",\n  \"inputs_only\": %s,\n  \"detail\": \"%s\",\n  \"parts\": [", json_escape(S.dir).c_str(),
+                     field, S.verified, S.options.inputs_only ? "true" : "false", json_escape(detail).c_str());
         for (size_t i = 0; i < parts.size(); ++i)
             std::fprintf(f, "%s\n    {\"name\": \"%s\", \"recorded\": \"%s\", \"replayed\": \"%s\"}", i ? "," : "",
                          parts[i].name, json_escape(parts[i].expected).c_str(), json_escape(parts[i].actual).c_str());
@@ -405,6 +412,31 @@ void diverge(uint64_t field, const std::vector<Part>& parts, const std::string& 
     } else {
         std::fprintf(stderr, "[session-replay] cannot write %s\n", path.c_str());
     }
+}
+// A state or event divergence. Normal playback stops (exit 2); inputs-only
+// playback counts every mismatching part, reports only the first divergence
+// and continues.
+void diverge(uint64_t field, const std::vector<Part>& parts, const std::string& detail) {
+    if (S.failed) return;
+    if (S.options.inputs_only) {
+        for (const Part& part : parts) ++S.mismatches[part.name];
+        if (S.diverged) return;
+        S.diverged = true;
+        S.first_divergence = field;
+    } else {
+        S.failed = true;
+    }
+    report_divergence(field, parts, detail);
+}
+// A damaged or unparseable record stops playback in every mode.
+void reject(uint64_t field, const std::string& row, const std::string& detail) {
+    if (S.failed) return;
+    S.failed = true;
+    if (S.diverged) {
+        std::fprintf(stderr, "[session-replay] %s: %s\n", detail.c_str(), row.c_str());
+        return;
+    }
+    report_divergence(field, {{"record", row, "unparseable"}}, detail);
 }
 void finish(const std::string& why) {
     if (S.finished || S.failed) return;
@@ -429,6 +461,80 @@ bool unexpected(uint64_t field, const std::string& row, const char* what) {
             std::string("the recording has an event the replay did not reach: ") + row);
     return false;
 }
+
+// Parsed playback rows, shared by verification and inputs-only catch-up.
+struct InputRow { unsigned long long seq = 0, field = 0, cycles = 0; char tick = 0; GcnSessionInput input{}; };
+bool parse_input(const char* f, InputRow& row) {
+    unsigned connected; char p[4][32];
+    if (std::sscanf(f, "%llu %c %llu %llu %x %31s %31s %31s %31s", &row.seq, &row.tick, &row.field, &row.cycles,
+                    &connected, p[0], p[1], p[2], p[3]) != 9)
+        return false;
+    row.input = GcnSessionInput{};
+    row.input.connected = connected & 15u;
+    for (unsigned i = 0; i < 4; ++i)
+        if (!pad_parse(p[i], row.input.port[i])) return false;
+    return true;
+}
+struct MouseRow { unsigned long long seq = 0, field = 0; unsigned port = 0, present = 0; GcnSessionMouse mouse{}; };
+bool parse_mouse(const char* f, MouseRow& row) {
+    unsigned yaw, pitch, strafe, lock; int visor;
+    if (std::sscanf(f, "%llu %llu %u %u %x %x %x %d %u", &row.seq, &row.field, &row.port, &row.present, &yaw, &pitch,
+                    &strafe, &visor, &lock) != 9 || row.port >= GCN_SESSION_PORTS)
+        return false;
+    row.mouse = {bits_float(yaw), bits_float(pitch), bits_float(strafe), visor, lock};
+    return true;
+}
+struct ViewRow { unsigned long long field = 0; GcnSessionView view{}; };
+bool parse_view(const char* f, ViewRow& row) {
+    unsigned mode, width, height;
+    if (std::sscanf(f, "%llu %u %u %u", &row.field, &mode, &width, &height) != 4 || mode > 2) return false;
+    row.view = {mode, width, height};
+    return true;
+}
+void apply_input(const InputRow& row) { S.input = row.input; S.have_input = true; }
+void apply_mouse(const MouseRow& row) {
+    S.have_mouse[row.port] = true;
+    S.mouse_present[row.port] = row.present != 0;
+    S.mouse[row.port] = row.mouse;
+}
+void apply_view(const ViewRow& row) { S.have_view = true; S.view = row.view; }
+
+// Inputs-only: a recorded row this build passed without reaching (it
+// admitted, read or sampled at different points). The recorded value applies
+// late rather than being lost; the event is counted as a divergence.
+void inputs_only_late(uint64_t field, const std::string& row, const char* what) {
+    ++S.event_resyncs;
+    diverge(field, {{"events", row, what}}, std::string("the recording has an event the replay did not reach: ") + row);
+}
+
+// Inputs-only, at a field edge: input, view and mouse rows still pending
+// before this field's digest row apply in recorded order, and the sequence
+// counters move to the recording's, so recorded values keep driving the guest.
+bool inputs_only_catch_up(uint64_t field) {
+    for (const std::string* r = peek(); r; r = peek()) {
+        const std::string row = *r;
+        if (const char* f = fields_of(row, 'I')) {
+            InputRow in;
+            if (!parse_input(f, in)) { reject(field, row, "invalid input record"); return false; }
+            apply_input(in);
+            S.admit_seq = std::max<uint64_t>(S.admit_seq, in.seq);
+        } else if (const char* f = fields_of(row, 'K')) {
+            MouseRow k;
+            if (!parse_mouse(f, k)) { reject(field, row, "invalid keyboard/mouse record"); return false; }
+            apply_mouse(k);
+            S.mouse_seq = std::max<uint64_t>(S.mouse_seq, k.seq);
+        } else if (const char* f = fields_of(row, 'V')) {
+            ViewRow v;
+            if (!parse_view(f, v)) { reject(field, row, "invalid view record"); return false; }
+            apply_view(v);
+        } else {
+            return true;
+        }
+        consume();
+        inputs_only_late(field, row, "a field edge");
+    }
+    return true;
+}
 } // namespace
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -443,6 +549,7 @@ extern "C" bool gcn_session_active(void) {
 }
 extern "C" bool gcn_session_failed(void) { return S.mode == Mode::Play && S.failed; }
 extern "C" bool gcn_session_finished(void) { return S.mode == Mode::Play && S.finished; }
+extern "C" bool gcn_session_diverged(void) { return S.mode == Mode::Play && S.diverged; }
 extern "C" const char* gcn_session_directory(void) { return S.dir.c_str(); }
 extern "C" GcnSessionStats gcn_session_stats(void) { return S.stats; }
 extern "C" const char* gcn_session_header(const char* key) {
@@ -465,10 +572,13 @@ static void reset_session() {
     S.mouse_seq = 0; S.have_view = false; S.view = {}; S.field = S.cycles = 0;
     S.peeked.clear(); S.has_peek = S.eof = S.truncated = false;
     S.header.clear(); S.media.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
+    S.diverged = S.render_reported = false;
+    S.first_divergence = S.divergent_fields = S.event_resyncs = 0; S.mismatches.clear();
     S.mem1 = {}; S.aram = {}; S.disc_cancel = false; S.stats = {};
     RP = RenderPath{};
     std::lock_guard lock(render_mismatch_mutex);
     render_mismatch = false; render_want.clear(); render_have.clear(); render_detail.clear();
+    render_mismatches = 0;
 }
 
 extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeaderLine* lines, size_t count,
@@ -729,8 +839,10 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         std::fprintf(stderr, "[session-replay] slice recording: writing per-field full block hashes to %s\n", log.c_str());
     }
     if (media) *media = out;
-    std::fprintf(stderr, "[session-replay] playing %s; every field is verified (digest %s)%s\n", S.dir.c_str(),
-                 S.full ? "full" : "slice", S.options.paced_from_field ? "; unpaced and muted until the paced field" : "");
+    std::fprintf(stderr, "[session-replay] playing %s; every field is verified (digest %s)%s%s\n", S.dir.c_str(),
+                 S.full ? "full" : "slice", S.options.paced_from_field ? "; unpaced and muted until the paced field" : "",
+                 S.options.inputs_only ? "; inputs-only: the first divergence is reported once and playback continues"
+                                       : "");
     return true;
 }
 
@@ -772,6 +884,9 @@ extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t fi
                                 "pipeline " + hex64(pipeline) + " at draw " + std::to_string(draw) +
                                     " (field " + std::to_string(field) + ")",
                                 "the recording first drew a different pipeline specialized at this draw");
+                // Inputs-only: a different build's draw stream shifts; keep the
+                // recording's specialized set as of this draw ordinal.
+                if (S.options.inputs_only && RP.usable.insert(t.pipeline)) ++S.stats.render_transitions;
             } else {
                 RP.usable.insert(pipeline);
                 ++S.stats.render_transitions;
@@ -842,11 +957,13 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
         return true;
     }
     if (S.failed || S.finished) return false;
-    if (render_mismatch.load(std::memory_order_acquire)) {
+    if (!S.render_reported && render_mismatch.load(std::memory_order_acquire)) {
         std::lock_guard lock(render_mismatch_mutex);
         diverge(field, {{"render-path", render_want, render_have}}, render_detail);
-        return false;
+        if (!S.options.inputs_only) return false;
+        S.render_reported = true;  // further switches are counted, not reported
     }
+    if (S.options.inputs_only && !inputs_only_catch_up(field)) return false;
     const std::string* r = peek();
     if (!r) { end_of_stream(); return false; }
     if (const char* f = fields_of(*r, 'E')) { (void)f; consume(); finish("end of recording"); return false; }
@@ -859,12 +976,15 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
         return false;
     }
     const char* h = fields_of(*r, 'H');
-    if (!h) return unexpected(field, *r, "a field edge");
+    if (!h) {
+        if (S.options.inputs_only) { reject(field, *r, "unexpected record at a field edge"); return false; }
+        return unexpected(field, *r, "a field edge");
+    }
     unsigned long long rec_field, rec_cycles; uint64_t cpu, dev;
     char mem[64], ar[64]; int used = 0;
     if (std::sscanf(h, "%llu %llu %" SCNx64 " %" SCNx64 " %63s %63s%n", &rec_field, &rec_cycles, &cpu, &dev,
                     mem, ar, &used) != 6) {
-        diverge(field, {{"record", *r, "unparseable"}}, "invalid field record");
+        reject(field, *r, "invalid field record");
         return false;
     }
     std::vector<Part> parts;
@@ -903,10 +1023,12 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
     if (!parts.empty()) {
         diverge(field, parts, "recorded field " + std::to_string(rec_field) + " differs in " +
                 std::to_string(parts.size()) + " part(s)");
-        return false;
+        if (!S.options.inputs_only) return false;
+        ++S.divergent_fields;
+    } else {
+        ++S.verified;
+        S.last_verified_field = field;
     }
-    ++S.verified;
-    S.last_verified_field = field;
     if (S.options.until_field && field >= S.options.until_field) {
         finish("reached --replay-until-field " + std::to_string(S.options.until_field));
         return false;
@@ -933,41 +1055,35 @@ extern "C" bool gcn_session_admit(char tick, uint64_t field, uint64_t cycles, Gc
         if (S.have_input) *input = S.input;
         return false;
     }
-    const std::string* r = peek();
-    const char* f = r ? fields_of(*r, 'I') : nullptr;
-    if (f) {
-        unsigned long long rec_seq, rec_field, rec_cycles; char rec_tick; unsigned connected;
-        char p[4][32];
-        if (std::sscanf(f, "%llu %c %llu %llu %x %31s %31s %31s %31s", &rec_seq, &rec_tick, &rec_field,
-                        &rec_cycles, &connected, p[0], p[1], p[2], p[3]) != 9) {
-            diverge(field, {{"record", *r, "unparseable"}}, "invalid input record");
-            return false;
-        }
-        if (rec_seq < seq) return unexpected(field, *r, "an earlier input admission");
-        if (rec_seq == seq) {
-            if (rec_tick != tick || rec_field != field || rec_cycles != cycles) {
-                char have[96];
-                std::snprintf(have, sizeof have, "%c field %" PRIu64 " cycles %" PRIu64, tick, field, cycles);
-                char want[96];
-                std::snprintf(want, sizeof want, "%c field %llu cycles %llu", rec_tick, rec_field, rec_cycles);
-                diverge(field, {{"input-position", want, have}},
-                        "input admission " + std::to_string(seq) + " happened at a different guest position");
-                return false;
-            }
-            GcnSessionInput next{};
-            next.connected = connected & 15u;
-            for (unsigned i = 0; i < 4; ++i)
-                if (!pad_parse(p[i], next.port[i])) {
-                    diverge(field, {{"record", *r, "unparseable"}}, "invalid pad in input record");
-                    return false;
-                }
+    for (const std::string* r = peek(); r; r = peek()) {
+        const char* f = fields_of(*r, 'I');
+        if (!f) break;
+        InputRow in;
+        if (!parse_input(f, in)) { reject(field, *r, "invalid input record"); return false; }
+        if (in.seq > seq) break;
+        if (in.seq < seq) {
+            if (!S.options.inputs_only) return unexpected(field, *r, "an earlier input admission");
+            const std::string row = *r;  // this build admitted more often: apply late
+            apply_input(in);
             consume();
-            S.input = next;
-            S.have_input = true;
+            inputs_only_late(field, row, "an earlier input admission");
+            continue;
         }
+        if (in.tick != tick || in.field != field || in.cycles != cycles) {
+            char have[96];
+            std::snprintf(have, sizeof have, "%c field %" PRIu64 " cycles %" PRIu64, tick, field, cycles);
+            char want[96];
+            std::snprintf(want, sizeof want, "%c field %llu cycles %llu", in.tick, in.field, in.cycles);
+            diverge(field, {{"input-position", want, have}},
+                    "input admission " + std::to_string(seq) + " happened at a different guest position");
+            if (!S.options.inputs_only) return false;
+        }
+        apply_input(in);
+        consume();
+        break;
     }
     if (S.have_input) *input = S.input;
-    return true;
+    return !S.failed;
 }
 
 extern "C" bool gcn_session_mouse(uint64_t field, uint32_t port, bool* present, GcnSessionMouse* mouse) {
@@ -983,28 +1099,28 @@ extern "C" bool gcn_session_mouse(uint64_t field, uint32_t port, bool* present, 
         }
         return true;
     }
-    if (!S.failed && !S.finished) {
-        const std::string* r = peek();
-        const char* f = r ? fields_of(*r, 'K') : nullptr;
-        if (f) {
-            unsigned long long rec_seq, rec_field; unsigned rec_port, rec_present, yaw, pitch, strafe, lock; int visor;
-            if (std::sscanf(f, "%llu %llu %u %u %x %x %x %d %u", &rec_seq, &rec_field, &rec_port, &rec_present,
-                            &yaw, &pitch, &strafe, &visor, &lock) != 9) {
-                diverge(field, {{"record", *r, "unparseable"}}, "invalid keyboard/mouse record");
-                return false;
-            }
-            if (rec_seq < seq) return unexpected(field, *r, "an earlier keyboard/mouse read");
-            if (rec_seq == seq) {
-                if (rec_port != port || rec_field != field) {
-                    diverge(field, {{"mouse-position", *r, "port " + std::to_string(port) + " field " +
-                                     std::to_string(field)}}, "keyboard/mouse read at a different guest position");
-                    return false;
-                }
-                consume();
-                S.have_mouse[port] = true; S.mouse_present[port] = rec_present != 0;
-                S.mouse[port] = {bits_float(yaw), bits_float(pitch), bits_float(strafe), visor, lock};
-            }
+    for (const std::string* r = !S.failed && !S.finished ? peek() : nullptr; r; r = peek()) {
+        const char* f = fields_of(*r, 'K');
+        if (!f) break;
+        MouseRow k;
+        if (!parse_mouse(f, k)) { reject(field, *r, "invalid keyboard/mouse record"); return false; }
+        if (k.seq > seq) break;
+        if (k.seq < seq) {
+            if (!S.options.inputs_only) return unexpected(field, *r, "an earlier keyboard/mouse read");
+            const std::string row = *r;
+            apply_mouse(k);
+            consume();
+            inputs_only_late(field, row, "an earlier keyboard/mouse read");
+            continue;
         }
+        if (k.port != port || k.field != field) {
+            diverge(field, {{"mouse-position", *r, "port " + std::to_string(port) + " field " +
+                             std::to_string(field)}}, "keyboard/mouse read at a different guest position");
+            if (!S.options.inputs_only) return false;
+        }
+        apply_mouse(k);
+        consume();
+        break;
     }
     *present = S.have_mouse[port] && S.mouse_present[port];
     *mouse = *present ? S.mouse[port] : GcnSessionMouse{};
@@ -1021,21 +1137,23 @@ extern "C" bool gcn_session_view(uint64_t field, GcnSessionView* view) {
         }
         return true;
     }
-    if (!S.failed && !S.finished) {
-        const std::string* r = peek();
-        const char* f = r ? fields_of(*r, 'V') : nullptr;
-        if (f) {
-            unsigned long long rec_field; unsigned mode, width, height;
-            if (std::sscanf(f, "%llu %u %u %u", &rec_field, &mode, &width, &height) != 4 || mode > 2) {
-                diverge(field, {{"record", *r, "unparseable"}}, "invalid view record");
-                return false;
-            }
-            if (rec_field < field) return unexpected(field, *r, "an earlier view change");
-            if (rec_field == field) {
-                consume();
-                S.have_view = true; S.view = {mode, width, height};
-            }
+    for (const std::string* r = !S.failed && !S.finished ? peek() : nullptr; r; r = peek()) {
+        const char* f = fields_of(*r, 'V');
+        if (!f) break;
+        ViewRow v;
+        if (!parse_view(f, v)) { reject(field, *r, "invalid view record"); return false; }
+        if (v.field > field) break;
+        if (v.field < field) {
+            if (!S.options.inputs_only) return unexpected(field, *r, "an earlier view change");
+            const std::string row = *r;
+            apply_view(v);
+            consume();
+            inputs_only_late(field, row, "an earlier view change");
+            continue;
         }
+        apply_view(v);
+        consume();
+        break;
     }
     // Playback forces the recorded framing; the replay window cannot change it.
     *view = S.have_view ? S.view : GcnSessionView{};
@@ -1071,7 +1189,7 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
                      S.stopped ? " (stopped early)" : "");
         return;
     }
-    if (!S.failed && render_mismatch.load(std::memory_order_acquire)) {
+    if (!S.failed && !S.render_reported && render_mismatch.load(std::memory_order_acquire)) {
         std::lock_guard lock(render_mismatch_mutex);
         diverge(S.field, {{"render-path", render_want, render_have}}, render_detail);
     }
@@ -1079,9 +1197,19 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         // The replay process ended (window closed) before the recording did.
         finish("the replay ended before the recording (stopped by the host)");
     }
-    const char* outcome = S.failed ? "diverged" : "complete";
+    // Inputs-only playback that continued past a divergence reports it here.
+    const char* outcome = S.failed ? "diverged" : S.diverged ? "replayed-with-divergence" : "complete";
     std::fprintf(stderr, "[session-replay] %s: fields_verified=%" PRIu64 " last_field=%" PRIu64 "%s%s\n", outcome,
                  S.verified, S.last_verified_field, S.end_reason.empty() ? "" : "; ", S.end_reason.c_str());
+    std::string counts;
+    if (S.options.inputs_only) {
+        for (const auto& [part, count] : S.mismatches)
+            counts += (counts.empty() ? "" : ", ") + ("\"" + part + "\": " + std::to_string(count));
+        std::fprintf(stderr, "[session-replay] inputs-only: divergent_fields=%" PRIu64 " first_divergence_field=%"
+                     PRIu64 " late_events=%" PRIu64 " render_path_mismatches=%" PRIu64 " parts={%s}\n",
+                     S.divergent_fields, S.first_divergence, S.event_resyncs, render_mismatches.load(),
+                     counts.c_str());
+    }
     if (RP.gated)
         std::fprintf(stderr, "[session-replay] renderer path: draws=%" PRIu64 " switches=%" PRIu64 "/%zu "
                      "waits_for_compile=%" PRIu64 "\n", S.stats.render_draws, S.stats.render_transitions,
@@ -1091,10 +1219,18 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"outcome\": \"%s\",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
-                     ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64 "\n}\n",
+                     ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64,
                      json_escape(S.dir).c_str(), outcome, S.verified, S.last_verified_field,
                      S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
                      S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits);
+        if (S.options.inputs_only)
+            std::fprintf(f, ",\n  \"inputs_only\": true,\n  \"fields_replayed\": %" PRIu64 ",\n  \"divergent_fields\": %"
+                         PRIu64 ",\n  \"first_divergence_field\": %s,\n  \"late_events\": %" PRIu64
+                         ",\n  \"render_path_mismatches\": %" PRIu64 ",\n  \"part_mismatches\": {%s}",
+                         S.verified + S.divergent_fields, S.divergent_fields,
+                         S.diverged ? std::to_string(S.first_divergence).c_str() : "null", S.event_resyncs,
+                         render_mismatches.load(), counts.c_str());
+        std::fprintf(f, "\n}\n");
         std::fclose(f);
     }
     if (S.full_log) { std::fclose(S.full_log); S.full_log = nullptr; }
@@ -1103,7 +1239,7 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
 
 extern "C" int gcn_session_exit_code(int host_code) {
     if (S.mode != Mode::Play) return host_code;
-    return S.failed ? 2 : host_code;
+    return S.failed ? 2 : S.diverged && !host_code ? 3 : host_code;
 }
 
 static bool check_line(const GcnSessionHeaderLine& line) {
@@ -1113,6 +1249,14 @@ static bool check_line(const GcnSessionHeaderLine& line) {
     if (recorded && mine == recorded) return true;
     const std::string why = std::string(line.key) + ": " + (line.reason ? line.reason : "different value") +
         " (recorded '" + (recorded ? recorded : "<missing>") + "', this run '" + mine + "')";
+    // Inputs-only playback exists to run the recorded inputs on another build
+    // or mod plan; every other identity line still applies.
+    const bool build_line = !std::strcmp(line.key, "BUILD") || !std::strcmp(line.key, "MODS");
+    if (S.options.inputs_only && build_line) {
+        std::fprintf(stderr, "[session-replay] warning: inputs-only replay on a different %s: %s\n", line.key,
+                     why.c_str());
+        return true;
+    }
     if (line.severity == GCN_SESSION_WARNING) {
         std::fprintf(stderr, "[session-replay] warning: %s\n", why.c_str());
         return true;

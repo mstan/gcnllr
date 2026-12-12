@@ -58,6 +58,9 @@ def main(argv=None):
     replay.add_argument('--until-field',type=int,help='Stop after this field')
     replay.add_argument('--paced-from-field',type=int,help='Unpaced and muted before this field, normal from it')
     replay.add_argument('--verify-full',action='store_true',help='Log full MEM1/ARAM block digests per field')
+    replay.add_argument('--inputs-only',action='store_true',
+        help='Play the recorded inputs on a different build: accept a BUILD/MODS difference with one warning, '
+             'report the first divergence once and continue (exit 3 when it diverged)')
     replay.add_argument('--hidden',action='store_true')
     replay.add_argument('--mute',action='store_true')
     replay.add_argument('--unpaced',action='store_true')
@@ -93,7 +96,7 @@ def main(argv=None):
                 args.disc.resolve() if args.disc else None,args.profile,args.session,
                 until_field=args.until_field,paced_from_field=args.paced_from_field,
                 verify_full=args.verify_full,hidden=args.hidden,mute=args.mute,unpaced=args.unpaced,
-                empty_render_cache=args.empty_render_cache)
+                empty_render_cache=args.empty_render_cache,inputs_only=args.inputs_only)
         except (OSError,ValueError,RuntimeError,KeyError) as error:
             print(f'Replay could not start: {error}',file=sys.stderr);return 1
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')

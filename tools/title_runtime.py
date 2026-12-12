@@ -409,7 +409,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
 def replay_command(executable: Path, ipl: Path, disc: Path | None, profile: Path, device_cache: Path,
                    recording: Path, module: str | None, *, until_field: int | None = None,
                    paced_from_field: int | None = None, verify_full: bool = False, hidden: bool = False,
-                   mute: bool = False, unpaced: bool = False) -> list[str]:
+                   mute: bool = False, unpaced: bool = False, inputs_only: bool = False) -> list[str]:
     """The native replay command: Play's command for the same build and disc,
     playing <recording>/replay instead of recording. No memory card or SRAM
     path is passed (the recorded media are used, volatile) and no debug port."""
@@ -426,6 +426,8 @@ def replay_command(executable: Path, ipl: Path, disc: Path | None, profile: Path
         command.extend(("--replay-paced-from-field", str(paced_from_field)))
     if verify_full:
         command.append("--replay-verify-full")
+    if inputs_only:
+        command.append("--replay-inputs-only")
     if hidden:
         command.append("--hidden")
     if mute:
@@ -454,8 +456,12 @@ def recorded_environment(meta: dict) -> dict[str, str]:
 def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, recording: Path, *,
            until_field: int | None = None, paced_from_field: int | None = None, verify_full: bool = False,
            hidden: bool = False, mute: bool = False, unpaced: bool = False,
-           empty_render_cache: bool = False) -> int:
+           empty_render_cache: bool = False, inputs_only: bool = False) -> int:
     """Replay one recorded Gameplay Diagnostics session and verify every field.
+
+    inputs_only plays the recorded inputs on a different build (another
+    executable or mod plan): the first divergence is reported once, playback
+    continues and replay-result.json counts divergent parts (exit 3).
 
     Staging matches Play (verified build closure, original IPL and disc, the
     title's recipe seed) but in a new profile directory, never the recording
@@ -516,7 +522,7 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
         command = replay_command(executable, original, disc, profile, device_cache, recording,
                                  inputs.get("module", {}).get("path"), until_field=until_field,
                                  paced_from_field=paced_from_field, verify_full=verify_full,
-                                 hidden=hidden, mute=mute, unpaced=unpaced)
+                                 hidden=hidden, mute=mute, unpaced=unpaced, inputs_only=inputs_only)
         from common import environment, write_json
         env = environment(out, playback=not mute)
         for variable in (*REPLAY_ENVIRONMENT, "GCNLLR_PIPELINE_CACHE_SEED", "GCNLLR_CONTROLLER_PROFILE",

@@ -1753,6 +1753,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i],"--session-record") && i+1<argc && !session.record) session.record=argv[++i];
         else if (!strcmp(argv[i],"--session-replay") && i+1<argc && !session.replay) session.replay=argv[++i];
         else if (!strcmp(argv[i],"--replay-verify-full")) session.options.verify_full=true;
+        else if (!strcmp(argv[i],"--replay-inputs-only")) session.options.inputs_only=true;
         else if ((!strcmp(argv[i],"--replay-until-field") || !strcmp(argv[i],"--replay-paced-from-field")) && i+1<argc) {
             const bool until=!strcmp(argv[i],"--replay-until-field");
             char* end;const char* text=argv[++i];unsigned long long value=strtoull(text,&end,10);
@@ -1786,7 +1787,7 @@ int main(int argc, char** argv) {
             const unsigned slot=!strcmp(argv[i],"--card-b");card_paths[slot]=argv[++i];
         }
         else if (!strcmp(argv[i],"--graphics") && i+2<argc) {data=argv[++i];cache=argv[++i];}
-        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--hold-for-query] [--dispatch-limit N] [--guest-seconds N] [--session-record DIR | --session-replay DIR [--replay-until-field N] [--replay-paced-from-field N]] [--replay-verify-full]\n");return 2;}
+        else {fprintf(stderr,"usage: gcnllr-native-reset IPL.bin [--boot|--play|--menu] [--show-bios] [--disc ISO] [--module ABSOLUTE_NATIVE_LIBRARY] [--graphics DATA CACHE] [--sram FILE] [--card-a FILE] [--card-b FILE] [--hidden] [--mute] [--unpaced] [--debug-port PORT] [--start-paused] [--hold-for-query] [--dispatch-limit N] [--guest-seconds N] [--session-record DIR | --session-replay DIR [--replay-until-field N] [--replay-paced-from-field N]] [--replay-verify-full] [--replay-inputs-only]\n");return 2;}
     }
     if ((start_paused || hold_for_query) && !debug_port) return 2;
     if (menu && (play || disc || !data || !cache)) {
@@ -1834,7 +1835,8 @@ int main(int argc, char** argv) {
     if(netplay_args[0]) {session_netplay=netplay_args;session_blank_card=netplay_blank_card;}
 #endif
     if((session.record && session.replay) || (session.replay && (!play || !disc)) ||
-       ((session.options.until_field || session.options.paced_from_field) && !session.replay)) {
+       ((session.options.until_field || session.options.paced_from_field || session.options.inputs_only) &&
+        !session.replay)) {
         fprintf(stderr,"[session] --session-replay needs a --play disc session and excludes --session-record; replay options need --session-replay\n");
         return 2;
     }
