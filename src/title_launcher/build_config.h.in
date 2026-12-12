@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <array>
+
+struct TitleModSpec { const char* id; const char* name; const char* description; };
+inline constexpr std::array<TitleModSpec, @GCN_TITLE_mod_count@> title_mods{{
+@GCN_TITLE_mod_rows@}};
 
 inline constexpr char title_name[]="@GCN_TITLE_name@";
 inline constexpr char profile_name[]="@GCN_TITLE_profile_name@";

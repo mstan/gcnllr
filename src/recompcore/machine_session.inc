@@ -136,7 +136,7 @@ SESSION_OPTIONAL static bool session_debug_admit(GcnNativeMachine* m,GcnSessionI
     return admit_pads(m,'D',input);
 }
 
-/* ── Test-only scripted host input (GCNLLR_TEST_INPUT_SCRIPT) ─────────────
+/* ── Scripted host input (GCNLLR_TEST_INPUT_SCRIPT) ───────────────────────
  * Replaces the host controller source for automated hidden runs: the script
  * advances one step per field at the field edge and feeds the same F
  * admission as a physical controller. Commands, one per line ('#' comments):
@@ -149,10 +149,11 @@ SESSION_OPTIONAL static bool session_debug_admit(GcnNativeMachine* m,GcnSessionI
  *   chaos PORTMASK FIELDS SEED       varied sticks/buttons, new pattern every 6 fields
  *   watch ADDR                       log changes of a guest byte (bounded)
  *   mark TEXT                        log TEXT with the field
+ *   portrait ID X Y WIDTH HEIGHT     mod media crop in 1280x960 coordinates
  *   quit                             stop the machine at this field edge
  * Numbers accept 0x hex. Logs are bounded to 512 lines. */
 enum { SCRIPT_CONNECT, SCRIPT_HOLD, SCRIPT_RELEASE, SCRIPT_WAIT, SCRIPT_UNTIL, SCRIPT_MASH,
-       SCRIPT_CHAOS, SCRIPT_WATCH, SCRIPT_MARK, SCRIPT_QUIT };
+       SCRIPT_CHAOS, SCRIPT_WATCH, SCRIPT_MARK, SCRIPT_QUIT, SCRIPT_PORTRAIT };
 typedef struct GcnSessionScriptOp {
     u8 kind,port;
     u16 buttons;
@@ -225,6 +226,12 @@ static GcnSessionScript* session_script_open(const char* path) {
         else if(!strcmp(k,"chaos") && words==4) {op.kind=SCRIPT_CHAOS;op.value=v[0]&15u;op.count=v[1];op.seed=v[2];}
         else if(!strcmp(k,"watch") && words==2) {op.kind=SCRIPT_WATCH;op.address=v[0];}
         else if(text && words>=2) {op.kind=SCRIPT_MARK;snprintf(op.text,sizeof op.text,"%s",word[1]);}
+        else if(!strcmp(k,"portrait") && words==6 && v[0]<256 &&
+                v[1]<1280 && v[2]<960 && v[3]>0 && v[3]<=1280-v[1] &&
+                v[4]>0 && v[4]<=960-v[2]) {
+            op.kind=SCRIPT_PORTRAIT; op.value=v[0]; op.address=(v[1]<<16)|v[2];
+            op.seed=(v[3]<<16)|v[4];
+        }
         else if(!strcmp(k,"quit") && words==1) op.kind=SCRIPT_QUIT;
         else {ok=false;break;}
         if(s->count==capacity) {
@@ -292,6 +299,44 @@ static void session_script_field(GcnNativeMachine* m) {
             }
             break;
         case SCRIPT_MARK:script_log(s,"mark %s",op->text);break;
+        case SCRIPT_PORTRAIT: {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+            if(!getenv("GCNLLR_PREPARE_MEDIA")) {m->failed=true;return;}
+            if(!s->remaining) {
+                if(!gcnllr_native_gx_request_present()){m->failed=true;return;}
+                s->remaining=1;
+                return;
+            }
+            const u8* pixels=NULL;u32 width=0,height=0;
+            if(!gcnllr_native_gx_take_present(&pixels,&width,&height))return;
+            if(!pixels || !width || !height || width>16384 || height>16384){m->failed=true;return;}
+            char filename[48];
+            snprintf(filename,sizeof filename,"portrait-%u.rgb",op->value);
+            FILE* f=fopen(filename,"wb");
+            if(!f){m->failed=true;return;}
+            /* Frame coordinates are in a 1280x960 reference viewport. Average
+             * each footprint to keep small details when making menu artwork. */
+            for(unsigned y=0;y<150;y++) {
+                u8 row[160*3];
+                unsigned top=((op->address&65535)*150+y*(op->seed&65535))*height/(960*150);
+                unsigned bottom=((op->address&65535)*150+(y+1)*(op->seed&65535))*height/(960*150);
+                for(unsigned x=0;x<160;x++) {
+                    unsigned left=((op->address>>16)*160+x*(op->seed>>16))*width/(1280*160);
+                    unsigned right=((op->address>>16)*160+(x+1)*(op->seed>>16))*width/(1280*160);
+                    unsigned sums[3]={0},n=0;
+                    for(unsigned j=top;j==top || j<bottom;j++)
+                        for(unsigned i=left;i==left || i<right;i++,n++)
+                            for(unsigned k=0;k<3;k++)sums[k]+=pixels[4*(j*width+i)+k];
+                    for(unsigned k=0;k<3;k++)row[x*3+k]=(u8)(sums[k]/n);
+                }
+                if(fwrite(row,1,sizeof row,f)!=sizeof row){m->failed=true;break;}
+            }
+            if(fclose(f))m->failed=true;
+#else
+            m->failed=true;
+#endif
+            break;
+        }
         case SCRIPT_QUIT:
             script_log(s,"quit");
             m->quit=true;
@@ -311,6 +356,7 @@ static void session_script_field(GcnNativeMachine* m) {
             if(reached) {script_log(s,"%s %08X == %02X",name,op->address,op->value);break;}
             if(s->remaining==0) {
                 script_log(s,"%s %08X timed out (byte %02X, wanted %02X)",name,op->address,value,op->value);
+                if(getenv("GCNLLR_PREPARE_MEDIA")) {m->failed=true;return;}
                 if(op->kind==SCRIPT_MASH)s->input.port[op->port].buttons=0;
                 break;
             }
@@ -716,10 +762,10 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
         "different disc image (game id, revision or size); the full SHA-256 is checked from disc.sha256"};
     snprintf(a->bios,sizeof a->bios,"%s",gcn_native_firmware_ipl_hash());
     lines[n++]=(GcnSessionHeaderLine){"BIOS",a->bios,GCN_SESSION_REQUIRED,"different IPL image"};
-    /* Runtime mod plans and overlays are fingerprinted here once the engine
-     * loads them. Title hooks and in-memory image patches compiled into the
-     * build are covered by BUILD. */
-    lines[n++]=(GcnSessionHeaderLine){"MODS","none",GCN_SESSION_REQUIRED,"different runtime mod plan"};
+    /* The launcher sorts enabled title IDs. Compiled hooks are covered by BUILD. */
+    const char* title_mods=getenv("GCNLLR_TITLE_MODS");
+    lines[n++]=(GcnSessionHeaderLine){"MODS",title_mods && *title_mods ? title_mods : "none",
+        GCN_SESSION_REQUIRED,"different runtime mod plan"};
     lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X R D",GCN_SESSION_REQUIRED,
         "different replay record layout"};
     lines[n++]=(GcnSessionHeaderLine){"STATE",GCN_SESSION_STATE_LAYOUT,GCN_SESSION_REQUIRED,

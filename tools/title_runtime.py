@@ -85,7 +85,7 @@ REPLAY_CACHE_PREFIX = "render-cache"
 # their effect is in the recorded inputs.
 REPLAY_ENVIRONMENT = ("GCNLLR_EFB_SCALE", "GCNLLR_DISPLAY_PIXEL_ASPECT", "GCNLLR_DISPLAY_FILL_WINDOW",
                       "GCNLLR_DISPLAY_ASPECT", "GCNLLR_KEYBOARD_MOUSE", "GCNLLR_FRAME_INTERPOLATION",
-                      "GCNLLR_NETPLAY_ASPECT", "GCN_WINDOW_TITLE")
+                      "GCNLLR_NETPLAY_ASPECT", "GCN_WINDOW_TITLE", "GCNLLR_TITLE_MODS")
 
 
 def _is_link(path: Path) -> bool:
@@ -255,9 +255,55 @@ def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict 
         write(seed, rows)
     return seed
 
+def prepare_title_media(profile, session, inputs, original, disc, device_cache, env, enabled):
+    """Render optional menu art once from the verified disc, without player media."""
+    import tempfile
+    env.pop("GCNLLR_PREPARE_MEDIA", None)
+    env.pop("GCNLLR_MEDIA_VARIANT", None)
+    base_command = [inputs["executable"]["path"], str(original), "--play", "--disc", str(disc),
+                    "--graphics", ".", str(device_cache)]
+    if "module" in inputs:
+        base_command.extend(("--module", inputs["module"]["path"]))
+    for spec in PROFILE["application"].get("mods", ()):
+        if spec["id"] not in enabled:
+            continue
+        for recipe in spec.get("media", ()):
+            script = "\n".join(recipe["inputs"]) + "\nquit\n"
+            variant = str(recipe.get("variant", ""))
+            key = hashlib.sha256((PROFILE["disc_sha256"] + spec["id"] + variant + script).encode()).hexdigest()[:24]
+            cache = profile / "mod-media" / key
+            files = [f"portrait-{int(line.split()[1])}.rgb" for line in recipe["inputs"]
+                     if line.startswith("portrait ")]
+            def ready(path):
+                return files and all((path / f).is_file() and (path / f).stat().st_size == 72000 for f in files)
+            if not ready(cache):
+                with tempfile.TemporaryDirectory(dir=session) as temp:
+                    folder = Path(temp)
+                    (folder / "inputs.txt").write_text(script, encoding="ascii")
+                    prep = {k:v for k,v in env.items() if not k.startswith(
+                        ("GCNLLR_TEST_", "GCNLLR_DISPLAY_", "GCNLLR_NETPLAY_", "GCNLLR_TITLE_MODS"))}
+                    prep.update(GCNLLR_PREPARE_MEDIA=spec["id"], GCNLLR_MEDIA_VARIANT=variant, GCNLLR_TEST_INPUT_SCRIPT="inputs.txt",
+                                GCNLLR_TEST_CAPTURE_PRESENT="1", GCNLLR_RENDER_HIDDEN="1",
+                                GCNLLR_EFB_SCALE="2", GCNLLR_FRAME_INTERPOLATION="0",
+                                GCNLLR_SESSION_DIRECTORY=temp, SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",
+                                GCNLLR_INTERPRETER_MANIFEST=str(folder / "interpreter.jsonl"))
+                    with (session / f"media-{key}.log").open("wb") as log:
+                        code = subprocess.run([*base_command, "--hidden", "--mute", "--unpaced"], cwd=folder, env=prep,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            stdout=log, stderr=subprocess.STDOUT).returncode
+                    if code or not ready(folder):
+                        raise RuntimeError(f"Could not prepare menu pictures for {spec['name']}.")
+                    cache.mkdir(parents=True, exist_ok=True)
+                    for f in files:
+                        (folder / f).replace(cache / f)
+            for f in files:
+                shutil.copyfile(cache / f, session / f)
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
+                    title_mods=(),
                     interpolation_fps: int = 0, netplay: list[str] | None = None,
                     widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
@@ -266,6 +312,12 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     from common import environment, write_json
 
     module = receipt.get("native_module")
+    declared = {mod["id"] for mod in PROFILE["application"].get("mods", ())}
+    enabled = sorted(set(title_mods))
+    if any(key not in declared or not re.fullmatch(r"title\.[a-z0-9][a-z0-9.-]{0,40}", key)
+           for key in enabled):
+        raise ValueError("Unknown title mod for this game.")
+    switches = ",".join(enabled)
     widescreen = fit_to_screen and PROFILE['application'].get('widescreen',False) and not netplay
     fixed_aspect = widescreen and widescreen_aspect != "fit"
     if interpolation_fps or netplay or fixed_aspect or keyboard_mouse:
@@ -317,6 +369,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
         if "module" in inputs:
             hashes.append(inputs["module"]["sha256"])
+        if switches:
+            hashes.append("title-mods=" + switches)
         identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
         if features.get("netplay_input_replay"):
             if netplay_input is not None:
@@ -348,6 +402,9 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    env.pop("GCNLLR_TITLE_MODS", None)
+    if switches:
+        env["GCNLLR_TITLE_MODS"] = switches
     env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
     env.pop("GCNLLR_PIPELINE_CACHE_SEED", None)
     if seed is not None:
@@ -356,6 +413,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
     # Exit records (hitches.json, frame-costs.json) name the session explicitly.
     env["GCNLLR_SESSION_DIRECTORY"] = str(out)
+    prepare_title_media(profile, out, inputs, original, disc, device_cache, env, enabled)
     prefetch=PROFILE["application"].get("prefetch_plan")
     if prefetch:env["GCNLLR_DISC_PREFETCH_PLAN"]=str(ROOT/prefetch)
     if efb_scale is not None:
@@ -392,6 +450,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     write_json(out / "session.json", {"build": inputs, "command": command,
                                      "replay_environment": {name: env[name] for name in REPLAY_ENVIRONMENT
                                                             if name in env},
+                                     "title_mods": enabled,
                                      "debug_port": port, "fit_to_screen": widescreen and not fixed_aspect,
                                      "widescreen_aspect": widescreen_aspect if widescreen else "off",
                                      "keyboard_mouse": bool(keyboard_mouse),
@@ -419,6 +478,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
+         title_mods=(),
          interpolation_fps: int | None = None, netplay: list[str] | None = None,
          widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
          keyboard_mouse: str | None = None, cards: list[str] | None = None,
@@ -460,6 +520,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
                 code = play_recompcore(work, receipt, bios, disc, profile, session, port,
                                        background=background, diagnostics=diagnostics,
                                        fit_to_screen=fit_to_screen, efb_scale=efb_scale,
+                                       title_mods=title_mods,
                                        interpolation_fps=interpolation_fps, netplay=netplay,
                                        widescreen_aspect=widescreen_aspect,
                                        netplay_aspect=netplay_aspect,
@@ -616,6 +677,8 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
         env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
         env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
         env["GCNLLR_SESSION_DIRECTORY"] = str(out)
+        prepare_title_media(profile, out, inputs, original, disc, device_cache, env,
+                            env.get("GCNLLR_TITLE_MODS", "").split(","))
         env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
         env["GCNLLR_NATIVE_CAPTURE"] = "1"
         env["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0" if hidden else "1"
