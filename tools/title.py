@@ -46,6 +46,8 @@ def main(argv=None):
     play.add_argument('--cards',nargs=2)
     play.add_argument('--netplay',nargs=6)
     play.add_argument('--netplay-aspect',choices=('4:3','16:9','21:9','32:9'),default='16:9')
+    play.add_argument('--no-recipe-seed',action='store_true',
+        help='Start without the title graphics recipe seed (cold renderer cache checks)')
     replay=sub.add_parser('replay',help='Replay a recorded Gameplay Diagnostics session and verify every field')
     replay.add_argument('--session',type=Path,required=True,help='A Play session directory holding replay/')
     replay.add_argument('--work-root',type=Path,required=True)
@@ -101,6 +103,7 @@ def main(argv=None):
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
         keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,
-        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect)
+        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect,
+        recipe_seed=not args.no_recipe_seed)
 
 if __name__=='__main__':raise SystemExit(main())

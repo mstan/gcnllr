@@ -191,7 +191,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     interpolation_fps: int = 0, netplay: list[str] | None = None,
                     widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
-                    netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
+                    netplay_input: Path | None = None, netplay_blank_card: bool = False,
+                    recipe_seed: bool = True) -> int:
     from common import environment, write_json
 
     module = receipt.get("native_module")
@@ -233,10 +234,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     retain_legacy_device_cache(device_cache)
     executable = Path(inputs["executable"]["path"])
     recipe_inputs = host.get("renderer_recipe_abi_inputs") or {}
-    seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"),
-                               variant=recipe_inputs.get("variant"),
-                               known_variants=host.get("renderer_recipe_variants"),
-                               portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
+    # Without the seed, a new profile starts with an empty renderer cache.
+    seed = None if not recipe_seed else pipeline_cache_seed(
+        executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"), variant=recipe_inputs.get("variant"),
+        known_variants=host.get("renderer_recipe_variants"),
+        portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
@@ -350,7 +352,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          interpolation_fps: int | None = None, netplay: list[str] | None = None,
          widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
          keyboard_mouse: str | None = None, cards: list[str] | None = None,
-         netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
+         netplay_input: Path | None = None, netplay_blank_card: bool = False, recipe_seed: bool = True) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
@@ -392,7 +394,8 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
                                        widescreen_aspect=widescreen_aspect,
                                        netplay_aspect=netplay_aspect,
                                        keyboard_mouse=keyboard_mouse, cards=cards,
-                                       netplay_input=netplay_input, netplay_blank_card=netplay_blank_card)
+                                       netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,
+                                       recipe_seed=recipe_seed)
             else:
                 raise ValueError("Build the native player runtime before playing.")
             if code:

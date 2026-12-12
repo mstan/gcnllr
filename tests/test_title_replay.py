@@ -61,6 +61,19 @@ class TitleEntryTests(unittest.TestCase):
         self.assertEqual(kwargs, {"until_field": 10, "paced_from_field": 5, "verify_full": True, "hidden": True,
                                   "mute": True, "unpaced": True, "empty_render_cache": True})
 
+    def test_play_records_by_default_and_can_start_without_the_recipe_seed(self):
+        with tempfile.TemporaryDirectory() as root:
+            title_json = Path(root) / "title.json"
+            title_json.write_text(json.dumps(PROFILE), encoding="utf-8")
+            base = ["--title", str(title_json), "play", "--work-root", "W", "--bios", "B", "--profile", "P"]
+            with patch.object(title_runtime, "play", return_value=0) as play:
+                title.main(base)
+                self.assertTrue(play.call_args.kwargs["diagnostics"])
+                self.assertTrue(play.call_args.kwargs["recipe_seed"])
+                title.main(base + ["--no-recipe-seed", "--no-diagnostics"])
+                self.assertFalse(play.call_args.kwargs["diagnostics"])
+                self.assertFalse(play.call_args.kwargs["recipe_seed"])
+
     def test_replay_start_errors_are_reported(self):
         with tempfile.TemporaryDirectory() as root:
             title_json = Path(root) / "title.json"

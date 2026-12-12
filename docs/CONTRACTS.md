@@ -292,6 +292,8 @@ It is host-only observation: guest execution is identical with it on or off.
   `P/sessions/replay-<id>/` (`run.log`, `hitches.json`, `frame-costs.json`,
   `replay-result.json`, `replay-divergence.json`) and returns the runtime's
   exit code.
+  `title.py play --no-recipe-seed` starts without the title's recipe seed
+  (with a new profile, an empty renderer cache) for cold-cache checks.
 - Retention: each Play keeps the recorder's files (`session.replay`,
   `session.replay.state`, `disc.sha256`) of the newest 20 earlier Play
   sessions while they total at most 2 GiB, whichever limit is reached first,
