@@ -11,6 +11,7 @@ Exactness rules:
   programs they run (cc1, cc1plus, as) plus their version text, not mtimes,
   for the compilers the build tree uses: an existing tree's CMakeCache.txt
   compilers, which must match the current toolchain, else the new tree's.
+- The size bound is also written to the cache directory's own ccache.conf.
 - Generated guest code (the firmware and apploader chunk libraries and the
   function-native executable sources) is hashed with CCACHE_BASEDIR set to the work root, so
   work-root paths become relative and other work roots hit. Those units use no
@@ -157,6 +158,23 @@ def require_launcher(env):
     return launcher
 
 
+def write_cache_limit(launcher, directory, max_size, env):
+    """Record the size bound in the cache directory's own ccache.conf, so
+    `ccache -s` on that directory and builds that open it without the option
+    apply the same limit. Only that file is written, never a user or system
+    ccache configuration."""
+    config = Path(directory) / "ccache.conf"
+    scoped = {name: value for name, value in env.items() if not name.upper().startswith("CCACHE_")}
+    scoped.update(CCACHE_DIR=str(directory), CCACHE_CONFIGPATH=str(config))
+    try:
+        subprocess.run([launcher, "--set-config", "max_size=" + max_size], capture_output=True, text=True,
+                       env=scoped, check=True)
+    except subprocess.CalledProcessError as error:
+        raise ObjectCacheError(f"Cannot record the object cache size {max_size} in {config}: "
+                               f"{(error.stderr or error.stdout or '').strip()}") from error
+    return config
+
+
 def prepare(cache, env, work, stats_log, cmake_cache=None):
     """Environment and CMake arguments for one cached build step.
 
@@ -170,6 +188,7 @@ def prepare(cache, env, work, stats_log, cmake_cache=None):
     directory.mkdir(parents=True, exist_ok=True)
     compilers = tree_compilers(env, cmake_cache)
     identity = compiler_identity(env, compilers)
+    config = write_cache_limit(launcher, directory, cache["max_size"], env)
     stats_log = Path(stats_log)
     stats_log.parent.mkdir(parents=True, exist_ok=True)
     stats_log.write_text("", encoding="utf-8")
@@ -185,6 +204,7 @@ def prepare(cache, env, work, stats_log, cmake_cache=None):
     record = {"directory": str(directory), "max_size": cache["max_size"], "launcher": launcher_path,
               "version": version, "compiler_identity": identity, "stats_log": str(stats_log),
               "compilers": {variable: Path(path).as_posix() for variable, path in compilers.items()},
+              "config": config.as_posix(),
               "guest_base_dir": Path(work).resolve().as_posix()}
     return env, arguments, record
 

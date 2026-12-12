@@ -56,7 +56,10 @@ driver, and is never shipped.
 every C/C++ compile of the native application, its firmware static library
 and the launcher through ccache with one cache directory that other work
 roots and builds share. `--object-cache-size` / `GCNLLR_OBJECT_CACHE_SIZE`
-bound it (default 20G; ccache evicts the oldest objects). The command line
+bound it (default 20G; ccache evicts the oldest objects). The bound is also
+written to the cache directory's own `ccache.conf`, so `ccache -s` on that
+directory and builds that open it without the option apply the same limit; no
+user or system ccache configuration is touched. The command line
 wins over the environment. `tools/recompcore_build.py` accepts the same
 options; the block-native producer receives them through the environment.
 Without the option nothing changes: no compiler launcher, no ccache settings,

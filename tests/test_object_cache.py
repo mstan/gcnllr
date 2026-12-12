@@ -86,6 +86,29 @@ class ObjectCache(unittest.TestCase):
         self.assertEqual(record["max_size"], "12G")
         self.assertEqual(env["CCACHE_DIR"], "inherited")  # the caller's environment is untouched
 
+    def test_size_bound_is_written_to_the_cache_directory_only(self):
+        cache = {"directory": self.root / "objects", "max_size": "12G"}
+        env = {"PATH": "bin", "CC": "gcc", "CXX": "g++", "CCACHE_CONFIGPATH": "C:/Users/me/ccache.conf"}
+        with (patch("shutil.which", return_value="C:/tools/ccache.exe"),
+              patch.object(object_cache, "compiler_identity", return_value="ab" * 32),
+              patch("subprocess.run", return_value=completed("ccache version 4.10.2\n")) as run):
+            _, _, record = object_cache.prepare(cache, env, self.root / "work", self.root / "stats.log")
+        config = self.root / "objects" / "ccache.conf"
+        calls = [call for call in run.call_args_list if "--set-config" in call.args[0]]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args[0], ["C:/tools/ccache.exe", "--set-config", "max_size=12G"])
+        scoped = calls[0].kwargs["env"]
+        self.assertEqual(scoped["CCACHE_DIR"], str(self.root / "objects"))
+        # Never the user's configuration, even when the caller names one.
+        self.assertEqual(scoped["CCACHE_CONFIGPATH"], str(config))
+        self.assertEqual(record["config"], config.as_posix())
+        failure = subprocess.CalledProcessError(1, [], stderr="invalid size")
+        with (patch("shutil.which", return_value="C:/tools/ccache.exe"),
+              patch.object(object_cache, "compiler_identity", return_value="ab" * 32),
+              patch("subprocess.run", side_effect=failure)):
+            with self.assertRaisesRegex(object_cache.ObjectCacheError, "invalid size"):
+                object_cache.prepare(cache, env, self.root / "work", self.root / "stats.log")
+
     def toolchains(self):
         """Two installed gcc toolchains with different compiler contents."""
         roots = {}
