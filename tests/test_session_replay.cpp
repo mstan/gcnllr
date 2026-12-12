@@ -730,12 +730,71 @@ int main(int argc, char** argv) {
         CHECK(result_has(work / "reports-inputs-stopped", "\"reached_end\": false"));
     }
 
+    // 14. Identity placeholders never match. A build or disc identity one side
+    // could not compute is refused by strict playback, even against another
+    // unavailable one; inputs-only warns for BUILD as for any other build.
+    {
+        const fs::path rec = work / "identity-unavailable";
+        record(rec, 30, GcnSessionOptions{}, &media.media, GCN_SESSION_UNAVAILABLE);
+        CHECK(read_text(rec / "session.replay").find("\nBUILD unavailable\n") != std::string::npos);
+        const Replay both = replay(rec, work / "reports-identity-both", GCN_SESSION_UNAVAILABLE);
+        CHECK(both.code == 2 && both.failed && both.fields == 0);
+        CHECK(result_has(work / "reports-identity-both", "\"outcome\": \"refused\""));
+        CHECK(result_has(work / "reports-identity-both", "identity unavailable"));
+        const Replay mine = replay(base, work / "reports-identity-mine", GCN_SESSION_UNAVAILABLE);
+        CHECK(mine.code == 2 && mine.failed && mine.fields == 0);
+        GcnSessionOptions io{}; io.inputs_only = true;
+        const Replay warned = replay(rec, work / "reports-identity-inputs", GCN_SESSION_UNAVAILABLE, "Test GPU 1", io);
+        CHECK(warned.code == 0 && warned.finished && warned.fields == 30);
+        // A GPU that could not be identified warns only.
+        const Replay gpu = replay(base, work / "reports-identity-gpu", "1.0 engine", GCN_SESSION_UNAVAILABLE, {}, 0, 20);
+        CHECK(gpu.code == GCN_SESSION_EXIT_INCOMPLETE && !gpu.failed);
+        // ROM: unavailable on both sides is refused, in inputs-only playback too.
+        auto rom_lines = [](const char* rom) {
+            static std::string value;
+            value = rom;
+            return std::vector<GcnSessionHeaderLine>{
+                {"BUILD", "1.0 engine", GCN_SESSION_REQUIRED, "different build"},
+                {"ROM", value.c_str(), GCN_SESSION_REQUIRED, "different disc image"}};
+        };
+        const fs::path rom_rec = work / "identity-rom";
+        {
+            const auto lines = rom_lines(GCN_SESSION_UNAVAILABLE);
+            GcnSessionOptions o{};
+            REQUIRE(gcn_session_record_begin(rom_rec.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+            gcn_session_close(0, 0);
+        }
+        for (const bool inputs : {false, true}) {
+            const auto lines = rom_lines(GCN_SESSION_UNAVAILABLE);
+            GcnSessionOptions o{}; o.inputs_only = inputs;
+            const std::string reports = (work / (inputs ? "reports-rom-inputs" : "reports-rom")).string();
+            fs::create_directories(reports); o.report_directory = reports.c_str();
+            CHECK(!gcn_session_replay_begin(rom_rec.string().c_str(), lines.data(), lines.size(), &o, nullptr));
+            gcn_session_close(0, 0);
+            CHECK(gcn_session_exit_code(0) == 2);
+        }
+        // The disc identity reads the header through a UTF-8 path.
+        const fs::path disc = work / fs::path(u8"d\u00edsc-\u65e5\u672c.iso");
+        {
+            std::ofstream out(disc, std::ios::binary);
+            out.write("GALE01\0\2", 8);
+            for (int i = 0; i < 4088; ++i) out.put(char(i));
+        }
+        const auto u8 = disc.u8string();
+        const std::string disc_utf8(u8.begin(), u8.end());
+        char rom[64];
+        CHECK(gcn_session_disc_identity(disc_utf8.c_str(), rom, sizeof rom) && !std::strcmp(rom, "GALE01 rev2 4096"));
+        CHECK(!gcn_session_disc_identity((disc_utf8 + ".missing").c_str(), rom, sizeof rom));
+        char build[96];
+        CHECK(gcn_session_build_identity(nullptr, build, sizeof build) && std::strlen(build) == 21);
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
               "identity reasons, truncated tail, overlong line, until/paced, full digest, cap, blocked writer, disc identity, "
               "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
-              "(refused, corrupt, diverged, incomplete, host failure)");
+              "(refused, corrupt, diverged, incomplete, host failure), unavailable identities");
     return 0;
 }

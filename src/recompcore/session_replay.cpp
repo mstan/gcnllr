@@ -34,6 +34,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace {
@@ -56,12 +58,19 @@ std::string utf8(const fs::path& path) {
     const auto text = path.u8string();
     return std::string(text.begin(), text.end());
 }
+// Paths are UTF-8. On Windows a path that is not valid UTF-8 (an ANSI
+// command line, as the runtime's own disc mount reads it) opens through the
+// narrow API instead, so the session sees the same file the runtime opened.
 std::FILE* open_file(const std::string& path, const char* mode) {
 #ifdef _WIN32
+    std::FILE* f = nullptr;
     try {
         const std::wstring wide(mode, mode + std::strlen(mode));
-        return _wfopen(from_utf8(path).c_str(), wide.c_str());
-    } catch (...) { return nullptr; }
+        f = _wfopen(from_utf8(path).c_str(), wide.c_str());
+    } catch (...) { f = nullptr; }
+    if (!f && std::any_of(path.begin(), path.end(), [](char c) { return uint8_t(c) >= 0x80; }))
+        f = std::fopen(path.c_str(), mode);
+    return f;
 #else
     return std::fopen(path.c_str(), mode);
 #endif
@@ -1322,8 +1331,14 @@ static bool check_line(const GcnSessionHeaderLine& line, std::string* refusal) {
     if (!line.key || line.severity == GCN_SESSION_INFO) return true;
     const char* recorded = gcn_session_header(line.key);
     const std::string mine = line.value ? line.value : "";
-    if (recorded && mine == recorded) return true;
-    const std::string why = std::string(line.key) + ": " + (line.reason ? line.reason : "different value") +
+    // An identity one side could not compute never matches, not even another
+    // unavailable one: strict playback cannot verify it and refuses.
+    const bool unavailable = mine == GCN_SESSION_UNAVAILABLE ||
+                             (recorded && !std::strcmp(recorded, GCN_SESSION_UNAVAILABLE));
+    if (recorded && mine == recorded && !unavailable) return true;
+    const std::string what = unavailable ? std::string("identity unavailable; a replay cannot verify it")
+                                         : std::string(line.reason ? line.reason : "different value");
+    const std::string why = std::string(line.key) + ": " + what +
         " (recorded '" + (recorded ? recorded : "<missing>") + "', this run '" + mine + "')";
     // Inputs-only playback exists to run the recorded inputs on another build
     // or mod plan; every other identity line still applies.
@@ -1394,10 +1409,21 @@ extern "C" bool gcn_session_build_identity(const char* module_path, char* out, s
     if (!length || length >= wide.size()) return false;
     wide.resize(length);
     exe = utf8(fs::path(wide));
+#elif defined(__APPLE__)
+    uint32_t length = 0;
+    (void)_NSGetExecutablePath(nullptr, &length);  // reports the size needed
+    std::string path(size_t(length) + 1, '\0');
+    if (!length || _NSGetExecutablePath(path.data(), &length) != 0) return false;
+    path.resize(std::strlen(path.c_str()));
+    std::error_code error;
+    const fs::path resolved = fs::weakly_canonical(fs::path(path), error);  // follow links, as /proc/self/exe does
+    exe = error ? path : utf8(resolved);
 #else
+    // Linux and other /proc hosts. Elsewhere the identity is unavailable and
+    // strict playback refuses rather than trusting a placeholder.
     std::error_code error;
     exe = utf8(fs::read_symlink("/proc/self/exe", error));
-    if (error) return false;
+    if (error || exe.empty()) return false;
 #endif
     uint64_t exe_hash = 0, module_hash = 0;
     if (!file_identity(exe, exe_hash)) return false;
@@ -1407,6 +1433,28 @@ extern "C" bool gcn_session_build_identity(const char* module_path, char* out, s
     else
         std::snprintf(out, size, "%016" PRIx64 " none", exe_hash);
     return true;
+}
+
+extern "C" bool gcn_session_disc_identity(const char* disc, char* out, size_t size) {
+    if (!out || !size) return false;
+    if (!disc || !*disc) return false;
+    std::FILE* f = open_file(disc, "rb");
+    if (!f) return false;
+    uint8_t header[8] = {0};
+    long long length = -1;
+    if (std::fread(header, 1, sizeof header, f) == sizeof header && !std::fseek(f, 0, SEEK_END)) {
+#ifdef _WIN32
+        length = _ftelli64(f);
+#else
+        length = (long long)ftello(f);
+#endif
+    }
+    std::fclose(f);
+    if (length < 0) return false;
+    char id[7] = {0};
+    for (unsigned i = 0; i < 6; ++i) id[i] = header[i] >= 0x20 && header[i] < 0x7f ? char(header[i]) : '?';
+    const int n = std::snprintf(out, size, "%s rev%u %lld", id, header[7], length);
+    return n > 0 && size_t(n) < size;
 }
 
 // ── Disc identity ────────────────────────────────────────────────────────

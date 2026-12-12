@@ -579,23 +579,16 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
                              const char* const* netplay_args,bool netplay_blank,u32 replay_pad_read,
                              GcnSessionHeaderLine* lines) {
     size_t n=0;
-    if(!gcn_session_build_identity(module_path,a->build,sizeof a->build))snprintf(a->build,sizeof a->build,"unavailable");
+    /* An identity that cannot be computed is recorded as unavailable; it
+     * never matches, so strict playback refuses instead of comparing
+     * placeholders. */
+    if(!gcn_session_build_identity(module_path,a->build,sizeof a->build))
+        snprintf(a->build,sizeof a->build,"%s",GCN_SESSION_UNAVAILABLE);
     lines[n++]=(GcnSessionHeaderLine){"BUILD",a->build,GCN_SESSION_REQUIRED,
         "different runtime build; replay with the executable and native module that recorded it"};
     snprintf(a->rom,sizeof a->rom,"none");
-    if(disc) {
-        FILE* f=fopen(disc,"rb");
-        u8 header[8]={0};
-        if(f && fread(header,1,sizeof header,f)==sizeof header && !fseek(f,0,SEEK_END)) {
-#ifdef _WIN32
-            const long long size=_ftelli64(f);
-#else
-            const long long size=(long long)ftello(f);
-#endif
-            snprintf(a->rom,sizeof a->rom,"%.6s rev%u %lld",(const char*)header,header[7],size);
-        }
-        if(f)fclose(f);
-    }
+    if(disc && !gcn_session_disc_identity(disc,a->rom,sizeof a->rom))
+        snprintf(a->rom,sizeof a->rom,"%s",GCN_SESSION_UNAVAILABLE);
     lines[n++]=(GcnSessionHeaderLine){"ROM",a->rom,GCN_SESSION_REQUIRED,
         "different disc image (game id, revision or size); the full SHA-256 is checked from disc.sha256"};
     snprintf(a->bios,sizeof a->bios,"%s",gcn_native_firmware_ipl_hash());
@@ -637,10 +630,11 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
     return n;
 }
 static GcnSessionHeaderLine session_gpu(GcnSessionArgs* a) {
-    snprintf(a->gpu,sizeof a->gpu,"unknown");
+    snprintf(a->gpu,sizeof a->gpu,"%s",GCN_SESSION_UNAVAILABLE);
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
     extern int gcnllr_native_gx_adapter_identity(char*,uint32_t);
-    if(!gcnllr_native_gx_adapter_identity(a->gpu,(uint32_t)sizeof a->gpu))snprintf(a->gpu,sizeof a->gpu,"unknown");
+    if(!gcnllr_native_gx_adapter_identity(a->gpu,(uint32_t)sizeof a->gpu))
+        snprintf(a->gpu,sizeof a->gpu,"%s",GCN_SESSION_UNAVAILABLE);
 #else
     snprintf(a->gpu,sizeof a->gpu,"software");
 #endif

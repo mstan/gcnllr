@@ -91,9 +91,14 @@ enum GcnSessionSeverity {
     GCN_SESSION_WARNING = 1,  /* playback warns and continues */
     GCN_SESSION_INFO = 2,     /* written, never compared */
 };
+/* The value of an identity this side could not compute. It never matches,
+ * not even another unavailable value: strict playback refuses a REQUIRED
+ * line that is unavailable on either side; inputs-only playback warns for
+ * BUILD/MODS as for any other difference; WARNING lines warn. */
+#define GCN_SESSION_UNAVAILABLE "unavailable"
 typedef struct GcnSessionHeaderLine {
     const char* key;   /* one word, two or more characters */
-    const char* value; /* one line */
+    const char* value; /* one line, or GCN_SESSION_UNAVAILABLE */
     uint8_t severity;
     const char* reason; /* playback message for a different value */
 } GcnSessionHeaderLine;
@@ -164,8 +169,13 @@ void gcn_session_refuse(const char* why);
  * intervention itself always takes effect; a playback it ends is incomplete
  * (exit status 4). */
 void gcn_session_suspend(const char* why);
-/* "<exe xxh3> <module xxh3|none>" for the running executable. */
+/* "<exe xxh3> <module xxh3|none>" for the running executable (Windows module
+ * path, macOS _NSGetExecutablePath, /proc/self/exe elsewhere). False when it
+ * cannot be computed; the caller records GCN_SESSION_UNAVAILABLE. */
 bool gcn_session_build_identity(const char* module_path, char* out, size_t size);
+/* "<game id> rev<n> <size>" from the disc header (UTF-8 path; on Windows an
+ * ANSI path also opens). False when the image cannot be read. */
+bool gcn_session_disc_identity(const char* disc_path, char* out, size_t size);
 
 int gcn_session_mode(void);
 bool gcn_session_active(void);   /* recording or playing, not stopped */

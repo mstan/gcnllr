@@ -267,7 +267,8 @@ It is host-only observation: guest execution is identical with it on or off.
   256 MiB per-session cap stops recording with one message; the game thread
   never waits on it.
 - `--session-replay DIR` checks the header line by line (a GPU/driver
-  difference only warns), mounts the recorded cards/SRAM/RTC as volatile media
+  difference only warns; an identity either side could not compute is
+  `unavailable` and never matches, so strict playback refuses it), mounts the recorded cards/SRAM/RTC as volatile media
   with no persistence path, injects the recorded input at the same admission,
   verifies every `H` and stops at the end (exit 0). A truncated tail (an
   unterminated final line at the end of the file) is replayed through its
