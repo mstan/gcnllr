@@ -869,13 +869,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         set_failure(Failure::Refused, why);
         return false;
     };
-    if (S.options.report_directory && *S.options.report_directory) {
-        S.report_dir = S.options.report_directory;
-    } else if (!default_report_directory()) {
-        return refuse("no report directory: pass one or keep the recording in <profile>/sessions/<session>/replay");
-    } else {
-        std::fprintf(stderr, "[session-replay] reports and the replay renderer cache go to %s\n", S.report_dir.c_str());
-    }
+    if (S.options.report_directory && *S.options.report_directory) S.report_dir = S.options.report_directory;
     // A damaged recording: a record or media blob that does not parse or
     // does not match its recorded identity.
     auto corrupt = [](const std::string& why) {
@@ -885,6 +879,13 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     };
     S.stream = open_file(S.path, "rb");
     if (!S.stream) return refuse("cannot open " + S.path);
+    // Without a report directory, one is created only for a recording that
+    // exists.
+    if (S.report_dir.empty()) {
+        if (!default_report_directory())
+            return refuse("no report directory: pass one or keep the recording in <profile>/sessions/<session>/replay");
+        std::fprintf(stderr, "[session-replay] reports and the replay renderer cache go to %s\n", S.report_dir.c_str());
+    }
     std::string row;
     const bool magic = read_line(row);
     unsigned format = 0;
@@ -1449,7 +1450,7 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
                      ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64
                      ",\n  \"reached_end\": %s,\n  \"recording_stopped_early\": %s,\n  \"recording_stop\": \"%s\""
-                     ",\n  \"exit_code\": %d",
+                     ",\n  \"verdict_exit_code\": %d",
                      json_escape(S.dir).c_str(), result, S.verified, S.last_verified_field,
                      S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
                      S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits,

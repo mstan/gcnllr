@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
     CHECK(ok.media.rtc_counter == 0x2a0b1c3d && ok.media.rtc_running == 1 && ok.media.sram[5] == 36);
     CHECK(result_has(work / "reports-ok", "\"outcome\": \"complete\""));
     CHECK(result_has(work / "reports-ok", "\"reached_end\": true"));
-    CHECK(result_has(work / "reports-ok", "\"exit_code\": 0"));
+    CHECK(result_has(work / "reports-ok", "\"verdict_exit_code\": 0"));
     // Card/SRAM volatility: the replay wrote its volatile copy, never the file.
     CHECK(file_hash(card_file) == card_before);
 
@@ -718,7 +718,7 @@ int main(int argc, char** argv) {
         CHECK(stopped.code == GCN_SESSION_EXIT_INCOMPLETE && !stopped.failed && stopped.fields == 100);
         CHECK(result_has(work / "reports-stopped", "\"outcome\": \"incomplete\""));
         CHECK(result_has(work / "reports-stopped", "\"reached_end\": false"));
-        CHECK(result_has(work / "reports-stopped", "\"exit_code\": 4"));
+        CHECK(result_has(work / "reports-stopped", "\"verdict_exit_code\": 4"));
         CHECK(result_has(work / "reports-stopped", "stopped by the host"));
         const Replay intervened = replay(base, work / "reports-intervened", "1.0 engine", "Test GPU 1", {}, 0, 0, 50);
         CHECK(intervened.code == GCN_SESSION_EXIT_INCOMPLETE && intervened.finished && !intervened.failed);
@@ -902,6 +902,15 @@ int main(int argc, char** argv) {
         CHECK(fs::equivalent(fs::path(dir), made / "render-cache"));
         CHECK(!fs::exists(fs::current_path() / "replay-result.json"));
         CHECK(!fs::exists(fs::current_path() / "render-cache"));
+        // A recording that does not exist creates nothing.
+        const fs::path missing = sessions / "play-missing" / "replay";
+        CHECK(!gcn_session_replay_begin(missing.string().c_str(), lines.data(), lines.size(), &o, nullptr));
+        gcn_session_close(0, 0);
+        CHECK(gcn_session_exit_code(0) == 2);
+        size_t after = 0;
+        for (const auto& entry : fs::directory_iterator(sessions))
+            after += entry.path().filename().string().rfind("replay-", 0) == 0;
+        CHECK(after == 1 && !fs::exists(sessions / "play-missing"));
     }
 
     // 18. Shutdown: rows from a translation thread that is still drawing while

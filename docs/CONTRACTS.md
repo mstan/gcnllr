@@ -289,7 +289,8 @@ It is host-only observation: guest execution is identical with it on or off.
   corrupt recording (exit 2). Every reader uses the same line rule. The first mismatch prints
   `FIRST DIVERGENCE field=N part=<name>`, writes `replay-divergence.json`
   (parts plus 1 MiB MEM1/ARAM block hashes) and exits 2.
-  `replay-result.json` names the outcome and exit status: `complete` 0
+  `replay-result.json` names the outcome and its exit status
+  (`verdict_exit_code`): `complete` 0
   (through the recording's end, its own early stop or the until-field),
   `refused` 2 (identity, format, disc), `corrupt` 2 (a damaged record),
   `diverged` 2, `replayed-with-divergence` 3 (inputs-only), `incomplete` 4
