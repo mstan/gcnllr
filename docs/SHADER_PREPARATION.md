@@ -94,7 +94,9 @@ Known configurations and their general-shader fixed-function states finish
 preparation before initialization returns. Recipes store a canonical sample
 count; loading prepares the current MSAA count and single-sample offscreen
 targets by their actual named configuration members. Learned general variants
-are restored too. Shader modules and layouts are shared across raster states.
+are restored too, except early-depth, depth-only prepass and Z-texture variants
+while that emulation is off: the loader counts them in its one-line recipe
+summary and leaves them in the store. Shader modules and layouts are shared across raster states.
 The shared common-state catalog is generated from explicitly supplied title
 manifests with the core's `native/gx/generate_common_states.py`; regenerate it
 when adding a title's manifest. It currently includes Melee's known raster
@@ -107,7 +109,8 @@ and general shader. The retail owner still supplies its live GPU textures,
 mapped projection/raster, and exact batch indices. Specialized compilation is
 asynchronous only when that caller can supply a correct fallback. A refusal
 retains the exact specialized pipeline, which may block. No draw is discarded
-to conceal compilation. Fallback coverage must be qualified against the current
+to conceal compilation (the one skip, for a material nothing can draw, is
+described below). Fallback coverage must be qualified against the current
 renderer; the existence of a manifest does not establish total coverage.
 The retail general path supports lighting without normal attributes, normalized
 texgen and post matrices, all eight UVs, indexed and expanded line/point draws,
@@ -126,10 +129,20 @@ without an original-input fallback scope (`no_fallback_scope`); little-endian
 or missing indexed arrays (`array_endian`, `array_missing`); planner,
 unresolved-constant, texgen-form and index failures (`draw_plan`,
 `constants_unresolved`, `texgen_unsupported`, `index_payload`); and staging
-capacity (`staging_capacity`). Configurations the specialized builder cannot
-create are drawn by the general path and counted as `fallback_draw` with
-`specialized: unsupported`. Refusals retain the draw and its exact shader; they
+capacity (`staging_capacity`). Refusals retain the draw and its exact shader; they
 are never hidden by pacing changes.
+
+Configurations the specialized builder cannot create (it would abort the
+process) are never requested from it, queued or blocking. The general path
+draws them, counted as `fallback_draw` with `specialized: unsupported`. When
+the general path refuses one of them for any reason above, nothing can draw it:
+that draw is skipped, the only draw the retail renderer skips on purpose. Each
+skipped draw counts two `fallback_refusal` reasons, the general path's own
+reason and `specialized_unsupported`; the first draw of each such material
+(up to 256 materials) also records both as hitch events keyed by the material
+and logs one error line. Configurations with an enum or index no renderer can
+use (recipe rows the loader skips as invalid) still request the specialized
+builder.
 
 Known general-versus-specialized differences that are not refusals: the
 general shader evaluates TEV combiners and the alpha test in integer hardware
