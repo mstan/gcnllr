@@ -273,6 +273,13 @@ It is host-only observation: guest execution is identical with it on or off.
   replayed through its last complete record. The first mismatch prints
   `FIRST DIVERGENCE field=N part=<name>`, writes `replay-divergence.json`
   (parts plus 1 MiB MEM1/ARAM block hashes) and exits 2.
+  `replay-result.json` names the outcome and exit status: `complete` 0
+  (through the recording's end, its own early stop or the until-field),
+  `refused` 2 (identity, format, disc), `corrupt` 2 (a damaged record),
+  `diverged` 2, `replayed-with-divergence` 3 (inputs-only), `incomplete` 4
+  (the replay stopped first: window closed or a development intervention);
+  a runtime failure keeps 1. `title.py replay` returns 5 when it cannot
+  start and 1 when the runtime wrote no result.
   `--replay-until-field N`, `--replay-paced-from-field N` (unpaced and silent
   before N) and `--replay-verify-full` (full MEM1+ARAM per field) apply.
 - Netplay input is recorded through the same admission; the former
@@ -281,7 +288,8 @@ It is host-only observation: guest execution is identical with it on or off.
   `--netplay` seats replays a match). Rollback matches are not recorded.
 - Development interventions without a guest position (debugger pad override
   outside a replay tick, guest RAM write, disc change, checkpoint load) still
-  take effect; they stop the recording, or end a replay, with one message.
+  take effect; they stop the recording, or end a replay (incomplete, exit 4),
+  with one message.
 - `GCNLLR_TEST_INPUT_SCRIPT` (test only) replaces the host controller source
   with a scripted per-field input file for automated hidden runs.
 - `title.py replay --session <play session> --work-root W --profile P

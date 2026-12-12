@@ -61,6 +61,9 @@ def main(argv=None):
     replay.add_argument('--inputs-only',action='store_true',
         help='Play the recorded inputs on a different build: accept a BUILD/MODS difference with one warning, '
              'report the first divergence once and continue (exit 3 when it diverged)')
+    replay.epilog=('exit status: 0 complete, 1 runtime failure, 2 refused/corrupt/diverged, '
+                   '3 inputs-only replayed with divergence, 4 incomplete (stopped before the recording ended), '
+                   '5 could not start')
     replay.add_argument('--hidden',action='store_true')
     replay.add_argument('--mute',action='store_true')
     replay.add_argument('--unpaced',action='store_true')
@@ -98,7 +101,7 @@ def main(argv=None):
                 verify_full=args.verify_full,hidden=args.hidden,mute=args.mute,unpaced=args.unpaced,
                 empty_render_cache=args.empty_render_cache,inputs_only=args.inputs_only)
         except (OSError,ValueError,RuntimeError,KeyError) as error:
-            print(f'Replay could not start: {error}',file=sys.stderr);return 1
+            print(f'Replay could not start: {error}',file=sys.stderr);return title_runtime.REPLAY_NOT_STARTED
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
     return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,

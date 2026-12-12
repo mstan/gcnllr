@@ -46,6 +46,24 @@ extern "C" {
 
 enum { GCN_SESSION_PORTS = 4, GCN_SESSION_FORMAT = 2 };
 
+/* Playback exit status (gcn_session_exit_code; replay-result.json "outcome"):
+ *   0 complete        every recorded field replayed and verified (through the
+ *                     recording's end, its own early stop or --replay-until-field)
+ *   1                 the runtime itself failed (host failure, not a verdict)
+ *   2 refused         this run cannot replay the recording (identity, format,
+ *                     disc), corrupt (a damaged record) or diverged (strict)
+ *   3 replayed-with-divergence  inputs-only playback saw a divergence
+ *   4 incomplete      playback stopped before the recording ended (window
+ *                     closed, development intervention): nothing diverged, the
+ *                     rest was not verified */
+enum {
+    GCN_SESSION_EXIT_COMPLETE = 0,
+    GCN_SESSION_EXIT_HOST_FAILURE = 1,
+    GCN_SESSION_EXIT_FAILED = 2,
+    GCN_SESSION_EXIT_DIVERGED = 3,
+    GCN_SESSION_EXIT_INCOMPLETE = 4,
+};
+
 typedef struct GcnSessionPad {
     uint16_t buttons;
     uint8_t stick_x, stick_y, substick_x, substick_y, trigger_l, trigger_r;
@@ -116,7 +134,8 @@ typedef struct GcnSessionOptions {
      * keep driving the guest by admission sequence; the first divergence is
      * reported once (replay-divergence.json), later ones are counted per
      * part, and playback continues to the end. Damaged records still fail.
-     * Exit status: 0 no divergence, 3 replayed with divergence, 2 refused. */
+     * Exit status: 0 no divergence, 3 replayed with divergence, 2 refused or
+     * corrupt, 4 stopped before the recording's end without a divergence. */
     bool inputs_only;
     uint64_t byte_cap;         /* 0: 256 MiB per session */
     size_t queue_bytes;        /* 0: writer default */
@@ -131,7 +150,7 @@ bool gcn_session_record_begin(const char* dir, const GcnSessionHeaderLine* lines
                               const GcnSessionMedia* media, const GcnSessionOptions* options);
 /* Opens a recording for playback, checks every expected header line and
  * returns the recorded media (owned by the session until gcn_session_close).
- * False: refused, with the reason printed; exit status 2. */
+ * False: refused or corrupt, with the reason printed; exit status 2. */
 bool gcn_session_replay_begin(const char* dir, const GcnSessionHeaderLine* expected, size_t count,
                               const GcnSessionOptions* options, GcnSessionMedia* media);
 /* A recorded header value, or NULL. Valid during playback. */
@@ -141,14 +160,16 @@ bool gcn_session_check(const GcnSessionHeaderLine* line);
 /* Playback refused for a reason found by the caller (exit status 2). */
 void gcn_session_refuse(const char* why);
 /* Recording stops (one message) or playback ends: a development
- * intervention the recording cannot express at a guest position. */
+ * intervention the recording cannot express at a guest position. The
+ * intervention itself always takes effect; a playback it ends is incomplete
+ * (exit status 4). */
 void gcn_session_suspend(const char* why);
 /* "<exe xxh3> <module xxh3|none>" for the running executable. */
 bool gcn_session_build_identity(const char* module_path, char* out, size_t size);
 
 int gcn_session_mode(void);
 bool gcn_session_active(void);   /* recording or playing, not stopped */
-bool gcn_session_failed(void);   /* playback diverged or was refused */
+bool gcn_session_failed(void);   /* playback refused, corrupt or diverged (strict) */
 bool gcn_session_diverged(void); /* inputs-only playback saw a divergence and continued */
 bool gcn_session_finished(void); /* playback reached its end */
 const char* gcn_session_directory(void);
@@ -165,7 +186,9 @@ bool gcn_session_view(uint64_t field, GcnSessionView* view);
 void gcn_session_host_field(uint64_t field, uint64_t wall_ns, uint64_t underruns);
 /* Playback: true while fields before --replay-paced-from-field run. */
 bool gcn_session_fast_forward(uint64_t field);
-/* Recording: writes E and drains. Playback: final report. Idempotent. */
+/* Recording: writes E and drains. Playback: final report (replay-result.json).
+ * A playback still running here (the host stopped it) is incomplete.
+ * Idempotent. */
 void gcn_session_close(uint64_t field, uint64_t cycles);
 int gcn_session_exit_code(int host_code);
 

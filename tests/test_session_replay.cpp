@@ -120,6 +120,13 @@ static size_t count_rows(const std::string& text, char tag) {
     while ((at = text.find(std::string("\n") + tag + ' ', at)) != std::string::npos) { ++n; ++at; }
     return n;
 }
+static bool result_has(const fs::path& reports, const std::string& fragment) {
+    const std::string text = read_text(reports / "replay-result.json");
+    const bool found = text.find(fragment) != std::string::npos;
+    if (!found) std::fprintf(stderr, "replay-result.json in %s lacks %s:\n%s\n", reports.string().c_str(),
+                             fragment.c_str(), text.c_str());
+    return found;
+}
 static uint64_t file_hash(const fs::path& p) {
     const std::string bytes = read_text(p);
     return gcn_session_hash(bytes.data(), bytes.size(), 0);
@@ -153,8 +160,11 @@ static fs::path record(const fs::path& dir, uint64_t fields, const GcnSessionOpt
 }
 
 struct Replay { int code; uint64_t fields; bool finished, failed; GcnSessionMedia media; };
+// stop_after: the host stops the replay (window closed) after that many
+// fields; suspend_at: a development intervention at that field.
 static Replay replay(const fs::path& dir, const fs::path& reports, const char* build = "1.0 engine",
-                     const char* gpu = "Test GPU 1", GcnSessionOptions options = {}, uint64_t diverge_at = 0) {
+                     const char* gpu = "Test GPU 1", GcnSessionOptions options = {}, uint64_t diverge_at = 0,
+                     uint64_t stop_after = 0, uint64_t suspend_at = 0) {
     fs::create_directories(reports);
     const std::string report_dir = reports.string();
     options.report_directory = report_dir.c_str();
@@ -167,7 +177,8 @@ static Replay replay(const fs::path& dir, const fs::path& reports, const char* b
     }
     Machine m;
     if (r.media.card[0].data) m.card.assign(r.media.card[0].data, r.media.card[0].data + r.media.card[0].size);
-    while (step(m, true, diverge_at)) {}
+    while ((!stop_after || m.field < stop_after) && step(m, true, diverge_at))
+        if (suspend_at && m.field == suspend_at) gcn_session_suspend("development guest RAM write");
     r.fields = m.field;
     r.finished = gcn_session_finished();
     r.failed = gcn_session_failed();
@@ -212,7 +223,9 @@ int main(int argc, char** argv) {
     CHECK(ok.code == 0 && ok.finished && !ok.failed && ok.fields == 600);
     CHECK(ok.media.card[0].size == media.card.size());
     CHECK(ok.media.rtc_counter == 0x2a0b1c3d && ok.media.rtc_running == 1 && ok.media.sram[5] == 36);
-    CHECK(read_text(work / "reports-ok" / "replay-result.json").find("\"outcome\": \"complete\"") != std::string::npos);
+    CHECK(result_has(work / "reports-ok", "\"outcome\": \"complete\""));
+    CHECK(result_has(work / "reports-ok", "\"reached_end\": true"));
+    CHECK(result_has(work / "reports-ok", "\"exit_code\": 0"));
     // Card/SRAM volatility: the replay wrote its volatile copy, never the file.
     CHECK(file_hash(card_file) == card_before);
 
@@ -256,11 +269,16 @@ int main(int argc, char** argv) {
     CHECK(report.find("\"name\": \"cycles\"") != std::string::npos || report.find("\"name\": \"cpu\"") != std::string::npos);
     CHECK(report.find("\"mem1_blocks\": [\"") != std::string::npos);
     CHECK(report.find("\"aram_blocks\": [\"") != std::string::npos);
+    CHECK(result_has(work / "reports-bad", "\"outcome\": \"diverged\""));
 
     // 4. Identity: a different build is refused with its reason; a different
     // GPU is a warning only.
     const Replay other = replay(base, work / "reports-build", "0.9 engine");
     CHECK(other.code == 2 && other.failed && other.fields == 0);
+    // A refusal is reported as refused, never as a divergence.
+    CHECK(result_has(work / "reports-build", "\"outcome\": \"refused\""));
+    CHECK(result_has(work / "reports-build", "BUILD: different runtime build"));
+    CHECK(!fs::exists(work / "reports-build" / "replay-divergence.json"));
     const Replay gpu = replay(base, work / "reports-gpu", "1.0 engine", "Other GPU 2");
     CHECK(gpu.code == 0 && gpu.fields == 600);
     // Damaged card blob.
@@ -273,6 +291,7 @@ int main(int argc, char** argv) {
         std::ofstream(damaged / "session.replay.state", std::ios::binary) << blob;
         const Replay r = replay(damaged, work / "reports-damaged");
         CHECK(r.code == 2 && r.fields == 0);
+        CHECK(result_has(work / "reports-damaged", "\"outcome\": \"corrupt\""));
     }
 
     // 5. Truncated tail: a crash mid-row replays through the last complete row.
@@ -324,6 +343,9 @@ int main(int argc, char** argv) {
         CHECK(t.find("\nX ") != std::string::npos && t.find("cap") != std::string::npos);
         const Replay r = replay(capped, work / "reports-capped");
         CHECK(r.code == 0 && r.finished && r.fields > 50 && r.fields < 600);
+        // Everything the recording holds verified; it says it stopped early.
+        CHECK(result_has(work / "reports-capped", "\"outcome\": \"complete\""));
+        CHECK(result_has(work / "reports-capped", "\"recording_stopped_early\": true"));
     }
 
     // 9. Blocked worker: the bounded queue fills, recording stops, the game
@@ -624,7 +646,42 @@ int main(int argc, char** argv) {
             fs::copy_file(base / "session.replay.state", damaged / "session.replay.state");
             const Run r = inputs_only(damaged, work / "reports-inputs-damaged", "2.0 engine", 0, false);
             CHECK(r.code == 2 && r.failed && r.fields == 300);
+            CHECK(result_has(work / "reports-inputs-damaged", "\"outcome\": \"corrupt\""));
         }
+    }
+
+    // 13. A replay that stops before the recording ends is incomplete (exit 4),
+    // never "complete": the host closed the window, or a development
+    // intervention (which still takes effect) ended verification.
+    {
+        const Replay stopped = replay(base, work / "reports-stopped", "1.0 engine", "Test GPU 1", {}, 0, 100);
+        CHECK(stopped.code == GCN_SESSION_EXIT_INCOMPLETE && !stopped.failed && stopped.fields == 100);
+        CHECK(result_has(work / "reports-stopped", "\"outcome\": \"incomplete\""));
+        CHECK(result_has(work / "reports-stopped", "\"reached_end\": false"));
+        CHECK(result_has(work / "reports-stopped", "\"exit_code\": 4"));
+        CHECK(result_has(work / "reports-stopped", "stopped by the host"));
+        const Replay intervened = replay(base, work / "reports-intervened", "1.0 engine", "Test GPU 1", {}, 0, 0, 50);
+        CHECK(intervened.code == GCN_SESSION_EXIT_INCOMPLETE && intervened.finished && !intervened.failed);
+        CHECK(intervened.fields == 50);
+        CHECK(result_has(work / "reports-intervened", "\"outcome\": \"incomplete\""));
+        CHECK(result_has(work / "reports-intervened", "development intervention: development guest RAM write"));
+        // A host failure keeps its own status; it is not a verdict.
+        const fs::path reports = work / "reports-host-failed";
+        GcnSessionOptions o{}; const std::string report_dir = reports.string(); o.report_directory = report_dir.c_str();
+        fs::create_directories(reports);
+        const auto lines = header();
+        REQUIRE(gcn_session_replay_begin(base.string().c_str(), lines.data(), lines.size(), &o, nullptr));
+        Machine m;
+        for (int f = 0; f < 10; ++f) REQUIRE(step(m, true));
+        gcn_session_close(m.field, m.cycles);
+        CHECK(gcn_session_exit_code(GCN_SESSION_EXIT_HOST_FAILURE) == GCN_SESSION_EXIT_HOST_FAILURE);
+        // Inputs-only: a divergence seen before the stop keeps exit 3, and the
+        // result says the end was not reached.
+        GcnSessionOptions io{}; io.inputs_only = true;
+        const Replay partial = replay(base, work / "reports-inputs-stopped", "2.0 engine", "Test GPU 1", io, 250, 400);
+        CHECK(partial.code == GCN_SESSION_EXIT_DIVERGED && partial.fields == 400);
+        CHECK(result_has(work / "reports-inputs-stopped", "\"outcome\": \"replayed-with-divergence\""));
+        CHECK(result_has(work / "reports-inputs-stopped", "\"reached_end\": false"));
     }
 
     CHECK(file_hash(card_file) == card_before);
@@ -632,6 +689,7 @@ int main(int argc, char** argv) {
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
               "identity reasons, truncated tail, until/paced, full digest, cap, blocked writer, disc identity, "
               "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
-              "inputs-only playback (other build, continued divergence, late events, damaged record)");
+              "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
+              "(refused, corrupt, diverged, incomplete, host failure)");
     return 0;
 }

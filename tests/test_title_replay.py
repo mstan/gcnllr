@@ -82,8 +82,11 @@ class TitleEntryTests(unittest.TestCase):
             title_json = Path(root) / "title.json"
             title_json.write_text(json.dumps(PROFILE), encoding="utf-8")
             with patch.object(title_runtime, "replay", side_effect=ValueError("no recording")):
+                # Distinct from a runtime failure (1) and every replay verdict.
                 self.assertEqual(title.main(["--title", str(title_json), "replay", "--session", "S",
-                                             "--work-root", "W", "--profile", "P"]), 1)
+                                             "--work-root", "W", "--profile", "P"]),
+                                 title_runtime.REPLAY_NOT_STARTED)
+        self.assertEqual(title_runtime.REPLAY_NOT_STARTED, 5)
 
 
 class ReplayStagingTests(unittest.TestCase):
@@ -113,14 +116,16 @@ class ReplayStagingTests(unittest.TestCase):
         self.receipt = {"runtime": "recompcore", "native_host": str(host), "native_module": None}
         self.closure = {"executable": {"path": str(self.executable), "sha256": "exe"}, "runtime_libraries": {}}
 
-    def run_replay(self, profile, **options):
+    def run_replay(self, profile, result=("diverged", 2), **options):
         calls = {}
 
         def fake_run(command, cwd, env, stdout, stderr, creationflags):
             calls.update(command=command, cwd=Path(cwd), env=env)
-            (Path(cwd) / "replay-result.json").write_text(json.dumps({"outcome": "diverged",
-                                                                      "fields_verified": 7}), encoding="utf-8")
-            return subprocess.CompletedProcess(command, 2)
+            outcome, status = result
+            if outcome is not None:
+                (Path(cwd) / "replay-result.json").write_text(json.dumps({"outcome": outcome,
+                                                                          "fields_verified": 7}), encoding="utf-8")
+            return subprocess.CompletedProcess(command, status)
 
         with (patch.object(title_runtime, "PROFILE", PROFILE), patch.object(title_runtime, "ROOT", self.root),
               patch.object(title_runtime, "load_receipt", return_value=self.receipt),
@@ -164,6 +169,15 @@ class ReplayStagingTests(unittest.TestCase):
         meta = json.loads((out / "session.json").read_text(encoding="utf-8"))
         self.assertEqual(meta["replay_of"], str(self.recording))
         self.assertFalse(any((self.owner / name).exists() for name in ("display-cache", "game.lock")))
+
+    def test_runtime_status_without_a_replay_result_is_a_host_failure(self):
+        # A runtime that exits 2 before opening the recording (a usage or
+        # module error) must not read as "refused or diverged".
+        for status in (0, 2):
+            code, _, _ = self.run_replay(self.root / f"replays-noresult-{status}", result=(None, status))
+            self.assertEqual(code, title_runtime.REPLAY_HOST_FAILURE)
+        code, _, _ = self.run_replay(self.root / "replays-incomplete", result=("incomplete", 4))
+        self.assertEqual(code, title_runtime.REPLAY_INCOMPLETE)
 
     def test_empty_render_cache_passes_no_seed(self):
         code, calls, seed = self.run_replay(self.root / "replays-empty", empty_render_cache=True)

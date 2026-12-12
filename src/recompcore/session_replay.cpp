@@ -186,11 +186,20 @@ size_t slices(const GcnSessionRegion& r) { return r.size ? (r.size + kSlice - 1)
 
 // ── Session state ────────────────────────────────────────────────────────
 enum class Mode { Off, Record, Play };
+// Why playback failed (exit status 2). Refused: this run cannot replay the
+// recording (identity, version, disc). Diverged: strict playback found a
+// state or event difference. Corrupt: the recording itself is damaged.
+enum class Failure { None, Refused, Diverged, Corrupt };
 struct Part { const char* name; std::string expected, actual; };
 
 struct Session {
     Mode mode = Mode::Off;
     bool stopped = false, failed = false, finished = false, closed = false;
+    Failure failure = Failure::None;
+    // Playback ended before the recording did (host stop, development
+    // intervention): nothing diverged, but not everything was verified.
+    bool incomplete = false;
+    std::string recording_stop;  // the recording's own X reason, when it has one
     bool full = false;
     GcnSessionOptions options{};
     std::string dir, path, report_dir;
@@ -413,6 +422,13 @@ void report_divergence(uint64_t field, const std::vector<Part>& parts, const std
         std::fprintf(stderr, "[session-replay] cannot write %s\n", path.c_str());
     }
 }
+// The first failure decides the outcome; its reason is the result's detail.
+void set_failure(Failure kind, const std::string& why) {
+    if (S.failed) return;
+    S.failed = true;
+    S.failure = kind;
+    S.end_reason = why;
+}
 // A state or event divergence. Normal playback stops (exit 2); inputs-only
 // playback counts every mismatching part, reports only the first divergence
 // and continues.
@@ -424,24 +440,35 @@ void diverge(uint64_t field, const std::vector<Part>& parts, const std::string& 
         S.diverged = true;
         S.first_divergence = field;
     } else {
-        S.failed = true;
+        set_failure(Failure::Diverged, detail);
     }
     report_divergence(field, parts, detail);
 }
-// A damaged or unparseable record stops playback in every mode.
+// A damaged or unparseable record stops playback in every mode. It is a
+// corrupt recording, not a divergence: nothing about this run is reported.
 void reject(uint64_t field, const std::string& row, const std::string& detail) {
     if (S.failed) return;
-    S.failed = true;
-    if (S.diverged) {
-        std::fprintf(stderr, "[session-replay] %s: %s\n", detail.c_str(), row.c_str());
-        return;
-    }
-    report_divergence(field, {{"record", row, "unparseable"}}, detail);
+    std::fprintf(stderr, "[session-replay] corrupt recording at field %" PRIu64 ": %s: %.200s\n", field,
+                 detail.c_str(), row.c_str());
+    set_failure(Failure::Corrupt, detail + ": " + row.substr(0, 200));
 }
-void finish(const std::string& why) {
+// complete: the recording's end, its own early stop, or the requested
+// --replay-until-field. Otherwise the replay stopped first (incomplete).
+void finish(const std::string& why, bool complete = true) {
     if (S.finished || S.failed) return;
     S.finished = true;
+    S.incomplete = !complete;
     S.end_reason = why;
+}
+const char* outcome() {
+    switch (S.failure) {
+    case Failure::Refused: return "refused";
+    case Failure::Corrupt: return "corrupt";
+    case Failure::Diverged: return "diverged";
+    case Failure::None: break;
+    }
+    if (S.diverged) return "replayed-with-divergence";
+    return S.incomplete ? "incomplete" : "complete";
 }
 // Parses "<tag> <fields>". Returns the fields after the tag.
 const char* fields_of(const std::string& row, char tag) {
@@ -565,6 +592,7 @@ static void reset_session() {
     S.writer.reset();
     S.stream = nullptr; S.full_log = nullptr;
     S.mode = Mode::Off; S.stopped = S.failed = S.finished = S.closed = S.full = false;
+    S.failure = Failure::None; S.incomplete = false; S.recording_stop.clear();
     S.options = {}; S.dir.clear(); S.path.clear(); S.report_dir.clear();
     S.bytes = 0; S.cap = kDefaultCap;
     S.have_input = false; S.input = {}; S.admit_seq = 0;
@@ -673,7 +701,7 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
     return true;
 }
 
-static bool check_line(const GcnSessionHeaderLine& line);
+static bool check_line(const GcnSessionHeaderLine& line, std::string* refusal);
 
 extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeaderLine* expected, size_t count,
                                          const GcnSessionOptions* options, GcnSessionMedia* media) {
@@ -685,7 +713,14 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     S.path = utf8(from_utf8(S.dir) / "session.replay");
     auto refuse = [](const std::string& why) {
         std::fprintf(stderr, "[session-replay] refused: %s\n", why.c_str());
-        S.failed = true;
+        set_failure(Failure::Refused, why);
+        return false;
+    };
+    // A damaged recording: a record or media blob that does not parse or
+    // does not match its recorded identity.
+    auto corrupt = [](const std::string& why) {
+        std::fprintf(stderr, "[session-replay] corrupt recording: %s\n", why.c_str());
+        set_failure(Failure::Corrupt, why);
         return false;
     };
     S.stream = open_file(S.path, "rb");
@@ -695,27 +730,30 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         return refuse("not a GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT) + " recording (" + row + ")");
     // Header lines are "<WORD> <value>"; the first one-letter tag starts records.
     for (;;) {
-        if (!read_line(row)) return refuse("the recording header is incomplete");
+        if (!read_line(row)) return corrupt("the recording header is incomplete");
         const size_t space = row.find(' ');
         if (space == 1) { S.peeked = row; S.has_peek = true; break; }
-        if (space == std::string::npos || space < 2) return refuse("invalid header line: " + row);
+        if (space == std::string::npos || space < 2) return corrupt("invalid header line: " + row);
         S.header[row.substr(0, space)] = row.substr(space + 1);
     }
-    bool refused = false;
-    for (size_t i = 0; i < count; ++i) refused |= !check_line(expected[i]);
-    if (refused) { S.failed = true; return false; }
+    std::string refusal;  // every difference is printed; the first one is the result's detail
+    for (size_t i = 0; i < count; ++i) {
+        std::string why;
+        if (!check_line(expected[i], &why) && refusal.empty()) refusal = why;
+    }
+    if (!refusal.empty()) { set_failure(Failure::Refused, refusal); return false; }
     // Recorded console media.
     GcnSessionMedia out{};
     const char* sram = gcn_session_header("SRAM");
     const char* rtc = gcn_session_header("RTC");
-    if (!sram || std::strlen(sram) != 128 || !rtc) return refuse("the recording has no SRAM/RTC image");
+    if (!sram || std::strlen(sram) != 128 || !rtc) return corrupt("the recording has no SRAM/RTC image");
     for (unsigned i = 0; i < 64; ++i) {
         unsigned v;
-        if (std::sscanf(sram + i * 2, "%2x", &v) != 1) return refuse("invalid SRAM image");
+        if (std::sscanf(sram + i * 2, "%2x", &v) != 1) return corrupt("invalid SRAM image");
         out.sram[i] = uint8_t(v);
     }
     unsigned counter, running;
-    if (std::sscanf(rtc, "%x %u", &counter, &running) != 2 || running > 1) return refuse("invalid RTC record");
+    if (std::sscanf(rtc, "%x %u", &counter, &running) != 2 || running > 1) return corrupt("invalid RTC record");
     out.rtc_counter = counter; out.rtc_running = uint8_t(running);
     const std::string state_path = S.path + ".state";
     std::FILE* states = nullptr;
@@ -723,16 +761,16 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     for (unsigned slot = 0; slot < 2; ++slot) {
         const std::string key = std::string("CARD") + char('A' + slot);
         const char* card = gcn_session_header(key.c_str());
-        if (!card) return refuse("the recording has no " + key + " record");
+        if (!card) return corrupt("the recording has no " + key + " record");
         if (!std::strcmp(card, "none")) continue;
         unsigned size; uint64_t digest;
         if (std::sscanf(card, "image %u %" SCNx64, &size, &digest) != 2 || !size || size > 64u * 1024u * 1024u)
-            return refuse("invalid " + key + " record");
+            return corrupt("invalid " + key + " record");
         const std::string* s = peek();
         unsigned long long offset, packed; uint64_t hash; char kind;
         if (!s || std::sscanf(s->c_str(), "S %llu %llu %" SCNx64 " %c", &offset, &packed, &hash, &kind) != 4 ||
             kind != char('A' + slot) || packed > 256ull * 1024 * 1024)
-            return refuse("the recording's " + key + " image record is missing");
+            return corrupt("the recording's " + key + " image record is missing");
         consume();
         if (!states && !(states = open_file(state_path, "rb"))) return refuse("cannot open " + state_path);
         std::vector<uint8_t> blob(static_cast<size_t>(packed));
@@ -740,7 +778,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
             std::fread(blob.data(), 1, blob.size(), states) != blob.size() ||
             recomp::diagnostics::replay_hash(blob.data(), blob.size()) != hash) {
             std::fclose(states);
-            return refuse("the recorded " + key + " image is missing or damaged");
+            return corrupt("the recorded " + key + " image is missing or damaged");
         }
         auto& raw = S.media[slot];
         raw.resize(size);
@@ -748,7 +786,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         if (uncompress(raw.data(), &length, blob.data(), uLong(blob.size())) != Z_OK || length != size ||
             XXH3_64bits(raw.data(), raw.size()) != digest) {
             std::fclose(states);
-            return refuse("the recorded " + key + " image does not decompress to its recorded identity");
+            return corrupt("the recorded " + key + " image does not decompress to its recorded identity");
         }
         out.card[slot].data = raw.data();
         out.card[slot].size = size;
@@ -757,7 +795,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     const char* rstart = gcn_session_header("RSTART");
     if (!rstart) {
         if (states) std::fclose(states);
-        return refuse("the recording has no RSTART record");
+        return corrupt("the recording has no RSTART record");
     }
     if (!std::strncmp(rstart, "none ", 5)) {
         // Software and all-blocking renderers make no timing-dependent choice.
@@ -770,14 +808,14 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         unsigned long long count = 0; uint64_t digest = 0;
         if (std::sscanf(rstart, "%llu %" SCNx64, &count, &digest) != 2 || count > (1ull << 24)) {
             if (states) std::fclose(states);
-            return refuse("invalid RSTART record");
+            return corrupt("invalid RSTART record");
         }
         const std::string* s = peek();
         unsigned long long offset, packed; uint64_t hash; char kind;
         if (!s || std::sscanf(s->c_str(), "S %llu %llu %" SCNx64 " %c", &offset, &packed, &hash, &kind) != 4 ||
             kind != 'P' || packed > 256ull * 1024 * 1024) {
             if (states) std::fclose(states);
-            return refuse("the recording's renderer start set record is missing");
+            return corrupt("the recording's renderer start set record is missing");
         }
         consume();
         if (!states && !(states = open_file(state_path, "rb"))) return refuse("cannot open " + state_path);
@@ -789,7 +827,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
             uncompress(raw.data(), &length, blob.data(), uLong(blob.size())) != Z_OK || length != count * 8 ||
             XXH3_64bits(raw.data(), size_t(length)) != digest) {
             std::fclose(states);
-            return refuse("the recorded renderer start set is missing or damaged");
+            return corrupt("the recorded renderer start set is missing or damaged");
         }
         RP.gated = true;
         for (size_t i = 0; i < count; ++i) {
@@ -815,7 +853,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
             unsigned long long draw, field; uint64_t pipeline;
             if (std::sscanf(line + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 || draw <= previous) {
                 std::fclose(scan); std::fclose(states);
-                return refuse(std::string("invalid renderer path record: ") + line);
+                return corrupt(std::string("invalid renderer path record: ") + line);
             }
             previous = draw;
             RP.transitions.push_back({draw, pipeline, field});
@@ -826,7 +864,7 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     }
     if (states) std::fclose(states);
     const char* digest = gcn_session_header("DIGEST");
-    if (!digest) return refuse("the recording has no DIGEST layout");
+    if (!digest) return corrupt("the recording has no DIGEST layout");
     S.full = !std::strcmp(digest, "full");
     if (!S.full && std::strcmp(digest, ("slice " + std::to_string(kSlice)).c_str()))
         return refuse(std::string("unsupported digest layout: ") + digest);
@@ -972,6 +1010,7 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
         const size_t space = why.find(' ');
         why = space == std::string::npos ? why : why.substr(space + 1);
         consume();
+        S.recording_stop = why;
         finish("the recording stopped early: " + why);
         return false;
     }
@@ -1194,12 +1233,13 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         diverge(S.field, {{"render-path", render_want, render_have}}, render_detail);
     }
     if (!S.failed && !S.finished) {
-        // The replay process ended (window closed) before the recording did.
-        finish("the replay ended before the recording (stopped by the host)");
+        // The replay process ended (window closed) before the recording did:
+        // what was replayed verified, but the rest of the recording was not.
+        finish("the replay ended before the recording (stopped by the host)", false);
     }
     // Inputs-only playback that continued past a divergence reports it here.
-    const char* outcome = S.failed ? "diverged" : S.diverged ? "replayed-with-divergence" : "complete";
-    std::fprintf(stderr, "[session-replay] %s: fields_verified=%" PRIu64 " last_field=%" PRIu64 "%s%s\n", outcome,
+    const char* result = outcome();
+    std::fprintf(stderr, "[session-replay] %s: fields_verified=%" PRIu64 " last_field=%" PRIu64 "%s%s\n", result,
                  S.verified, S.last_verified_field, S.end_reason.empty() ? "" : "; ", S.end_reason.c_str());
     std::string counts;
     if (S.options.inputs_only) {
@@ -1219,10 +1259,13 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"outcome\": \"%s\",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
-                     ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64,
-                     json_escape(S.dir).c_str(), outcome, S.verified, S.last_verified_field,
+                     ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64
+                     ",\n  \"reached_end\": %s,\n  \"recording_stopped_early\": %s,\n  \"exit_code\": %d",
+                     json_escape(S.dir).c_str(), result, S.verified, S.last_verified_field,
                      S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
-                     S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits);
+                     S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits,
+                     S.finished && !S.incomplete ? "true" : "false", S.recording_stop.empty() ? "false" : "true",
+                     gcn_session_exit_code(0));
         if (S.options.inputs_only)
             std::fprintf(f, ",\n  \"inputs_only\": true,\n  \"fields_replayed\": %" PRIu64 ",\n  \"divergent_fields\": %"
                          PRIu64 ",\n  \"first_divergence_field\": %s,\n  \"late_events\": %" PRIu64
@@ -1239,10 +1282,13 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
 
 extern "C" int gcn_session_exit_code(int host_code) {
     if (S.mode != Mode::Play) return host_code;
-    return S.failed ? 2 : S.diverged && !host_code ? 3 : host_code;
+    if (S.failed) return GCN_SESSION_EXIT_FAILED;
+    if (host_code) return host_code;  // the runtime itself failed
+    if (S.diverged) return GCN_SESSION_EXIT_DIVERGED;
+    return S.incomplete ? GCN_SESSION_EXIT_INCOMPLETE : GCN_SESSION_EXIT_COMPLETE;
 }
 
-static bool check_line(const GcnSessionHeaderLine& line) {
+static bool check_line(const GcnSessionHeaderLine& line, std::string* refusal) {
     if (!line.key || line.severity == GCN_SESSION_INFO) return true;
     const char* recorded = gcn_session_header(line.key);
     const std::string mine = line.value ? line.value : "";
@@ -1262,28 +1308,34 @@ static bool check_line(const GcnSessionHeaderLine& line) {
         return true;
     }
     std::fprintf(stderr, "[session-replay] refused: %s\n", why.c_str());
+    if (refusal) *refusal = why;
     return false;
 }
 
 extern "C" bool gcn_session_check(const GcnSessionHeaderLine* line) {
     if (S.mode != Mode::Play || !line) return true;
-    if (check_line(*line)) return true;
-    S.failed = true;
+    std::string why;
+    if (check_line(*line, &why)) return true;
+    set_failure(Failure::Refused, why);
     return false;
 }
 
 extern "C" void gcn_session_refuse(const char* why) {
     if (S.mode != Mode::Play) return;
-    std::fprintf(stderr, "[session-replay] refused: %s\n", why ? why : "unsupported recording");
-    S.failed = true;
+    const std::string reason = why ? why : "unsupported recording";
+    std::fprintf(stderr, "[session-replay] refused: %s\n", reason.c_str());
+    set_failure(Failure::Refused, reason);
 }
 
 extern "C" void gcn_session_suspend(const char* why) {
     const std::string reason = why ? why : "development intervention";
     if (S.mode == Mode::Record) stop_recording(("development intervention: " + reason).c_str());
     else if (S.mode == Mode::Play && !S.failed && !S.finished) {
-        std::fprintf(stderr, "[session-replay] ended by a development intervention (%s)\n", reason.c_str());
-        finish("ended by a development intervention: " + reason);
+        // The intervention itself takes effect (guest RAM writes and mods are
+        // never rejected); only verification ends, so the replay is incomplete.
+        std::fprintf(stderr, "[session-replay] ended by a development intervention (%s); the replay is "
+                     "incomplete\n", reason.c_str());
+        finish("ended by a development intervention: " + reason, false);
     }
 }
 
@@ -1361,13 +1413,14 @@ extern "C" bool gcn_session_verify_disc(const char* disc) {
     std::string have;
     if (!read || !disc || !sha256_file(disc, nullptr, have)) {
         std::fprintf(stderr, "[session-replay] refused: cannot hash the disc image\n");
-        S.failed = true;
+        set_failure(Failure::Refused, "cannot hash the disc image");
         return false;
     }
     if (std::strncmp(want, have.c_str(), 64)) {
         std::fprintf(stderr, "[session-replay] refused: ROM: different disc image (recorded sha256 %.64s, this "
                      "disc %s)\n", want, have.c_str());
-        S.failed = true;
+        set_failure(Failure::Refused, "ROM: different disc image (recorded sha256 " + std::string(want).substr(0, 64) +
+                    ", this disc " + have + ")");
         return false;
     }
     std::fprintf(stderr, "[session-replay] disc sha256 %s matches the recording\n", have.c_str());

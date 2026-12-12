@@ -67,6 +67,9 @@ PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 # whichever limit is reached first; older sessions lose only those files. One
 # recording is capped at 256 MiB by the runtime, so the newest eight always
 # fit. Everything else in a session (run.log, hitches.json, saves) is kept.
+# title.py replay exit status; the runtime's values match session_replay.h.
+REPLAY_COMPLETE, REPLAY_HOST_FAILURE, REPLAY_FAILED, REPLAY_DIVERGED, REPLAY_INCOMPLETE, REPLAY_NOT_STARTED = range(6)
+
 RETAIN_SESSIONS = 20
 RETAIN_BYTES = 2 * 1024 ** 3
 RECORDER_FILES = ("session.replay", "session.replay.state", "disc.sha256")
@@ -467,8 +470,16 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
     title's recipe seed) but in a new profile directory, never the recording
     player's. Writes <profile>/sessions/replay-<id>/ with run.log, the exit
     records (hitches.json, frame-costs.json), replay-result.json and, on a
-    divergence, replay-divergence.json. Returns the runtime's exit code:
-    0 every replayed field verified, 2 refused or diverged."""
+    divergence, replay-divergence.json. Returns:
+      0 (REPLAY_COMPLETE)    every recorded field replayed and verified
+      1 (REPLAY_HOST_FAILURE) the runtime failed or ended without a replay result
+      2 (REPLAY_FAILED)      refused (identity, format, disc), corrupt recording,
+                             or diverged (strict playback)
+      3 (REPLAY_DIVERGED)    inputs-only playback replayed with a divergence
+      4 (REPLAY_INCOMPLETE)  stopped before the recording ended (window closed,
+                             development intervention); nothing diverged
+    title.py returns REPLAY_NOT_STARTED (5) when staging fails before the
+    runtime starts (this function raises then)."""
     recording = recording.resolve(strict=True)
     if not (recording / "replay" / "session.replay").is_file():
         raise ValueError(f"{recording} has no Gameplay Diagnostics recording (replay/session.replay).")
@@ -551,6 +562,11 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
                                   stderr=subprocess.STDOUT, creationflags=flags).returncode
     result = out / "replay-result.json"
     summary = json.loads(result.read_text(encoding="utf-8")) if result.is_file() else {}
+    if not summary:
+        # The runtime stopped before it opened the recording (or wrote no
+        # verdict): a host failure, whatever status it exited with.
+        print(f"Replay did not report a result (runtime exit {code}); see {out / 'run.log'}", file=sys.stderr)
+        return REPLAY_HOST_FAILURE
     print(f"Replay {summary.get('outcome', 'did not report')}: {summary.get('fields_verified', 0)} field(s) "
           f"verified; exit {code}; see {out}", file=sys.stderr)
     return code
