@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 from aurora_build import compiler_environment
+from object_cache import (cleared_arguments as cleared_object_cache_arguments, prepare as prepare_object_cache,
+    resolve as resolve_object_cache, summary as object_cache_summary)
 from common import ROOT, digest, run, work_root, write_json, default_gx_copy_mode
 from native_services_build import copy_runtime
 from native_memory_ownership import prepare as prepare_memory_ownership
@@ -299,8 +301,10 @@ def renderer_recipe_contract(*, graphics='aurora', render_pipeline='auto', game_
     return selected_runtime_recipe_abi(render_pipeline, gpu_frame_packets, core_source=core_source)
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
+    # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
+    shared_objects=resolve_object_cache(object_cache,object_cache_size)
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
@@ -489,6 +493,12 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
                       '-DGCNLLR_RECOMP_NET_ROOT='+(str(net_root) if net_root else '')))
     if function_manifest:
         configure.append('-DGCNLLR_FUNCTION_STACK_SPANS='+('ON' if function_stack_spans else 'OFF'))
+    object_cache_record=None
+    if shared_objects:
+        env,cache_arguments,object_cache_record=prepare_object_cache(shared_objects,env,work,logs/'ccache-stats.log')
+        configure+=cache_arguments
+    else:
+        configure+=cleared_object_cache_arguments(directory/'CMakeCache.txt')
     if not (directory/'CMakeCache.txt').is_file():
         configure += ['-DCMAKE_C_COMPILER='+env.get('CC','cc'),'-DCMAKE_CXX_COMPILER='+env.get('CXX','c++'),
             '-DCMAKE_C_FLAGS=-march=x86-64',
@@ -505,6 +515,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     derived_audio={str(path):digest(path) for path in derived}
     run([cmake,'--build',directory,'--target','gcnllr-native-reset','--parallel',jobs],
         env=env,log=logs/'build-native-system.log')
+    if object_cache_record:
+        object_cache_record['result']=object_cache_summary(object_cache_record['stats_log'])
     if firmware_identity(generated) != before:
         raise RuntimeError('Firmware identity changed during compilation')
     if apploader and firmware_identity(apploader,'apploader-native.json')!=app_before:
@@ -540,6 +552,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         # Every renderer mode's recipe ABI, so Play (a staged launcher carries
         # no renderer sources) can name the mode a legacy seed belongs to.
         'renderer_recipe_variants':known_recipe_variants(core_source) if graphics == 'aurora' else None,
+        'object_cache':object_cache_record,
         'bluewake':bluewake,'recompcore':head,
         'machine_sources':own_sources,'native_pipeline':native_pipeline,
         'memory_ownership':memory,
@@ -620,7 +633,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
 # underscores (title.json build.selections). Paths, parallelism, quality and
 # the development profile belong to the build entry, never to a title.
 SELECTION_EXCLUDED=('work_root','firmware_native','apploader_native','function_native_sources','jobs',
-    'quality','development','dsp_aot_dir','bios','netplay','recomp_net_root','native_thp_video','title')
+    'quality','development','dsp_aot_dir','bios','netplay','recomp_net_root','native_thp_video','title',
+    'object_cache','object_cache_size')
 
 
 def add_selection_arguments(parser):
@@ -704,6 +718,8 @@ def main():
     parser.add_argument('--recomp-net-root',type=Path,help='Use a local Recomp Net checkout with startup profile negotiation')
     parser.add_argument('--native-thp-video', action='store_true', help='Use the host THP decoder at verified title call sites')
     parser.add_argument('--title',type=Path,help='Optional title-owned firmware provider manifest')
+    parser.add_argument('--object-cache',type=Path,help='Shared ccache directory for compiled objects (default: $GCNLLR_OBJECT_CACHE; none)')
+    parser.add_argument('--object-cache-size',help='Object cache size bound, e.g. 20G (default: $GCNLLR_OBJECT_CACHE_SIZE or 20G)')
     add_selection_arguments(parser)
     args = parser.parse_args()
     if args.title:
@@ -714,6 +730,7 @@ def main():
         dsp_aot_dir=args.dsp_aot_dir,bios=args.bios,function_native_sources=args.function_native_sources,
         build_type='Release' if args.quality=='release' else 'Debug',development=args.development,
         netplay=args.netplay,recomp_net_root=args.recomp_net_root,native_thp_video=args.native_thp_video,
+        object_cache=args.object_cache,object_cache_size=args.object_cache_size,
         **selection_keywords(args)))
 
 

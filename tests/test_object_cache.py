@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: MIT
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import object_cache
+import recompcore_build
+import title_build
+import title_selections
+
+
+def completed(stdout):
+    return subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+
+
+class ObjectCache(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_absent_option_requests_nothing(self):
+        self.assertIsNone(object_cache.resolve(None, environ={}))
+        self.assertIsNone(object_cache.resolve(None, environ={object_cache.ENVIRONMENT: "  "}))
+        with self.assertRaisesRegex(object_cache.ObjectCacheError, "needs --object-cache"):
+            object_cache.resolve(None, "4G", environ={})
+
+    def test_command_line_wins_over_environment(self):
+        chosen = self.root / "cli"
+        environ = {object_cache.ENVIRONMENT: str(self.root / "env"), object_cache.SIZE_ENVIRONMENT: "8G"}
+        self.assertEqual(object_cache.resolve(chosen, environ=environ),
+                         {"directory": chosen.resolve(), "max_size": "8G"})
+        self.assertEqual(object_cache.resolve(None, environ=environ),
+                         {"directory": (self.root / "env").resolve(), "max_size": "8G"})
+        self.assertEqual(object_cache.resolve(chosen, "512M", environ=environ)["max_size"], "512M")
+        self.assertEqual(object_cache.resolve(chosen, environ={})["max_size"], object_cache.DEFAULT_MAX_SIZE)
+        self.assertEqual(object_cache.DEFAULT_MAX_SIZE, "20G")
+
+    def test_invalid_requests_fail(self):
+        with self.assertRaisesRegex(object_cache.ObjectCacheError, "absolute"):
+            object_cache.resolve(Path("relative/cache"), environ={})
+        for size in ("0G", "20", "lots", "-1G"):
+            with self.subTest(size=size), self.assertRaisesRegex(object_cache.ObjectCacheError, "size"):
+                object_cache.resolve(self.root, size, environ={})
+
+    def test_missing_ccache_is_a_clear_error(self):
+        with patch("shutil.which", return_value=None):
+            with self.assertRaisesRegex(object_cache.ObjectCacheError, "needs ccache on the build PATH"):
+                object_cache.prepare({"directory": self.root / "c", "max_size": "20G"}, {"PATH": ""},
+                                     self.root / "work", self.root / "stats.log")
+            with self.assertRaisesRegex(object_cache.ObjectCacheError, "needs ccache"):
+                object_cache.require_launcher({"PATH": ""})
+
+    def test_prepare_sets_an_exact_isolated_cache(self):
+        cache = {"directory": self.root / "objects", "max_size": "12G"}
+        work = self.root / "work"
+        stats = work / "logs/ccache-stats.log"
+        env = {"PATH": "bin", "CC": "gcc", "CXX": "g++", "CCACHE_DIR": "inherited",
+               "CCACHE_SLOPPINESS": "time_macros", "ccache_basedir": "x"}
+        with (patch("shutil.which", return_value="C:/tools/ccache.exe"),
+              patch.object(object_cache, "compiler_identity", return_value="ab" * 32),
+              patch("subprocess.run", return_value=completed("ccache version 4.10.2\nmore"))):
+            prepared, arguments, record = object_cache.prepare(cache, env, work, stats)
+        self.assertNotIn("CCACHE_SLOPPINESS", prepared)
+        self.assertNotIn("ccache_basedir", prepared)
+        self.assertEqual(prepared["CCACHE_DIR"], str(self.root / "objects"))
+        self.assertEqual(prepared["CCACHE_MAXSIZE"], "12G")
+        self.assertEqual(prepared["CCACHE_COMPILERCHECK"], "string:" + "ab" * 32)
+        self.assertEqual(prepared["CCACHE_STATSLOG"], str(stats))
+        self.assertNotIn("CCACHE_BASEDIR", prepared)  # only the guest targets set base_dir
+        self.assertEqual(stats.read_text(), "")
+        self.assertTrue((self.root / "objects").is_dir())
+        self.assertEqual(arguments, ["-DCMAKE_C_COMPILER_LAUNCHER=C:/tools/ccache.exe",
+                                     "-DCMAKE_CXX_COMPILER_LAUNCHER=C:/tools/ccache.exe",
+                                     "-DGCNLLR_OBJECT_CACHE_LAUNCHER=C:/tools/ccache.exe",
+                                     "-DGCNLLR_OBJECT_CACHE_BASE_DIR=" + work.resolve().as_posix()])
+        self.assertEqual(record["version"], "ccache version 4.10.2")
+        self.assertEqual(record["max_size"], "12G")
+        self.assertEqual(env["CCACHE_DIR"], "inherited")  # the caller's environment is untouched
+
+    def test_compiler_identity_follows_compiler_contents(self):
+        tools = self.root / "bin"
+        tools.mkdir()
+        for name in ("gcc.exe", "g++.exe", "cc1.exe", "cc1plus.exe", "as.exe"):
+            (tools / name).write_bytes(name.encode())
+
+        def which(name, path=None):
+            candidate = tools / (Path(name).name if name.endswith(".exe") else name + ".exe")
+            return str(candidate) if candidate.is_file() else None
+
+        def run(command, **_kwargs):
+            if command[1] == "--version":
+                return completed("gcc 15.2.0\n")
+            return completed(str(tools / (command[1].split("=", 1)[1] + ".exe")) + "\n")
+        env = {"PATH": str(tools), "CC": "gcc", "CXX": "g++"}
+        with patch("shutil.which", side_effect=which), patch("subprocess.run", side_effect=run):
+            first = object_cache.compiler_identity(env)
+            self.assertEqual(first, object_cache.compiler_identity(env))
+            (tools / "cc1plus.exe").write_bytes(b"rebuilt compiler")
+            self.assertNotEqual(first, object_cache.compiler_identity(env))
+
+    def test_absent_option_clears_a_previous_launcher(self):
+        cmake_cache = self.root / "CMakeCache.txt"
+        self.assertEqual(object_cache.cleared_arguments(cmake_cache), [])
+        cmake_cache.write_text("CMAKE_C_COMPILER_LAUNCHER:STRING=\nOTHER:BOOL=ON\n")
+        self.assertEqual(object_cache.cleared_arguments(cmake_cache), [])
+        cmake_cache.write_text("CMAKE_C_COMPILER_LAUNCHER:STRING=C:/ccache.exe\n")
+        self.assertEqual(object_cache.cleared_arguments(cmake_cache),
+                         ["-D" + name + "=" for name in object_cache.CMAKE_VARIABLES])
+
+    def test_summary_counts_this_builds_compilations(self):
+        stats = self.root / "stats.log"
+        stats.write_text("\n".join([
+            "# function-native\\abc\\dol\\unit_0001.c", "direct_cache_hit", "local_storage_hit",
+            "# function-native\\abc\\dol\\unit_0002.c", "cache_miss", "direct_cache_miss",
+            "# E:/cache/firmware/native/generated/chunks/chunk_01.c", "preprocessed_cache_hit",
+            "# E:/src/gcnllr/src/recompcore/machine.c", "cache_miss",
+            "# E:/work/native/app/CMakeFiles/pch.hxx.cxx", "could_not_use_precompiled_header",
+            ""]))
+        result = object_cache.summary(stats)
+        self.assertEqual((result["calls"], result["hits"], result["misses"]), (5, 2, 2))
+        self.assertEqual((result["direct_hits"], result["preprocessed_hits"]), (1, 1))
+        self.assertEqual(result["uncacheable"], {"could_not_use_precompiled_header": 1})
+        self.assertEqual(result["groups"]["function_native"], {"calls": 2, "hits": 1, "misses": 1, "uncacheable": 0})
+        self.assertEqual(result["groups"]["firmware_chunks"]["hits"], 1)
+        self.assertEqual(result["groups"]["other"], {"calls": 2, "hits": 0, "misses": 1, "uncacheable": 1})
+        with self.assertRaises(object_cache.ObjectCacheError):
+            object_cache.summary(self.root / "missing.log")
+
+
+class Plumbing(unittest.TestCase):
+    def test_host_build_command_line_and_environment(self):
+        argv = ["recompcore_build.py", "--work-root", "W:/work", "--firmware-native", "W:/fw",
+                "--object-cache", "G:/objects", "--object-cache-size", "16G"]
+        with (patch.object(sys, "argv", argv), patch.object(recompcore_build, "build") as build,
+              patch.object(recompcore_build, "work_root", side_effect=lambda value: Path(value)),
+              patch("builtins.print")):
+            recompcore_build.main()
+        self.assertEqual(build.call_args.kwargs["object_cache"], Path("G:/objects"))
+        self.assertEqual(build.call_args.kwargs["object_cache_size"], "16G")
+        with (patch.object(sys, "argv", argv[:5]), patch.object(recompcore_build, "build") as build,
+              patch.object(recompcore_build, "work_root", side_effect=lambda value: Path(value)),
+              patch("builtins.print")):
+            recompcore_build.main()
+        # Absent: build() falls back to GCNLLR_OBJECT_CACHE, else no cache.
+        self.assertIsNone(build.call_args.kwargs["object_cache"])
+        self.assertIsNone(build.call_args.kwargs["object_cache_size"])
+
+    def test_title_command_line_reaches_the_title_build(self):
+        import title
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "title.json"
+            manifest.write_text(json.dumps({"input": {"kind": "disc"}}))
+            argv = ["--title", str(manifest), "build", "--work-root", directory, "--bios", directory,
+                    "--disc", str(manifest), "--object-cache", "G:/objects", "--object-cache-size", "10G"]
+            with patch.object(title_build, "build", return_value="launcher") as build, patch("builtins.print"):
+                self.assertEqual(title.main(argv), 0)
+            self.assertEqual(build.call_args.kwargs["object_cache"], Path("G:/objects"))
+            self.assertEqual(build.call_args.kwargs["object_cache_size"], "10G")
+            with patch.object(title_build, "build", return_value="launcher") as build, patch("builtins.print"):
+                title.main(argv[:-4])
+            self.assertIsNone(build.call_args.kwargs["object_cache"])
+
+    def test_host_keywords_only_for_a_requested_cache(self):
+        self.assertEqual(title_build.cache_keywords(None), {})
+        self.assertEqual(title_build.cache_keywords({"directory": Path("G:/o"), "max_size": "20G"}),
+                         {"object_cache": Path("G:/o"), "object_cache_size": "20G"})
+
+    def test_cache_is_a_build_entry_option_not_a_title_selection(self):
+        for name in ("object_cache", "object_cache_size"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "belongs to the build entry"):
+                title_selections.host_keywords({name: "G:/objects"})
+
+    def test_only_generated_guest_targets_use_a_relative_base_dir(self):
+        text = (ROOT / "src/recompcore/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("foreach(_cached_target gcnllr_native_firmware gcnllr-native-reset)", text)
+        self.assertEqual(text.count("base_dir=${GCNLLR_OBJECT_CACHE_BASE_DIR}"), 2)
+        self.assertNotIn("CCACHE_BASEDIR", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

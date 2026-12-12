@@ -49,3 +49,50 @@ configuration versions unless `--drop-older-config-versions` is given.
 and shader-selection records only: no driver binaries, paths or game data.
 The Dawn `dawn_cache.db` beside it holds compiled driver code for one GPU and
 driver, and is never shipped.
+
+## Shared object cache
+
+`tools/title.py build --object-cache DIR` (or `GCNLLR_OBJECT_CACHE=DIR`) routes
+every C/C++ compile of the native application, its firmware static library
+and the launcher through ccache with one cache directory that other work
+roots and builds share. `--object-cache-size` / `GCNLLR_OBJECT_CACHE_SIZE`
+bound it (default 20G; ccache evicts the oldest objects). The command line
+wins over the environment. `tools/recompcore_build.py` accepts the same
+options; the block-native producer receives them through the environment.
+Without the option nothing changes: no compiler launcher, no ccache settings,
+and a tree that was configured with a cache is reconfigured without it. A
+requested cache with no `ccache` on the build PATH fails before generation.
+
+Exactness. ccache reuses an object only for the same preprocessed input,
+arguments and compiler. The compiler check is a hash of the gcc/g++ drivers,
+`cc1`, `cc1plus` and `as` contents plus their version text, so a rebuilt
+compiler at the same path never hits. Inherited `CCACHE_*` settings are
+removed, so ccache's strict defaults apply: the current date joins the hash
+of a `__DATE__` user, and `__TIME__` users and precompiled headers are compiled
+every time rather than reused.
+
+Paths. ccache can make paths relative only under one base directory on one
+drive. The generated guest targets (`gcnllr_native_firmware`, the BIOS
+chunks, and `gcnllr-native-reset`, the function-native DOL units and the REL
+catalog) use `base_dir=<work root>`: their work-root sources and headers use
+no `__FILE__`, and GCC writes only the source basename into the object, so the
+relative compile is byte-identical to the plain one. Every other target keeps
+absolute paths, so `__FILE__` strings in dependencies (Abseil, Dawn, Tracy,
+GXRuntime graphics) stay exactly what an uncached build produces; those
+objects hit only when the same work root rebuilds them. Sources outside the
+work root (the clone, the shared `--cache` firmware chunks) stay absolute, so
+cross-work-root reuse needs the same clone and `--cache` paths.
+
+What hits across work roots. BIOS chunks hit when the firmware generation and
+the firmware target's definitions match. DOL units hit only between builds
+whose `gcnllr-native-reset` target-wide definitions match: a different
+renderer mode (for example `gx_frame_packets=false`) changes those
+definitions and so every unit's hash. Debug (`--quality quick`) compiles use
+`-g`, which hashes the build directory, so they reuse only within a work root.
+
+Each build writes its own stats log (`recompcore-system/logs/ccache-stats.log`,
+`logs/launcher-ccache-stats.log`); hit, miss and uncacheable counts, split
+into firmware chunks, function-native units and other sources, go into
+`recompcore-system/native-build.json` (`object_cache`) and the title receipt
+(`object_cache.used`, `.native`, `.launcher`). Keep the directory off the
+system drive and off slow shared disks; any drive the build can reach works.

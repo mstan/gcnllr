@@ -165,8 +165,14 @@ def verify_firmware_module(built,options,host,firmware=None):
     if missing:raise ValueError('The BIOS CPU module lacks required exports: '+', '.join(missing))
     return {'receipt':str(built),'sha256':value['sha256'],'exports_checked':sorted(required),**expected}
 
-def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,selections=None):
+def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,selections=None,
+          object_cache=None,object_cache_size=None):
     import title_generation
+    import object_cache as shared_objects
+    # Opt-in shared compiled-object cache (GCNLLR_OBJECT_CACHE when not given).
+    # Checked before any generation so a missing ccache fails at once.
+    objects=shared_objects.resolve(object_cache,object_cache_size)
+    if objects:shared_objects.require_launcher(select(environment(work.resolve()))[0])
     title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
     from title_providers import configure as configure_providers
@@ -207,7 +213,12 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
             '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality,
             '--cache',str(cache)]
         if development:command.append('--development')
-        subprocess.run(command+forwarded,check=True)
+        # The block-native producer runs recompcore_build.py itself; it reads
+        # the cache from the inherited environment.
+        child=dict(os.environ)
+        for name in (shared_objects.ENVIRONMENT,shared_objects.SIZE_ENVIRONMENT):child.pop(name,None)
+        if objects:child.update({shared_objects.ENVIRONMENT:str(objects['directory']),shared_objects.SIZE_ENVIRONMENT:objects['max_size']})
+        subprocess.run(command+forwarded,check=True,env=child)
     elif recipe=='function-native':
         from recompcore_firmware import prepare as prepare_firmware
         from recompcore_apploader import prepare as prepare_apploader
@@ -225,7 +236,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
             netplay=bool(profile['application'].get('netplay',False)),
-            native_thp_video=generation['native_thp_video'],**keywords)
+            native_thp_video=generation['native_thp_video'],**cache_keywords(objects),**keywords)
         host=work/'recompcore-system/native-build.json'
         host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         module=build_firmware_module(work,firmware,jobs,module_options) if module_options else None
@@ -245,7 +256,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         firmware=firmware or prepare_firmware(cache,original,donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         build_host(work,firmware,jobs,bios=bios,
-            build_type='Release' if quality=='release' else 'Debug',development=development,**keywords)
+            build_type='Release' if quality=='release' else 'Debug',development=development,**cache_keywords(objects),**keywords)
         host=work/'recompcore-system/native-build.json'
         module=build_firmware_module(work,firmware,jobs,module_options) if module_options else None
         write_json(work/profile['application']['receipt'],{'runtime':'recompcore','native_host':str(host),
@@ -287,8 +298,26 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
     configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,
         '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios),*options]
+    launcher_cache=None
+    if objects:
+        # The launcher compiles engine and title sources only: plain launcher,
+        # absolute paths, no base_dir.
+        env,arguments,launcher_cache=shared_objects.prepare(objects,env,work,work/'logs/launcher-ccache-stats.log')
+        configure+=[argument for argument in arguments if argument.startswith('-DCMAKE_')]
+    else:
+        configure+=[argument for argument in shared_objects.cleared_arguments(launcher/'CMakeCache.txt')
+                    if argument.startswith('-DCMAKE_')]
     if os.environ.get('RECOMP_UI_ROOT'):configure.append('-DRECOMP_UI_ROOT='+os.environ['RECOMP_UI_ROOT'])
     if os.environ.get('GCNLLR_CORE_SOURCE_DIR'):configure.append('-DGCNLLR_CORE_SOURCE_DIR='+os.environ['GCNLLR_CORE_SOURCE_DIR'])
     run(configure,env=env,log=work/'logs/launcher-configure.log')
     run([cmake,'--build',launcher,'--target','gcnllr-title-app','--parallel',jobs],env=env,log=work/'logs/launcher-build.log')
+    native=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8')).get('object_cache')
+    if launcher_cache:launcher_cache['result']=shared_objects.summary(launcher_cache['stats_log'])
+    receipt['object_cache']={'used':bool(objects),'native':native,'launcher':launcher_cache}
+    write_json(receipt_path,receipt)
     return launcher
+
+
+def cache_keywords(objects):
+    """Host build arguments for a resolved object cache; none when unused."""
+    return {'object_cache':objects['directory'],'object_cache_size':objects['max_size']} if objects else {}
