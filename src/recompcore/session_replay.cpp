@@ -679,6 +679,15 @@ inline void digest_le(GcnSessionDigestBuilder* b, uint64_t value, unsigned width
     }
     b->length += width;
 }
+// Little-endian hosts already hold arrays in the serialized byte order and
+// append them as byte runs; every other host serializes value by value.
+// GCN_SESSION_DIGEST_PORTABLE forces the portable path (tests check both).
+#if !defined(GCN_SESSION_DIGEST_PORTABLE) && \
+    ((defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_WIN32))
+constexpr bool kLittleEndianHost = true;
+#else
+constexpr bool kLittleEndianHost = false;
+#endif
 } // namespace
 extern "C" void gcn_session_digest_begin(GcnSessionDigestBuilder* b, uint64_t seed) {
     b->seed = seed; b->length = 0; b->used = 0;
@@ -696,15 +705,20 @@ extern "C" void gcn_session_digest_bools(GcnSessionDigestBuilder* b, const bool*
     for (size_t i = 0; i < n; ++i) digest_le(b, v[i] ? 1u : 0u, 1);
 }
 extern "C" void gcn_session_digest_u16s(GcnSessionDigestBuilder* b, const uint16_t* v, size_t n) {
+    if (kLittleEndianHost) return gcn_session_digest_u8s(b, reinterpret_cast<const uint8_t*>(v), n * 2);
     for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 2);
 }
 extern "C" void gcn_session_digest_u32s(GcnSessionDigestBuilder* b, const uint32_t* v, size_t n) {
+    if (kLittleEndianHost) return gcn_session_digest_u8s(b, reinterpret_cast<const uint8_t*>(v), n * 4);
     for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 4);
 }
 extern "C" void gcn_session_digest_u64s(GcnSessionDigestBuilder* b, const uint64_t* v, size_t n) {
+    if (kLittleEndianHost) return gcn_session_digest_u8s(b, reinterpret_cast<const uint8_t*>(v), n * 8);
     for (size_t i = 0; i < n; ++i) digest_le(b, v[i], 8);
 }
 extern "C" void gcn_session_digest_f64s(GcnSessionDigestBuilder* b, const double* v, size_t n) {
+    static_assert(sizeof(double) == 8, "f64 is IEEE-754 binary64");
+    if (kLittleEndianHost) return gcn_session_digest_u8s(b, reinterpret_cast<const uint8_t*>(v), n * 8);
     for (size_t i = 0; i < n; ++i) {
         uint64_t bits;
         std::memcpy(&bits, &v[i], 8);
