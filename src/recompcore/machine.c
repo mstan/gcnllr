@@ -1927,9 +1927,6 @@ int main(int argc, char** argv) {
         free(raw);machine_cpu_free(&machine);
         return gcn_session_exit_code(2);
     }
-    /* Recording: the renderer cache start state, before the renderer opens it. */
-    if(session.record && !session.replay && data && cache)
-        gcn_session_capture_render_cache(cache,getenv("GCNLLR_PIPELINE_CACHE_SEED"));
     GcnFirmwareConfig config = {0};
     config.cpu = machine.cpu;
     config.scrambled_ipl = raw;
@@ -2184,6 +2181,8 @@ int main(int argc, char** argv) {
     if(session.replay && !machine.failed) {
         const GcnSessionHeaderLine gpu=session_gpu(&session);
         if(!gcn_session_check(&gpu))machine.failed=true;
+        /* Draws follow the recorded renderer path from the first guest draw. */
+        else session_render_hook(true);
     }
     if(session.record && !machine.failed) {
         /* Capture the console media exactly as the guest will first see them. */
@@ -2198,8 +2197,12 @@ int main(int argc, char** argv) {
             }
         }
         session_lines[session_line_count]=session_gpu(&session);
-        if(gcn_session_record_begin(session.record,session_lines,session_line_count+1,&media,&session.options))
+        /* The renderer prepared its cache in graphics start; no guest draw yet. */
+        session_render_start(data!=NULL);
+        if(gcn_session_record_begin(session.record,session_lines,session_line_count+1,&media,&session.options)) {
             gcn_session_hash_disc_async(disc);
+            session_render_hook(true);
+        }
     }
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0] && !machine.failed) {

@@ -16,10 +16,14 @@
  *   GCNREPLAY <format>
  *   BUILD ... ROM ... MODS ... RECORDS ... <GameCube keys, see machine glue>
  *   SRAM <hex> / RTC <counter> <running> / CARDA|CARDB <none|image size xxh3>
- *   RCACHE <none reason | files <n> seed <relpath|->>  renderer cache media
- *   RFILE<i> <size> <xxh3> <relpath>       one renderer cache file
+ *   RSTART <count> <xxh3> | RSTART none <reason>
+ *                                          renderer pipelines usable at start
  *   DIGEST <slice 524288 | full>
- *   S <offset> <size> <hash64> <A|B|R>     compressed card / cache file blob
+ *   S <offset> <size> <hash64> <A|B|P>     compressed card / start-set blob
+ *   R <draw> <pipeline> <field>            renderer path: the first draw that
+ *                                          used <pipeline> specialized (not in
+ *                                          the start set); <draw> counts every
+ *                                          draw that could use the fallback
  *   I <seq> <F|P> <field> <cycles> <connected> <port0> .. <port3>
  *                                          pad admission, only on change
  *   K <seq> <field> <port> <present> <yaw> <pitch> <strafe> <visor> <lock>
@@ -40,7 +44,7 @@
 extern "C" {
 #endif
 
-enum { GCN_SESSION_PORTS = 4, GCN_SESSION_FORMAT = 1 };
+enum { GCN_SESSION_PORTS = 4, GCN_SESSION_FORMAT = 2 };
 
 typedef struct GcnSessionPad {
     uint16_t buttons;
@@ -162,18 +166,35 @@ int gcn_session_exit_code(int host_code);
 void gcn_session_hash_disc_async(const char* disc_path);
 bool gcn_session_verify_disc(const char* disc_path);
 
-/* Renderer recipe cache start state. Which compiled pipelines exist decides
- * whether a draw renders through its pipeline or the general fallback, and
- * GPU copy bytes the guest reads back (resident copy materialization) follow
- * from that, so the cache is console media of the session. Recording: call
- * before the renderer opens the cache (files up to 64 MiB, plus the recipe
- * seed when it lies outside); gcn_session_record_begin writes them as RCACHE/
- * RFILE<n> header lines and compressed S..R blobs. Playback: mounts the
- * recorded files in a new <report dir>/render-cache directory and returns it
- * and the seed path ("" without one); 1 mounted, 0 none recorded, -1 failure.
- * The player's own cache is never opened or changed by a replay. */
-void gcn_session_capture_render_cache(const char* cache_dir, const char* seed_path);
-int gcn_session_render_cache(char* dir, size_t dir_size, char* seed, size_t seed_size);
+/* Renderer path. A retail draw renders through its specialized pipeline or,
+ * while that compiles asynchronously, the general fallback; the two produce
+ * different bytes, which reach guest memory through GPU copies and EFB peeks.
+ * Compile completion is host timing, so the session owns the choice:
+ *   - gcn_session_render_start, before gcn_session_record_begin: the
+ *     pipelines usable at session start (RSTART + S..P blob), or none with
+ *     the reason (a renderer without such a choice, or not captured);
+ *   - gcn_session_render_path, for every draw that may use the fallback, in
+ *     guest command-stream order (any one thread). Recording returns `ready`
+ *     unchanged (host-only observation) and writes R for the first draw that
+ *     uses a pipeline outside the start set. Playback returns the recorded
+ *     choice whatever this run has compiled: the fallback until the recorded
+ *     draw, the specialized pipeline from it on (the caller compiles it first
+ *     when not ready; a stall), and never for a pipeline the recording did not
+ *     draw specialized. A different pipeline at a recorded draw is a
+ *     divergence, reported at the next field edge.
+ * The draw ordinal is guest-deterministic: the FIFO command stream is a pure
+ * function of guest execution and the renderer reaches the decision once per
+ * draw command in stream order, however bytes are chunked or which thread
+ * translates them. Fields are informational (a worker translator lags). */
+void gcn_session_render_start(const uint64_t* pipelines, size_t count, const char* none_reason);
+int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t field);
+/* Playback renders with a new, empty renderer cache in the report directory
+ * (<report>/render-cache[-n]); correctness never depends on its contents. A
+ * recipe seed (seed_in) is copied in as a compile speed-up only; the player's
+ * own cache and seed file are never opened by the renderer. Returns 1 with
+ * the directory and the copied seed ("" without one), 0 when not playing,
+ * -1 on failure. */
+int gcn_session_render_cache(char* dir, size_t dir_size, const char* seed_in, char* seed, size_t seed_size);
 
 /* Shared digest (XXH3-64); machine parts and tests use the same function. */
 uint64_t gcn_session_hash(const void* data, size_t size, uint64_t seed);
@@ -181,6 +202,9 @@ uint64_t gcn_session_hash(const void* data, size_t size, uint64_t seed);
  * the session and records/bytes accepted. */
 typedef struct GcnSessionStats {
     uint64_t fields, admissions, rows, bytes, digest_ns, writer_ns;
+    /* Renderer path: draws decided, R transitions written or replayed, and
+     * playback switches to a pipeline this run had not compiled yet. */
+    uint64_t render_draws, render_transitions, render_waits;
 } GcnSessionStats;
 GcnSessionStats gcn_session_stats(void);
 

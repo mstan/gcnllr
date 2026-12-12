@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,10 +54,6 @@ fs::path from_utf8(const std::string& text) {
 }
 std::string utf8(const fs::path& path) {
     const auto text = path.u8string();
-    return std::string(text.begin(), text.end());
-}
-std::string generic_utf8(const fs::path& path) {
-    const auto text = path.generic_u8string();
     return std::string(text.begin(), text.end());
 }
 std::FILE* open_file(const std::string& path, const char* mode) {
@@ -210,7 +207,6 @@ struct Session {
     std::string peeked; bool has_peek = false, eof = false, truncated = false;
     std::map<std::string, std::string> header;
     std::vector<std::vector<uint8_t>> media;
-    std::vector<std::pair<std::string, std::vector<uint8_t>>> render_files; std::string render_seed;
     uint64_t verified = 0, last_verified_field = 0;
     std::string end_reason;
     std::FILE* full_log = nullptr;
@@ -222,19 +218,84 @@ struct Session {
 };
 Session S;
 
-// Renderer cache start state, captured before the renderer opens it (it lives
-// across reset_session: recording begins after graphics start).
-struct RenderCapture {
-    bool captured = false;
-    std::string reason;  // non-empty: not recorded, and why
-    std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
-    std::string seed;    // relative path of the recipe seed, or empty
+// ── Renderer path ────────────────────────────────────────────────────────
+// A set of pipeline hashes on the draw path: open addressing, no allocation
+// per lookup. Key 0 is held by a flag.
+struct PipelineSet {
+    std::vector<uint64_t> slots;
+    size_t used = 0;
+    bool zero = false;
+    static size_t mix(uint64_t v) {
+        v ^= v >> 33; v *= 0xff51afd7ed558ccdull; v ^= v >> 33;
+        return size_t(v);
+    }
+    bool contains(uint64_t key) const {
+        if (!key) return zero;
+        if (slots.empty()) return false;
+        const size_t mask = slots.size() - 1;
+        for (size_t i = mix(key) & mask;; i = (i + 1) & mask) {
+            if (slots[i] == key) return true;
+            if (!slots[i]) return false;
+        }
+    }
+    bool insert(uint64_t key) {  // true when new
+        if (!key) { const bool added = !zero; zero = true; return added; }
+        if ((used + 1) * 2 > slots.size()) {
+            std::vector<uint64_t> old;
+            old.swap(slots);
+            slots.assign(old.empty() ? 1024 : old.size() * 2, 0);
+            used = 0;
+            for (const uint64_t k : old) if (k) insert(k);
+        }
+        const size_t mask = slots.size() - 1;
+        for (size_t i = mix(key) & mask;; i = (i + 1) & mask) {
+            if (slots[i] == key) return false;
+            if (!slots[i]) { slots[i] = key; ++used; return true; }
+        }
+    }
+    size_t size() const { return used + (zero ? 1u : 0u); }
 };
-RenderCapture R;
-constexpr uint64_t kRenderCacheCap = 64ull * 1024 * 1024;
+
+// The usable start set, captured after the renderer prepared its cache and
+// before recording begins (it lives across reset_session).
+struct RenderStart {
+    bool captured = false;
+    std::string none;               // non-empty: no start set, and why
+    std::vector<uint64_t> pipelines; // sorted, unique
+};
+RenderStart RS;
+
+struct Transition { uint64_t draw, pipeline, field; };
+// Session renderer-path state. Touched only by the translation thread once
+// the session runs (begin/close are ordered around it by the caller).
+struct RenderPath {
+    bool gated = false;      // the recording carries a start set
+    PipelineSet usable;      // start set plus pipelines switched so far
+    uint64_t draws = 0;
+    bool have_last = false; uint64_t last = 0;  // the previous draw's usable pipeline
+    std::vector<Transition> transitions;        // playback: every recorded R
+    size_t next = 0;
+};
+RenderPath RP;
+// A render-path divergence found on the translation thread, reported by the
+// next field edge on the machine thread.
+std::mutex render_mismatch_mutex;
+std::atomic<bool> render_mismatch{false};
+std::string render_want, render_have, render_detail;
+
+void render_diverged(const std::string& want, const std::string& have, const std::string& detail) {
+    std::lock_guard lock(render_mismatch_mutex);
+    if (render_mismatch.load(std::memory_order_relaxed)) return;
+    render_want = want; render_have = have; render_detail = detail;
+    render_mismatch.store(true, std::memory_order_release);
+}
+
+// Rows can come from the machine thread and a worker translation thread.
+std::recursive_mutex emit_mutex;
 
 // ── Recording ────────────────────────────────────────────────────────────
 void stop_recording(const char* why) {
+    std::lock_guard lock(emit_mutex);
     if (S.mode != Mode::Record || S.stopped) return;
     S.stopped = true;
     std::fprintf(stderr, "[session-record] stopped at field %" PRIu64 ": %s; the recording through the "
@@ -245,6 +306,7 @@ void stop_recording(const char* why) {
     if (S.writer) { (void)S.writer->line(row); (void)S.writer->end(); }
 }
 bool emit(const char* row, size_t n) {
+    std::lock_guard lock(emit_mutex);
     if (S.mode != Mode::Record || S.stopped || !S.writer) return false;
     if (S.bytes + n > S.cap) {
         char why[96];
@@ -286,13 +348,14 @@ bool read_line(std::string& out) {
     if (!out.empty()) S.truncated = true;
     return false;
 }
-// The next record that playback compares; host timeline rows are skipped.
+// The next record that playback compares; host timeline rows are skipped and
+// renderer-path rows were read ahead by the render-path scan.
 const std::string* peek() {
     if (S.has_peek) return &S.peeked;
     if (S.eof) return nullptr;
     for (;;) {
         if (!read_line(S.peeked)) { S.eof = true; return nullptr; }
-        if (S.peeked.size() >= 2 && S.peeked[0] == 'T' && S.peeked[1] == ' ') continue;
+        if (S.peeked.size() >= 2 && (S.peeked[0] == 'T' || S.peeked[0] == 'R') && S.peeked[1] == ' ') continue;
         S.has_peek = true;
         return &S.peeked;
     }
@@ -401,8 +464,11 @@ static void reset_session() {
     for (unsigned i = 0; i < GCN_SESSION_PORTS; ++i) { S.have_mouse[i] = S.mouse_present[i] = false; S.mouse[i] = {}; }
     S.mouse_seq = 0; S.have_view = false; S.view = {}; S.field = S.cycles = 0;
     S.peeked.clear(); S.has_peek = S.eof = S.truncated = false;
-    S.header.clear(); S.media.clear(); S.render_files.clear(); S.render_seed.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
+    S.header.clear(); S.media.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
     S.mem1 = {}; S.aram = {}; S.disc_cancel = false; S.stats = {};
+    RP = RenderPath{};
+    std::lock_guard lock(render_mismatch_mutex);
+    render_mismatch = false; render_want.clear(); render_have.clear(); render_detail.clear();
 }
 
 extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeaderLine* lines, size_t count,
@@ -455,26 +521,26 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
             header += text;
         }
     }
-    // Renderer recipe cache start state: which pipelines exist decides whether
-    // a draw uses its compiled pipeline or the general fallback, and GPU copy
-    // bytes the guest reads back follow from that. Playback mounts a copy.
-    if (!R.captured) header += "RCACHE none not-captured\n";
-    else if (!R.reason.empty()) header += "RCACHE none " + R.reason + "\n";
+    // Renderer pipelines usable at start: a draw uses one of them, or one
+    // listed by a later R row, specialized; any other uses the fallback.
+    if (!RS.captured) header += "RSTART none not-captured\n";
+    else if (!RS.none.empty()) header += "RSTART none " + RS.none + "\n";
     else {
-        header += "RCACHE files " + std::to_string(R.files.size()) + " seed " + (R.seed.empty() ? "-" : R.seed) + "\n";
-        for (size_t i = 0; i < R.files.size(); ++i) {
-            const auto& file = R.files[i];
-            if (!pack(file.second.data(), file.second.size(), 'R')) {
-                std::fprintf(stderr, "[session-record] cannot compress the renderer cache; recording is off\n");
-                return false;
-            }
-            char text[96];
-            std::snprintf(text, sizeof text, "RFILE%zu %zu %016" PRIx64 " ", i, file.second.size(),
-                          XXH3_64bits(file.second.data(), file.second.size()));
-            header += text + file.first + "\n";
+        std::vector<uint8_t> bytes(RS.pipelines.size() * 8);
+        for (size_t i = 0; i < RS.pipelines.size(); ++i)
+            for (unsigned b = 0; b < 8; ++b) bytes[i * 8 + b] = uint8_t(RS.pipelines[i] >> (8 * b));
+        if (!pack(bytes.data(), bytes.size(), 'P')) {
+            std::fprintf(stderr, "[session-record] cannot compress the renderer start set; recording is off\n");
+            return false;
         }
+        char text[96];
+        std::snprintf(text, sizeof text, "RSTART %zu %016" PRIx64 "\n", RS.pipelines.size(),
+                      XXH3_64bits(bytes.data(), bytes.size()));
+        header += text;
+        RP.gated = true;
+        for (const uint64_t p : RS.pipelines) RP.usable.insert(p);
     }
-    R = RenderCapture{};
+    RS = RenderStart{};
     header += S.full ? "DIGEST full\n" : "DIGEST slice " + std::to_string(kSlice) + "\n";
     S.writer = ReplayWriter::create_with_capacity(ReplayWriter::Format::Hashed64, S.options.queue_bytes);
     if (!S.writer || !S.writer->begin(S.path, header, {}, {})) {
@@ -577,46 +643,76 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         out.card[slot].data = raw.data();
         out.card[slot].size = size;
     }
-    // Renderer recipe cache start state (mounted by gcn_session_render_cache).
-    const char* rcache = gcn_session_header("RCACHE");
-    unsigned long long rfiles = 0;
-    if (rcache && !std::strncmp(rcache, "files ", 6)) {
-        int at = 0;
-        if (std::sscanf(rcache, "files %llu seed %n", &rfiles, &at) != 1 || !at || !rcache[at] || rfiles > 4096) {
-            if (states) std::fclose(states);
-            return refuse("invalid RCACHE record");
-        }
-        S.render_seed = std::strcmp(rcache + at, "-") ? rcache + at : "";
+    // Renderer pipelines usable at the recording's start.
+    const char* rstart = gcn_session_header("RSTART");
+    if (!rstart) {
+        if (states) std::fclose(states);
+        return refuse("the recording has no RSTART record");
     }
-    for (unsigned long long i = 0; i < rfiles; ++i) {
-        const std::string key = "RFILE" + std::to_string(i);
-        const char* entry = gcn_session_header(key.c_str());
-        unsigned long long size = 0; uint64_t digest = 0; int used = 0;
-        if (!entry || std::sscanf(entry, "%llu %" SCNx64 " %n", &size, &digest, &used) != 2 || !used ||
-            !entry[used] || size > kRenderCacheCap) {
+    if (!std::strncmp(rstart, "none ", 5)) {
+        // Software and all-blocking renderers make no timing-dependent choice.
+        if (std::strcmp(rstart + 5, "software-renderer") && std::strcmp(rstart + 5, "renderer-blocking") &&
+            std::strcmp(rstart + 5, "no-renderer"))
+            std::fprintf(stderr, "[session-replay] warning: the recording has no renderer start set (%s); draws "
+                         "choose their pipeline by this run's readiness and GPU bytes the game reads can differ\n",
+                         rstart + 5);
+    } else {
+        unsigned long long count = 0; uint64_t digest = 0;
+        if (std::sscanf(rstart, "%llu %" SCNx64, &count, &digest) != 2 || count > (1ull << 24)) {
             if (states) std::fclose(states);
-            return refuse("invalid " + key + " record");
+            return refuse("invalid RSTART record");
         }
         const std::string* s = peek();
         unsigned long long offset, packed; uint64_t hash; char kind;
         if (!s || std::sscanf(s->c_str(), "S %llu %llu %" SCNx64 " %c", &offset, &packed, &hash, &kind) != 4 ||
-            kind != 'R' || packed > 256ull * 1024 * 1024) {
+            kind != 'P' || packed > 256ull * 1024 * 1024) {
             if (states) std::fclose(states);
-            return refuse("the recording's " + key + " image record is missing");
+            return refuse("the recording's renderer start set record is missing");
         }
         consume();
         if (!states && !(states = open_file(state_path, "rb"))) return refuse("cannot open " + state_path);
         std::vector<uint8_t> blob(static_cast<size_t>(packed));
-        std::vector<uint8_t> raw(static_cast<size_t>(size));
-        uLongf length = uLongf(size);
+        std::vector<uint8_t> raw(static_cast<size_t>(count * 8) + 1);  // +1: never a null destination
+        uLongf length = uLongf(raw.size());
         if (seek_file(states, offset) || std::fread(blob.data(), 1, blob.size(), states) != blob.size() ||
             recomp::diagnostics::replay_hash(blob.data(), blob.size()) != hash ||
-            uncompress(raw.data(), &length, blob.data(), uLong(blob.size())) != Z_OK || length != size ||
-            XXH3_64bits(raw.data(), raw.size()) != digest) {
+            uncompress(raw.data(), &length, blob.data(), uLong(blob.size())) != Z_OK || length != count * 8 ||
+            XXH3_64bits(raw.data(), size_t(length)) != digest) {
             std::fclose(states);
-            return refuse("the recorded renderer cache file " + std::string(entry + used) + " is missing or damaged");
+            return refuse("the recorded renderer start set is missing or damaged");
         }
-        S.render_files.emplace_back(entry + used, std::move(raw));
+        RP.gated = true;
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t p = 0;
+            for (unsigned b = 0; b < 8; ++b) p |= uint64_t(raw[i * 8 + b]) << (8 * b);
+            RP.usable.insert(p);
+        }
+        // Every R row, read ahead in one pass (rows come in draw order; the
+        // main reader skips them). Only complete lines count.
+        std::FILE* scan = open_file(S.path, "rb");
+        if (!scan) { std::fclose(states); return refuse("cannot open " + S.path); }
+        char line[kLine + 2];
+        uint64_t previous = 0;
+        while (std::fgets(line, sizeof line, scan)) {
+            const size_t n = std::strlen(line);
+            if (!n || line[n - 1] != '\n') {
+                if (std::feof(scan)) break;  // truncated tail
+                int c;                       // a longer row (never an R row): skip its rest
+                while ((c = std::fgetc(scan)) != EOF && c != '\n') {}
+                continue;
+            }
+            if (line[0] != 'R' || line[1] != ' ') continue;
+            unsigned long long draw, field; uint64_t pipeline;
+            if (std::sscanf(line + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 || draw <= previous) {
+                std::fclose(scan); std::fclose(states);
+                return refuse(std::string("invalid renderer path record: ") + line);
+            }
+            previous = draw;
+            RP.transitions.push_back({draw, pipeline, field});
+        }
+        std::fclose(scan);
+        std::fprintf(stderr, "[session-replay] renderer path: %llu pipeline(s) usable at start, %zu recorded switch(es); "
+                     "draws follow the recording, not this run's compile progress\n", count, RP.transitions.size());
     }
     if (states) std::fclose(states);
     const char* digest = gcn_session_header("DIGEST");
@@ -638,52 +734,59 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     return true;
 }
 
-extern "C" void gcn_session_capture_render_cache(const char* cache_dir, const char* seed_path) {
-    R = RenderCapture{};
-    R.captured = true;
-    std::error_code error;
-    const fs::path root = cache_dir && *cache_dir ? from_utf8(cache_dir) : fs::path();
-    if (root.empty() || !fs::is_directory(root, error)) { R.reason = "no-cache-directory"; return; }
-    uint64_t total = 0;
-    auto add = [&total](const fs::path& file, const std::string& name) {
-        std::FILE* stream = open_file(utf8(file), "rb");
-        if (!stream) { R.reason = "unreadable"; return false; }
-        std::vector<uint8_t> bytes;
-        uint8_t chunk[65536];
-        size_t got;
-        while ((got = std::fread(chunk, 1, sizeof chunk, stream)) > 0) {
-            total += got;
-            if (total > kRenderCacheCap) { std::fclose(stream); R.reason = "over-64MiB"; return false; }
-            bytes.insert(bytes.end(), chunk, chunk + got);
-        }
-        std::fclose(stream);
-        R.files.emplace_back(name, std::move(bytes));
-        return true;
-    };
-    std::vector<fs::path> files;
-    for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error))
-        if (it->is_regular_file(error)) files.push_back(it->path());
-    if (error) { R.reason = "unlistable"; return; }
-    std::sort(files.begin(), files.end());
-    for (const auto& file : files)
-        if (!add(file, generic_utf8(file.lexically_relative(root)))) { R.files.clear(); return; }
-    if (seed_path && *seed_path) {
-        const fs::path seed = from_utf8(seed_path);
-        if (fs::is_regular_file(seed, error)) {
-            const fs::path relative = fs::weakly_canonical(seed, error).lexically_relative(fs::weakly_canonical(root, error));
-            const std::string name = generic_utf8(relative);
-            if (!relative.empty() && name.rfind("..", 0) != 0) R.seed = name;
-            else if (add(seed, "seed/" + utf8(seed.filename()))) R.seed = "seed/" + utf8(seed.filename());
-            else R.files.clear();
-        }
-    }
-    if (R.reason.empty())
-        std::fprintf(stderr, "[session-record] renderer cache start state: %zu file(s), %" PRIu64 " bytes%s\n",
-                     R.files.size(), total, R.seed.empty() ? "" : " (with recipe seed)");
+extern "C" void gcn_session_render_start(const uint64_t* pipelines, size_t count, const char* none_reason) {
+    RS = RenderStart{};
+    RS.captured = true;
+    if (none_reason && *none_reason) { RS.none = none_reason; return; }
+    if (pipelines && count) RS.pipelines.assign(pipelines, pipelines + count);
+    std::sort(RS.pipelines.begin(), RS.pipelines.end());
+    RS.pipelines.erase(std::unique(RS.pipelines.begin(), RS.pipelines.end()), RS.pipelines.end());
+    std::fprintf(stderr, "[session-record] renderer path: %zu pipeline(s) usable at start\n", RS.pipelines.size());
 }
 
-extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, char* seed, size_t seed_size) {
-    if (S.mode != Mode::Play || S.render_files.empty()) return 0;
+extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t field) {
+    if (!RP.gated) return ready;
+    if (S.mode == Mode::Record) {
+        if (S.stopped || S.closed) return ready;
+        const uint64_t draw = ++RP.draws;
+        ++S.stats.render_draws;
+        // Host-only: the live choice is readiness, unchanged.
+        if (!ready || (RP.have_last && RP.last == pipeline)) return ready;
+        RP.have_last = true; RP.last = pipeline;
+        if (RP.usable.insert(pipeline)) {
+            ++S.stats.render_transitions;
+            emitf("R %" PRIu64 " %016" PRIx64 " %" PRIu64 "\n", draw, pipeline, field);
+        }
+        return ready;
+    }
+    if (S.mode != Mode::Play) return ready;
+    const uint64_t draw = ++RP.draws;
+    ++S.stats.render_draws;
+    if (RP.next < RP.transitions.size()) {
+        const Transition& t = RP.transitions[RP.next];
+        if (t.draw == draw) {
+            ++RP.next;
+            if (t.pipeline != pipeline) {
+                render_diverged("pipeline " + hex64(t.pipeline) + " at draw " + std::to_string(t.draw) +
+                                    " (field " + std::to_string(t.field) + ")",
+                                "pipeline " + hex64(pipeline) + " at draw " + std::to_string(draw) +
+                                    " (field " + std::to_string(field) + ")",
+                                "the recording first drew a different pipeline specialized at this draw");
+            } else {
+                RP.usable.insert(pipeline);
+                ++S.stats.render_transitions;
+            }
+        }
+    }
+    bool use;
+    if (RP.have_last && RP.last == pipeline) use = true;
+    else if ((use = RP.usable.contains(pipeline))) { RP.have_last = true; RP.last = pipeline; }
+    if (use && !ready) ++S.stats.render_waits;
+    return use ? 1 : 0;
+}
+
+extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, const char* seed_in, char* seed, size_t seed_size) {
+    if (S.mode != Mode::Play || S.closed) return 0;
     std::error_code error;
     const fs::path base = from_utf8(S.report_dir);
     fs::path root = base / "render-cache";
@@ -692,30 +795,25 @@ extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, char* seed, 
         std::fprintf(stderr, "[session-replay] cannot create %s\n", utf8(root).c_str());
         return -1;
     }
-    for (const auto& file : S.render_files) {
-        const fs::path relative = from_utf8(file.first).lexically_normal();
-        if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
-            generic_utf8(relative).rfind("..", 0) == 0) {
-            std::fprintf(stderr, "[session-replay] refused renderer cache path %s\n", file.first.c_str());
-            return -1;
-        }
-        const fs::path target = root / relative;
-        fs::create_directories(target.parent_path(), error);
-        std::FILE* stream = open_file(utf8(target), "wb");
-        if (!stream || std::fwrite(file.second.data(), 1, file.second.size(), stream) != file.second.size() ||
-            std::fclose(stream) != 0) {
-            std::fprintf(stderr, "[session-replay] cannot write %s\n", utf8(target).c_str());
-            return -1;
+    std::string copied;
+    if (seed_in && *seed_in) {
+        const fs::path source = from_utf8(seed_in);
+        if (fs::is_regular_file(source, error)) {
+            const fs::path target = root / "recipe-seed" / source.filename();
+            fs::create_directories(target.parent_path(), error);
+            if (!fs::copy_file(source, target, fs::copy_options::overwrite_existing, error)) {
+                std::fprintf(stderr, "[session-replay] cannot copy the recipe seed %s\n", seed_in);
+                return -1;
+            }
+            copied = utf8(target);
         }
     }
-    const std::string mounted = utf8(root), seeded = S.render_seed.empty() ? "" : utf8(root / from_utf8(S.render_seed));
-    if (mounted.size() + 1 > dir_size || seeded.size() + 1 > seed_size) return -1;
-    std::memcpy(dir, mounted.c_str(), mounted.size() + 1);
-    std::memcpy(seed, seeded.c_str(), seeded.size() + 1);
-    std::fprintf(stderr, "[session-replay] renderer cache start state mounted at %s (%zu file(s)%s)\n", mounted.c_str(),
-                 S.render_files.size(), seeded.empty() ? "" : ", recipe seed");
-    S.render_files.clear();
-    S.render_files.shrink_to_fit();
+    const std::string made = utf8(root);
+    if (made.size() + 1 > dir_size || copied.size() + 1 > seed_size) return -1;
+    std::memcpy(dir, made.c_str(), made.size() + 1);
+    std::memcpy(seed, copied.c_str(), copied.size() + 1);
+    std::fprintf(stderr, "[session-replay] renderer cache: new empty directory %s%s\n", made.c_str(),
+                 copied.empty() ? "" : " with a copied recipe seed (compile speed-up only)");
     return 1;
 }
 
@@ -744,6 +842,11 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
         return true;
     }
     if (S.failed || S.finished) return false;
+    if (render_mismatch.load(std::memory_order_acquire)) {
+        std::lock_guard lock(render_mismatch_mutex);
+        diverge(field, {{"render-path", render_want, render_have}}, render_detail);
+        return false;
+    }
     const std::string* r = peek();
     if (!r) { end_of_stream(); return false; }
     if (const char* f = fields_of(*r, 'E')) { (void)f; consume(); finish("end of recording"); return false; }
@@ -949,7 +1052,7 @@ extern "C" bool gcn_session_fast_forward(uint64_t field) {
 }
 
 extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
-    R = RenderCapture{};  // a capture whose recording never began
+    RS = RenderStart{};  // a start set whose recording never began
     if (S.mode == Mode::Off || S.closed) return;
     S.closed = true;
     if (S.mode == Mode::Record) {
@@ -962,10 +1065,15 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         const char* why = S.writer ? S.writer->shutdown() : nullptr;
         if (why) std::fprintf(stderr, "[session-record] the writer reported: %s\n", why);
         std::fprintf(stderr, "[session-record] closed %s: fields=%" PRIu64 " rows=%" PRIu64 " bytes=%" PRIu64
-                     " digest_us=%" PRIu64 " writer_us=%" PRIu64 "%s\n", S.dir.c_str(), S.stats.fields,
-                     S.stats.rows, S.bytes, S.stats.digest_ns / 1000u, S.stats.writer_ns / 1000u,
+                     " digest_us=%" PRIu64 " writer_us=%" PRIu64 " render_draws=%" PRIu64 " render_switches=%" PRIu64
+                     "%s\n", S.dir.c_str(), S.stats.fields, S.stats.rows, S.bytes, S.stats.digest_ns / 1000u,
+                     S.stats.writer_ns / 1000u, S.stats.render_draws, S.stats.render_transitions,
                      S.stopped ? " (stopped early)" : "");
         return;
+    }
+    if (!S.failed && render_mismatch.load(std::memory_order_acquire)) {
+        std::lock_guard lock(render_mismatch_mutex);
+        diverge(S.field, {{"render-path", render_want, render_have}}, render_detail);
     }
     if (!S.failed && !S.finished) {
         // The replay process ended (window closed) before the recording did.
@@ -974,13 +1082,19 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
     const char* outcome = S.failed ? "diverged" : "complete";
     std::fprintf(stderr, "[session-replay] %s: fields_verified=%" PRIu64 " last_field=%" PRIu64 "%s%s\n", outcome,
                  S.verified, S.last_verified_field, S.end_reason.empty() ? "" : "; ", S.end_reason.c_str());
+    if (RP.gated)
+        std::fprintf(stderr, "[session-replay] renderer path: draws=%" PRIu64 " switches=%" PRIu64 "/%zu "
+                     "waits_for_compile=%" PRIu64 "\n", S.stats.render_draws, S.stats.render_transitions,
+                     RP.transitions.size(), S.stats.render_waits);
     const std::string path = report_path("replay-result.json");
     if (std::FILE* f = open_file(path, "wb")) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"outcome\": \"%s\",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
-                     "  \"digest_us\": %" PRIu64 "\n}\n", json_escape(S.dir).c_str(), outcome, S.verified,
-                     S.last_verified_field, S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(),
-                     S.stats.digest_ns / 1000u);
+                     "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
+                     ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64 "\n}\n",
+                     json_escape(S.dir).c_str(), outcome, S.verified, S.last_verified_field,
+                     S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
+                     S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits);
         std::fclose(f);
     }
     if (S.full_log) { std::fclose(S.full_log); S.full_log = nullptr; }

@@ -36,11 +36,18 @@
  *     VI/SI/DSP/AI/PE deadlines: guest cycles only;
  *   - GPU-produced bytes (EFB peeks, resident texture/display copies
  *     materialized into MEM1 when the guest reads them): identical for one
- *     GPU/driver AND one renderer recipe cache state, because a draw whose
- *     pipeline is not compiled renders through the general fallback. The
- *     cache start state is recorded as media and mounted on playback
- *     (session_render_cache); the header records the adapter and a replay on
- *     another adapter warns. */
+ *     GPU/driver once every renderer choice is guest-deterministic. The one
+ *     host-timed choice is a retail draw's specialized pipeline versus the
+ *     general fallback while the pipeline compiles; the session owns it
+ *     (session_render_policy, RSTART + R records), so a replay uses the
+ *     recording's path with any cache contents, including an empty cache.
+ *     Every other renderer choice is a function of the guest command stream
+ *     (general-variant pipelines and the fallback's staging are created or
+ *     waited for blocking; copy-cache verified hits compare guest bytes;
+ *     GPU-owned copy versus readback follows guest formats and the guest
+ *     reads that materialize; texture replacement has no registration in
+ *     this renderer; scanout interpolation and post effects are presentation
+ *     only). The header records the adapter; a replay on another warns. */
 #include <stdarg.h>
 /* Some helpers serve only development or netplay products. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -448,21 +455,57 @@ static void session_setenv(const char* name,const char* value) {
 #endif
 }
 
-/* Playback renders from the recording's renderer cache start state, mounted
- * in a new directory; the player's own cache is neither read nor changed. */
+/* Playback renders with a new, empty renderer cache in its report directory;
+ * the player's own cache and seed file are never opened. The renderer path
+ * comes from the recording, so the cache only affects compile stalls. */
 static bool session_render_cache(const char** cache) {
     static char directory[2048],seed[2048];
-    const int mounted=gcn_session_render_cache(directory,sizeof directory,seed,sizeof seed);
-    if(mounted<0)return false;
-    if(mounted==0) {
-        fprintf(stderr,"[session-replay] warning: the recording has no renderer cache start state; GPU copy "
-            "bytes the guest reads back can differ\n");
-        return true;
-    }
+    const int made=gcn_session_render_cache(directory,sizeof directory,getenv("GCNLLR_PIPELINE_CACHE_SEED"),
+        seed,sizeof seed);
+    if(made<=0)return made==0;
     *cache=directory;
     session_setenv("GCNLLR_PIPELINE_CACHE_SEED",seed[0] ? seed : NULL);
     session_setenv("GCNLLR_DEVICE_CACHE_DIRECTORY",directory);
     return true;
+}
+
+/* Renderer path glue (render_path.hpp in the native GX service). The policy
+ * runs on the FIFO translation thread for each retail draw that may use the
+ * general fallback; the field is informational. */
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+extern int gcnllr_native_gx_render_path(int (*policy)(void*,uint64_t,int),void* user);
+extern uint32_t gcnllr_native_gx_ready_pipelines(uint64_t* out,uint32_t capacity);
+static int session_render_policy(void* user,uint64_t pipeline,int ready) {
+    (void)user;
+    return gcn_session_render_path(pipeline,ready,gcn_vi_get_field_count());
+}
+#endif
+/* After graphics start, before recording begins: the pipelines usable now. */
+static void session_render_start(bool graphics) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    if(!graphics) {gcn_session_render_start(NULL,0,"no-renderer");return;}
+    const int mode=gcnllr_native_gx_render_path(NULL,NULL);
+    if(mode!=1) {
+        gcn_session_render_start(NULL,0,mode==2 ? "renderer-blocking" : "renderer-ungated");
+        return;
+    }
+    uint32_t count=gcnllr_native_gx_ready_pipelines(NULL,0);
+    uint64_t* set=malloc(((size_t)count+1u)*sizeof(*set));
+    if(!set) {gcn_session_render_start(NULL,0,"out-of-memory");return;}
+    const uint32_t total=gcnllr_native_gx_ready_pipelines(set,count);
+    gcn_session_render_start(set,total<count ? total:count,NULL);
+    free(set);
+#else
+    gcn_session_render_start(NULL,0,graphics ? "software-renderer" : "no-renderer");
+#endif
+}
+/* Installs (or clears) the session's renderer-path policy. */
+static void session_render_hook(bool install) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    (void)gcnllr_native_gx_render_path(install ? session_render_policy : NULL,NULL);
+#else
+    (void)install;
+#endif
 }
 
 /* End of run: one end-state line (scripted runs and sessions), the recorder
@@ -485,6 +528,7 @@ static void session_finish(GcnNativeMachine* m) {
             (unsigned long long)stats.fields,stats.fields ? m->session_ns/1000.0/(double)stats.fields : 0.0,
             session_cost_percentile(0.50),session_cost_percentile(0.99),m->session_ns_max/1000.0);
     }
+    session_render_hook(false);
     gcn_session_close(gcn_vi_get_field_count(),m->clock.absolute_cycles);
     session_script_close(m->session_script);
     m->session_script=NULL;
@@ -560,7 +604,7 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
      * loads them. Title hooks and in-memory image patches compiled into the
      * build are covered by BUILD. */
     lines[n++]=(GcnSessionHeaderLine){"MODS","none",GCN_SESSION_REQUIRED,"different runtime mod plan"};
-    lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X",GCN_SESSION_REQUIRED,
+    lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X R",GCN_SESSION_REQUIRED,
         "different replay record layout"};
     snprintf(a->netplay,sizeof a->netplay,"none");
     if(netplay_args && netplay_args[0])
