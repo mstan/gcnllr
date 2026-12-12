@@ -66,7 +66,12 @@ requested cache with no `ccache` on the build PATH fails before generation.
 Exactness. ccache reuses an object only for the same preprocessed input,
 arguments and compiler. The compiler check is a hash of the gcc/g++ drivers,
 `cc1`, `cc1plus` and `as` contents plus their version text, so a rebuilt
-compiler at the same path never hits. Inherited `CCACHE_*` settings are
+compiler at the same path never hits. It names the compilers the build tree
+actually uses: those an existing tree's `CMakeCache.txt` records, or for a new
+tree those passed to configure. When an existing tree's compilers differ from
+the toolchain the build would configure now (for example after a PATH change),
+the build fails rather than filing one compiler's objects under the other's
+identity; restore the toolchain or remove the tree. Inherited `CCACHE_*` settings are
 removed, so ccache's strict defaults apply: the current date joins the hash
 of a `__DATE__` user, and `__TIME__` users and precompiled headers are compiled
 every time rather than reused.

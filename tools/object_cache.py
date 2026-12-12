@@ -8,7 +8,9 @@ share. Without the option nothing changes: no launcher, no ccache variables.
 
 Exactness rules:
 - The compiler identity is the content of the drivers and the internal
-  programs they run (cc1, cc1plus, as) plus their version text, not mtimes.
+  programs they run (cc1, cc1plus, as) plus their version text, not mtimes,
+  for the compilers the build tree uses: an existing tree's CMakeCache.txt
+  compilers, which must match the current toolchain, else the new tree's.
 - Generated guest code (the firmware and apploader chunk libraries and the
   function-native executable sources) is hashed with CCACHE_BASEDIR set to the work root, so
   work-root paths become relative and other work roots hit. Those units use no
@@ -76,13 +78,67 @@ def _program(driver, name, env):
     return path
 
 
-def compiler_identity(env):
-    """Content identity of the C and C++ compilers the build selected."""
+# CMake cache entries naming the compilers a configured tree uses.
+_CMAKE_COMPILERS = (("CC", "CMAKE_C_COMPILER", "cc"), ("CXX", "CMAKE_CXX_COMPILER", "c++"))
+
+
+def _cmake_cache_entry(text, name):
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.split(":", 1)[0] == name:
+            return value.strip()
+    return None
+
+
+def _same_file(first, second):
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
+
+
+def tree_compilers(env, cmake_cache=None):
+    """The C and C++ compilers a build tree will actually use.
+
+    A new tree (no CMakeCache.txt) uses what configure receives now: CC/CXX,
+    else cc/c++, on the build PATH. An existing tree keeps the compilers its
+    CMakeCache.txt records; when those differ from the toolchain the caller
+    would configure now, this fails rather than storing one compiler's objects
+    under the other's identity."""
+    current = {}
+    for variable, _, default in _CMAKE_COMPILERS:
+        name = env.get(variable) or default
+        found = shutil.which(name, path=env.get("PATH"))
+        if not found:
+            raise ObjectCacheError(f"Cannot locate the {variable} compiler ({name}) for the object cache")
+        current[variable] = Path(found)
+    cmake_cache = Path(cmake_cache) if cmake_cache is not None else None
+    if cmake_cache is None or not cmake_cache.is_file():
+        return current
+    text = cmake_cache.read_text(encoding="utf-8", errors="replace")
+    used = {}
+    for variable, entry, _ in _CMAKE_COMPILERS:
+        recorded = _cmake_cache_entry(text, entry)
+        if not recorded:
+            # Configure stopped before choosing; the next one uses the current toolchain.
+            used[variable] = current[variable]
+            continue
+        path = Path(recorded)
+        if not path.is_absolute():
+            path = Path(shutil.which(recorded, path=env.get("PATH")) or recorded)
+        if not path.is_file() or not _same_file(path, current[variable]):
+            raise ObjectCacheError(
+                f"{cmake_cache.parent} was configured with {entry}={recorded}, but this build's toolchain "
+                f"resolves {variable} to {current[variable]}. The object cache would file one compiler's "
+                "objects under the other's identity; restore that toolchain on PATH or remove the build tree.")
+        used[variable] = path
+    return used
+
+
+def compiler_identity(env, compilers=None):
+    """Content identity of the C and C++ compilers the build tree uses
+    (tree_compilers; a new tree's compilers when not given)."""
+    compilers = compilers or tree_compilers(env)
     digest = hashlib.sha256()
     for variable in ("CC", "CXX"):
-        driver = shutil.which(env.get(variable, ""), path=env.get("PATH"))
-        if not driver:
-            raise ObjectCacheError(f"Cannot locate the {variable} compiler for the object cache")
+        driver = str(compilers[variable])
         version = subprocess.run([driver, "--version"], capture_output=True, text=True, env=env,
                                  check=True).stdout
         digest.update(f"{variable}\0{version}\0".encode())
@@ -101,16 +157,19 @@ def require_launcher(env):
     return launcher
 
 
-def prepare(cache, env, work, stats_log):
+def prepare(cache, env, work, stats_log, cmake_cache=None):
     """Environment and CMake arguments for one cached build step.
 
-    Returns (env, cmake_arguments, record). Raises when ccache is missing: the
-    option is never silently ignored."""
+    cmake_cache is the build tree's CMakeCache.txt: an existing tree's recorded
+    compilers define the compiler identity (tree_compilers). Returns (env,
+    cmake_arguments, record). Raises when ccache is missing: the option is never
+    silently ignored."""
     env = {name: value for name, value in env.items() if not name.upper().startswith("CCACHE_")}
     launcher = require_launcher(env)
     directory = Path(cache["directory"])
     directory.mkdir(parents=True, exist_ok=True)
-    identity = compiler_identity(env)
+    compilers = tree_compilers(env, cmake_cache)
+    identity = compiler_identity(env, compilers)
     stats_log = Path(stats_log)
     stats_log.parent.mkdir(parents=True, exist_ok=True)
     stats_log.write_text("", encoding="utf-8")
@@ -125,6 +184,7 @@ def prepare(cache, env, work, stats_log):
                  "-DGCNLLR_OBJECT_CACHE_BASE_DIR=" + Path(work).resolve().as_posix()]
     record = {"directory": str(directory), "max_size": cache["max_size"], "launcher": launcher_path,
               "version": version, "compiler_identity": identity, "stats_log": str(stats_log),
+              "compilers": {variable: Path(path).as_posix() for variable, path in compilers.items()},
               "guest_base_dir": Path(work).resolve().as_posix()}
     return env, arguments, record
 

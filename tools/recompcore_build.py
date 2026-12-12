@@ -495,7 +495,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         configure.append('-DGCNLLR_FUNCTION_STACK_SPANS='+('ON' if function_stack_spans else 'OFF'))
     object_cache_record=None
     if shared_objects:
-        env,cache_arguments,object_cache_record=prepare_object_cache(shared_objects,env,work,logs/'ccache-stats.log')
+        env,cache_arguments,object_cache_record=prepare_object_cache(shared_objects,env,work,logs/'ccache-stats.log',
+            directory/'CMakeCache.txt')
         configure+=cache_arguments
     else:
         configure+=cleared_object_cache_arguments(directory/'CMakeCache.txt')

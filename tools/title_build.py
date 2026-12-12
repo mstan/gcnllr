@@ -302,7 +302,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     if objects:
         # The launcher compiles engine and title sources only: plain launcher,
         # absolute paths, no base_dir.
-        env,arguments,launcher_cache=shared_objects.prepare(objects,env,work,work/'logs/launcher-ccache-stats.log')
+        env,arguments,launcher_cache=shared_objects.prepare(objects,env,work,work/'logs/launcher-ccache-stats.log',
+            launcher/'CMakeCache.txt')
         configure+=[argument for argument in arguments if argument.startswith('-DCMAKE_')]
     else:
         configure+=[argument for argument in shared_objects.cleared_arguments(launcher/'CMakeCache.txt')

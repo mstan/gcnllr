@@ -86,6 +86,59 @@ class ObjectCache(unittest.TestCase):
         self.assertEqual(record["max_size"], "12G")
         self.assertEqual(env["CCACHE_DIR"], "inherited")  # the caller's environment is untouched
 
+    def toolchains(self):
+        """Two installed gcc toolchains with different compiler contents."""
+        roots = {}
+        for name in ("old", "new"):
+            tools = self.root / name / "bin"
+            tools.mkdir(parents=True)
+            for program in ("gcc.exe", "g++.exe", "cc1.exe", "cc1plus.exe", "as.exe"):
+                (tools / program).write_bytes((name + program).encode())
+            roots[name] = tools
+
+        def which(name, path=None):
+            if Path(name).is_absolute():
+                return name if Path(name).is_file() else None
+            candidate = Path(path) / (name if name.endswith(".exe") else name + ".exe")
+            return str(candidate) if candidate.is_file() else None
+
+        def run(command, **_kwargs):
+            if command[1] == "--version":
+                return completed(Path(command[0]).parent.parent.name + " gcc\n")
+            return completed(str(Path(command[0]).parent / (command[1].split("=", 1)[1] + ".exe")) + "\n")
+        return roots, which, run
+
+    def test_identity_follows_the_compilers_the_tree_uses(self):
+        roots, which, run = self.toolchains()
+        tree = self.root / "tree"
+        tree.mkdir()
+        cmake_cache = tree / "CMakeCache.txt"
+        old = {"PATH": str(roots["old"]), "CC": "gcc", "CXX": "g++"}
+        new = {"PATH": str(roots["new"]), "CC": "gcc", "CXX": "g++"}
+        with patch("shutil.which", side_effect=which), patch("subprocess.run", side_effect=run):
+            # A new tree: the compilers configure receives now.
+            self.assertEqual(object_cache.tree_compilers(old, cmake_cache)["CC"], roots["old"] / "gcc.exe")
+            first = object_cache.compiler_identity(old, object_cache.tree_compilers(old, cmake_cache))
+            # The configured tree records the old toolchain; Windows paths compare
+            # without regard to case.
+            cmake_cache.write_text(f"CMAKE_C_COMPILER:STRING={(roots['old'] / 'gcc.EXE').as_posix()}\n")
+            self.assertEqual(object_cache.tree_compilers(old, cmake_cache)["CC"], roots["old"] / "gcc.EXE")
+            cmake_cache.write_text(
+                f"CMAKE_C_COMPILER:STRING={(roots['old'] / 'gcc.exe').as_posix()}\n"
+                f"CMAKE_CXX_COMPILER:FILEPATH={(roots['old'] / 'g++.exe').as_posix()}\n")
+            self.assertEqual(object_cache.compiler_identity(old, object_cache.tree_compilers(old, cmake_cache)),
+                             first)
+            # PATH now selects another toolchain: CMake would keep compiling with
+            # the old one, so the identity of the new one must never label it.
+            with self.assertRaisesRegex(object_cache.ObjectCacheError, "was configured with CMAKE_C_COMPILER"):
+                object_cache.tree_compilers(new, cmake_cache)
+            (roots["new"] / "ccache.exe").write_bytes(b"ccache")
+            with self.assertRaisesRegex(object_cache.ObjectCacheError, "restore that toolchain"):
+                object_cache.prepare({"directory": self.root / "objects", "max_size": "20G"}, new,
+                                     self.root / "work", self.root / "stats.log", cmake_cache)
+            # A fresh tree with the new toolchain has its own identity.
+            self.assertNotEqual(object_cache.compiler_identity(new, object_cache.tree_compilers(new)), first)
+
     def test_compiler_identity_follows_compiler_contents(self):
         tools = self.root / "bin"
         tools.mkdir()
