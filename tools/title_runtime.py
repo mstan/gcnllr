@@ -62,6 +62,75 @@ def retain_legacy_device_cache(directory: Path) -> None:
 
 PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 
+# Gameplay Diagnostics retention. Play keeps the recorder's replay/ data of the
+# newest RETAIN_SESSIONS sessions while their total stays within RETAIN_BYTES,
+# whichever limit is reached first; older sessions lose only those files. One
+# recording is capped at 256 MiB by the runtime, so the newest eight always
+# fit. Everything else in a session (run.log, hitches.json, saves) is kept.
+RETAIN_SESSIONS = 20
+RETAIN_BYTES = 2 * 1024 ** 3
+RECORDER_FILES = ("session.replay", "session.replay.state", "disc.sha256")
+
+# Settings Play passes in the environment that reach guest-visible state or
+# select the same renderer/view path; a replay applies the recorded values.
+# Per-player files (controller profile, mouse sensitivity) are not replayed:
+# their effect is in the recorded inputs.
+REPLAY_ENVIRONMENT = ("GCNLLR_EFB_SCALE", "GCNLLR_DISPLAY_PIXEL_ASPECT", "GCNLLR_DISPLAY_FILL_WINDOW",
+                      "GCNLLR_DISPLAY_ASPECT", "GCNLLR_KEYBOARD_MOUSE", "GCNLLR_FRAME_INTERPOLATION",
+                      "GCNLLR_NETPLAY_ASPECT", "GCN_WINDOW_TITLE")
+
+
+def retain_replays(profile: Path, keep: str | None = None, *, sessions: int = RETAIN_SESSIONS,
+                   limit: int = RETAIN_BYTES) -> list[Path]:
+    """Delete the recorder's files of older Play sessions beyond the retention
+    limits. Only RECORDER_FILES directly inside <session>/replay/ are removed
+    (then the directory when that leaves it empty); links are never followed."""
+    root = profile / "sessions"
+    entries = []
+    try:
+        candidates = list(root.iterdir()) if root.is_dir() and not root.is_symlink() else []
+    except OSError:
+        return []
+    for session in candidates:
+        if session.name == keep or not session.name.startswith("play-") or session.is_symlink() or not session.is_dir():
+            continue
+        replay = session / "replay"
+        if replay.is_symlink() or not replay.is_dir():
+            continue
+        files = [replay / name for name in RECORDER_FILES
+                 if (replay / name).is_file() and not (replay / name).is_symlink()]
+        if not files:
+            continue
+        stats = [path.stat() for path in files]
+        entries.append((max(stat.st_mtime_ns for stat in stats), session.name, replay, files,
+                        sum(stat.st_size for stat in stats)))
+    entries.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+    kept = total = 0
+    removed = []
+    freed = 0
+    full = False  # once a limit is reached, every older session goes
+    for _, _, replay, files, size in entries:
+        full = full or kept >= sessions or total + size > limit
+        if not full:
+            kept += 1
+            total += size
+            continue
+        for path in files:
+            try:
+                path.unlink()
+            except OSError as error:
+                print(f"Could not remove old Gameplay Diagnostics data {path}: {error}", file=sys.stderr)
+        try:
+            replay.rmdir()
+        except OSError:
+            pass  # other files remain; they are not the recorder's
+        removed.append(replay)
+        freed += size
+    if removed:
+        print(f"Gameplay Diagnostics: removed the recordings of {len(removed)} older session(s) "
+              f"({freed / 1048576:.1f} MiB); kept {kept} ({total / 1048576:.1f} MiB)", file=sys.stderr)
+    return removed
+
 def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None,
                         variant: str | None = None, portable: bool = True,
                         known_variants: dict | None = None) -> Path | None:
@@ -157,6 +226,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         inputs['disc']=workflow.validate_original_identity(disc,PROFILE)
 
     out = workflow.prepare_session(profile, session, fresh=True)["session"]
+    retain_replays(profile, keep=session)
     # The profile lock also protects the renderer cache across Play sessions.
     device_cache = profile / "display-cache"
     device_cache.mkdir(exist_ok=True)
@@ -248,6 +318,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if diagnostics:
         env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
     write_json(out / "session.json", {"build": inputs, "command": command,
+                                     "replay_environment": {name: env[name] for name in REPLAY_ENVIRONMENT
+                                                            if name in env},
                                      "debug_port": port, "fit_to_screen": widescreen and not fixed_aspect,
                                      "widescreen_aspect": widescreen_aspect if widescreen else "off",
                                      "keyboard_mouse": bool(keyboard_mouse),
@@ -329,3 +401,147 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         (profile / "play-error.log").write_text(f"{error}\n", encoding="utf-8")
         return 1
+
+
+def replay_command(executable: Path, ipl: Path, disc: Path | None, profile: Path, device_cache: Path,
+                   recording: Path, module: str | None, *, until_field: int | None = None,
+                   paced_from_field: int | None = None, verify_full: bool = False, hidden: bool = False,
+                   mute: bool = False, unpaced: bool = False) -> list[str]:
+    """The native replay command: Play's command for the same build and disc,
+    playing <recording>/replay instead of recording. No memory card or SRAM
+    path is passed (the recorded media are used, volatile) and no debug port."""
+    command = [str(executable), str(ipl), "--play" if disc is not None else "--menu"]
+    if disc is not None:
+        command.extend(("--disc", str(disc)))
+    command.extend(("--graphics", str(profile), str(device_cache)))
+    if module:
+        command.extend(("--module", str(module)))
+    command.extend(("--session-replay", str(recording / "replay")))
+    if until_field is not None:
+        command.extend(("--replay-until-field", str(until_field)))
+    if paced_from_field is not None:
+        command.extend(("--replay-paced-from-field", str(paced_from_field)))
+    if verify_full:
+        command.append("--replay-verify-full")
+    if hidden:
+        command.append("--hidden")
+    if mute:
+        command.append("--mute")
+    if unpaced:
+        command.append("--unpaced")
+    return command
+
+
+def recorded_environment(meta: dict) -> dict[str, str]:
+    """The guest-affecting settings the recording ran with."""
+    if isinstance(meta.get("replay_environment"), dict):
+        return {name: str(value) for name, value in meta["replay_environment"].items() if name in REPLAY_ENVIRONMENT}
+    # Sessions written before replay_environment: the view settings session.json kept.
+    env = {"GCNLLR_FRAME_INTERPOLATION": str(meta.get("interpolation_fps", 0))}
+    aspect = meta.get("widescreen_aspect", "off")
+    if aspect != "off":
+        env["GCNLLR_DISPLAY_FILL_WINDOW"] = "1"
+        if PROFILE.get("display_pixel_aspect_address"):
+            env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = PROFILE["display_pixel_aspect_address"]
+        if aspect != "fit":
+            env["GCNLLR_DISPLAY_ASPECT"] = aspect
+    return env
+
+
+def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, recording: Path, *,
+           until_field: int | None = None, paced_from_field: int | None = None, verify_full: bool = False,
+           hidden: bool = False, mute: bool = False, unpaced: bool = False,
+           empty_render_cache: bool = False) -> int:
+    """Replay one recorded Gameplay Diagnostics session and verify every field.
+
+    Staging matches Play (verified build closure, original IPL and disc, the
+    title's recipe seed) but in a new profile directory, never the recording
+    player's. Writes <profile>/sessions/replay-<id>/ with run.log, the exit
+    records (hitches.json, frame-costs.json), replay-result.json and, on a
+    divergence, replay-divergence.json. Returns the runtime's exit code:
+    0 every replayed field verified, 2 refused or diverged."""
+    recording = recording.resolve(strict=True)
+    if not (recording / "replay" / "session.replay").is_file():
+        raise ValueError(f"{recording} has no Gameplay Diagnostics recording (replay/session.replay).")
+    meta_path = recording / "session.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    if meta.get("netplay"):
+        raise ValueError("Netplay matches replay through netplay input playback, not title.py replay.")
+    for name, value in (("--until-field", until_field), ("--paced-from-field", paced_from_field)):
+        if value is not None and value < 1:
+            raise ValueError(f"{name} must be a positive field number.")
+    profile = profile.resolve()
+    owner = recording.parent.parent
+    if profile == owner or owner in profile.parents or profile == recording or recording in profile.parents:
+        raise ValueError("Choose a new replay profile directory outside the recording player's profile.")
+    recorded = meta.get("command") or []
+    if bios is None:
+        if len(recorded) < 2:
+            raise ValueError("Choose the original IPL (--bios); the recording does not name it.")
+        bios = Path(recorded[1])
+    if disc is None and "--disc" in recorded:
+        disc = Path(recorded[recorded.index("--disc") + 1])
+    profile.mkdir(parents=True, exist_ok=True)
+    name = f"replay-{uuid4().hex}"
+    with lock_file(profile / "game.lock", "This replay profile is already in use."):
+        receipt = load_receipt(work)
+        if receipt.get("runtime") != "recompcore":
+            raise ValueError("Build the native player runtime before replaying.")
+        host = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
+        module = receipt.get("native_module")
+        inputs = workflow.artifact_closure(Path(receipt["native_host"]), Path(module) if module else None)
+        original = bios if bios.is_file() else bios / "ipl.bin"
+        inputs["bios"] = {"ipl.bin": workflow.identity(original)}
+        if inputs["bios"]["ipl.bin"]["sha256"] != host["firmware"]["identity"]["ipl"]:
+            raise ValueError("IPL differs from the verified original")
+        if PROFILE.get("input", {}).get("kind", "disc") == "ipl":
+            raise ValueError("Firmware-only sessions are not recorded.")
+        if disc is None:
+            raise ValueError("Choose your original disc image")
+        inputs["disc"] = workflow.validate_original_identity(disc, PROFILE)
+        out = workflow.prepare_session(profile, name, fresh=True)["session"]
+        device_cache = profile / "display-cache"
+        device_cache.mkdir(exist_ok=True)
+        executable = Path(inputs["executable"]["path"])
+        seed = None
+        if not empty_render_cache:
+            recipe_inputs = host.get("renderer_recipe_abi_inputs") or {}
+            seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"),
+                                       variant=recipe_inputs.get("variant"),
+                                       known_variants=host.get("renderer_recipe_variants"),
+                                       portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
+        command = replay_command(executable, original, disc, profile, device_cache, recording,
+                                 inputs.get("module", {}).get("path"), until_field=until_field,
+                                 paced_from_field=paced_from_field, verify_full=verify_full,
+                                 hidden=hidden, mute=mute, unpaced=unpaced)
+        from common import environment, write_json
+        env = environment(out, playback=not mute)
+        for variable in (*REPLAY_ENVIRONMENT, "GCNLLR_PIPELINE_CACHE_SEED", "GCNLLR_CONTROLLER_PROFILE",
+                         "GCNLLR_MOUSE_SENSITIVITY_FILE", "GCNLLR_TEST_INPUT_SCRIPT", "GCNLLR_FRAME_TIMES",
+                         "GCNLLR_DISC_PREFETCH_PLAN"):
+            env.pop(variable, None)
+        env.update(recorded_environment(meta))
+        env.setdefault("GCN_WINDOW_TITLE", PROFILE["name"])
+        if seed is not None:
+            env["GCNLLR_PIPELINE_CACHE_SEED"] = str(seed)
+        env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
+        env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
+        env["GCNLLR_SESSION_DIRECTORY"] = str(out)
+        env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
+        env["GCNLLR_NATIVE_CAPTURE"] = "1"
+        env["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0" if hidden else "1"
+        prefetch = PROFILE["application"].get("prefetch_plan")
+        if prefetch:
+            env["GCNLLR_DISC_PREFETCH_PLAN"] = str(ROOT / prefetch)
+        write_json(out / "session.json", {"build": inputs, "command": command, "replay_of": str(recording),
+                                         "replay_environment": recorded_environment(meta),
+                                         "empty_render_cache": empty_render_cache})
+        with (out / "run.log").open("xb") as log:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            code = subprocess.run(command, cwd=out, env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, creationflags=flags).returncode
+    result = out / "replay-result.json"
+    summary = json.loads(result.read_text(encoding="utf-8")) if result.is_file() else {}
+    print(f"Replay {summary.get('outcome', 'did not report')}: {summary.get('fields_verified', 0)} field(s) "
+          f"verified; exit {code}; see {out}", file=sys.stderr)
+    return code
