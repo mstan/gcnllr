@@ -6,6 +6,7 @@
 // admissions, recorded view and mouse values, card/SRAM media volatility,
 // the per-session byte cap and a blocked writer.
 #include "session_replay.h"
+#include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -366,12 +367,14 @@ int main(int argc, char** argv) {
         CHECK(!gcn_session_active());
         gcn_session_close(m.field, m.cycles);
         const std::string t = read_text(capped / "session.replay");
-        CHECK(t.find("\nX ") != std::string::npos && t.find("cap") != std::string::npos);
+        CHECK(t.find("\nX ") != std::string::npos && t.find(" cap per-session cap of 40960 bytes reached") != std::string::npos);
         const Replay r = replay(capped, work / "reports-capped");
         CHECK(r.code == 0 && r.finished && r.fields > 50 && r.fields < 600);
         // Everything the recording holds verified; it says it stopped early.
         CHECK(result_has(work / "reports-capped", "\"outcome\": \"complete\""));
         CHECK(result_has(work / "reports-capped", "\"recording_stopped_early\": true"));
+        CHECK(result_has(work / "reports-capped", "\"truncated\": true"));
+        CHECK(result_has(work / "reports-capped", "\"recording_stop\": \"cap: per-session cap"));
     }
 
     // 9. Blocked worker: the bounded queue fills, recording stops, the game
@@ -400,6 +403,7 @@ int main(int argc, char** argv) {
 #endif
         const Replay r = replay(blocked, work / "reports-blocked");
         CHECK(r.code == 0 && r.finished && r.fields < 600);
+        CHECK(result_has(work / "reports-blocked", "\"truncated\": true"));
     }
 
     // 10. Disc identity sidecar.
@@ -890,6 +894,70 @@ int main(int argc, char** argv) {
         CHECK(!fs::exists(fs::current_path() / "render-cache"));
     }
 
+    // 18. Shutdown: rows from a translation thread that is still drawing while
+    // the session closes are dropped silently; nothing follows E, and no
+    // false "stopped" X row is written. A cap reached at a renderer path row
+    // names it, and playback reports a truncated recording, not a divergence.
+    {
+        const fs::path rec = work / "shutdown-race";
+        const uint64_t start[1] = {0xa1};
+        gcn_session_render_start(start, 1, nullptr);
+        const auto lines = header();
+        GcnSessionOptions o{};
+        REQUIRE(gcn_session_record_begin(rec.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        Machine m;
+        for (int f = 0; f < 5; ++f) REQUIRE(step(m, false));
+        std::atomic<bool> go{true};
+        std::atomic<uint64_t> drawn{0};
+        std::thread translator([&] {
+            for (uint64_t p = 0x1000; go.load(); ++p) { (void)gcn_session_render_path(p, 1, 4); ++drawn; }
+            for (uint64_t p = 0x900000; p < 0x900100; ++p) (void)gcn_session_render_path(p, 1, 5);  // after close
+        });
+        while (drawn.load() < 2000) std::this_thread::yield();
+        gcn_session_close(m.field, m.cycles);
+        go = false;
+        translator.join();
+        (void)gcn_session_render_path(0x777777, 1, 6);  // a late draw on this thread too
+        const std::string t = read_text(rec / "session.replay");
+        CHECK(t.find("\nX ") == std::string::npos);
+        CHECK(t.size() > 2 && t.rfind("\nE 5 ") == t.rfind('\n', t.size() - 2));  // E is the last row
+        CHECK(t.find("\nR ") != std::string::npos && t.find("00000000009000") == std::string::npos);
+        CHECK(t.find("0000000000777777") == std::string::npos);
+
+        // The cap reached at a renderer path row.
+        gcn_session_render_start(start, 1, nullptr);
+        const fs::path capped = work / "render-capped";
+        GcnSessionOptions c{}; c.byte_cap = 1;  // below the header: the first row reaches it
+        REQUIRE(gcn_session_record_begin(capped.string().c_str(), lines.data(), lines.size(), &media.media, &c));
+        std::thread draw([] { (void)gcn_session_render_path(0xc3, 1, 0); });
+        draw.join();
+        CHECK(!gcn_session_active());
+        gcn_session_close(0, 0);
+        const std::string ct = read_text(capped / "session.replay");
+        CHECK(ct.find("\nX 0 cap per-session cap of 1 bytes reached at a renderer path record "
+                      "(R 1 00000000000000c3 0)\n") != std::string::npos);
+        CHECK(ct.find("\nE ") == std::string::npos && count_rows(ct, 'R') == 0);
+        const Replay r = replay(capped, work / "reports-render-capped");
+        CHECK(r.code == 0 && r.finished && !r.failed && r.fields == 0);
+        CHECK(result_has(work / "reports-render-capped", "\"outcome\": \"complete\""));
+        CHECK(result_has(work / "reports-render-capped", "\"truncated\": true"));
+        CHECK(result_has(work / "reports-render-capped", "at a renderer path record"));
+
+        // An intervention ends the recording without truncating it.
+        const fs::path stopped = work / "intervention-record";
+        REQUIRE(gcn_session_record_begin(stopped.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        Machine im;
+        for (int f = 0; f < 10; ++f) REQUIRE(step(im, false));
+        gcn_session_suspend("development disc change");
+        gcn_session_close(im.field, im.cycles);
+        CHECK(read_text(stopped / "session.replay").find("\nX 9 intervention development intervention: "
+                                                          "development disc change\n") != std::string::npos);
+        const Replay ir = replay(stopped, work / "reports-intervention-record");
+        CHECK(ir.code == 0 && ir.fields == 10);
+        CHECK(result_has(work / "reports-intervention-record", "\"truncated\": false"));
+        CHECK(result_has(work / "reports-intervention-record", "\"recording_stop\": \"intervention: "));
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
@@ -898,6 +966,6 @@ int main(int argc, char** argv) {
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
               "(refused, corrupt, diverged, incomplete, host failure), unavailable identities, "
               "architectural state digest, format 2 refusal, "
-              "default report directory");
+              "default report directory, shutdown race and typed early stops");
     return 0;
 }

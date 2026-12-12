@@ -237,7 +237,8 @@ It is host-only observation: guest execution is identical with it on or off.
   banks; PI, interrupt lines, decrementer, VI registers and beam, DI, drive,
   SI. Host padding, pointers and bookkeeping never reach it. Format 2
   recordings hashed host structs and are refused with a message; `T`
-  slow-field host timeline (never verified), `R` renderer path switch, `E` end, `X` early stop. `disc.sha256`
+  slow-field host timeline (never verified), `R` renderer path switch, `E`
+  end, `X <field> <cap|writer|intervention> <reason>` early stop. `disc.sha256`
   is written beside it by a background-priority thread.
 - Renderer path. A retail draw whose material the specialized builder can
   create uses its specialized pipeline once compiled and the general fallback
@@ -270,8 +271,13 @@ It is host-only observation: guest execution is identical with it on or off.
   and the guest reads that materialize them; no texture replacement is
   registered; frame interpolation and post effects are presentation only.
 - The background writer flushes about every 100 ms. A full queue or the
-  256 MiB per-session cap stops recording with one message; the game thread
-  never waits on it.
+  256 MiB per-session cap stops recording with one message (`X ... cap`
+  names a renderer path row that reached it); the game thread never waits on
+  it. Playback reports a cap or writer stop, or a missing end record, as a
+  truncated recording that verified completely. At exit the machine runs its
+  final scheduler barrier and drains graphics before the session closes; E,
+  writer end and shutdown happen under the emit lock and later rows are
+  dropped silently.
 - `--session-replay DIR` checks the header line by line (a GPU/driver
   difference only warns; an identity either side could not compute is
   `unavailable` and never matches, so strict playback refuses it), mounts the recorded cards/SRAM/RTC as volatile media

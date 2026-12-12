@@ -203,7 +203,13 @@ struct Part { const char* name; std::string expected, actual; };
 
 struct Session {
     Mode mode = Mode::Off;
-    bool stopped = false, failed = false, finished = false, closed = false;
+    // Recording lifecycle, also read by the translation thread (renderer
+    // path rows): stopped, an X row ended the recording early; closed,
+    // gcn_session_close began; ended, E or X was written and the writer ended,
+    // so nothing may follow. Rows are emitted only under emit_mutex.
+    std::atomic<bool> stopped{false}, closed{false}, ended{false};
+    std::atomic<uint64_t> record_field{0};  // the machine's field, for X rows from any thread
+    bool failed = false, finished = false;
     Failure failure = Failure::None;
     // Playback ended before the recording did (host stop, development
     // intervention): nothing diverged, but not everything was verified.
@@ -318,24 +324,34 @@ void render_diverged(const std::string& want, const std::string& have, const std
 std::recursive_mutex emit_mutex;
 
 // ── Recording ────────────────────────────────────────────────────────────
-void stop_recording(const char* why) {
+// X <field> <cause> <reason>. cause: cap (the per-session byte cap), writer
+// (the bounded queue was full or the writer failed) or intervention (a
+// development action). Playback reports cap and writer stops as truncation.
+void stop_recording(const char* cause, const std::string& why) {
     std::lock_guard lock(emit_mutex);
-    if (S.mode != Mode::Record || S.stopped) return;
+    if (S.mode != Mode::Record || S.stopped || S.ended) return;
     S.stopped = true;
+    const uint64_t field = S.record_field.load();
     std::fprintf(stderr, "[session-record] stopped at field %" PRIu64 ": %s; the recording through the "
-                 "previous field remains replayable\n", S.field, why);
-    char row[256];
-    std::snprintf(row, sizeof row, "X %" PRIu64 " %s\n", S.field, why);
+                 "previous field remains replayable\n", field, why.c_str());
+    char row[kLine];
+    std::snprintf(row, sizeof row, "X %" PRIu64 " %s %.900s\n", field, cause, why.c_str());
     // Best effort: a full queue may refuse the stop row as well.
     if (S.writer) { (void)S.writer->line(row); (void)S.writer->end(); }
+    S.ended = true;  // nothing follows X
 }
 bool emit(const char* row, size_t n) {
     std::lock_guard lock(emit_mutex);
-    if (S.mode != Mode::Record || S.stopped || !S.writer) return false;
+    // After E or X the writer has ended: a late row (a translation thread
+    // still drawing during shutdown) is dropped without a message.
+    if (S.mode != Mode::Record || S.stopped || S.ended || !S.writer) return false;
     if (S.bytes + n > S.cap) {
-        char why[96];
-        std::snprintf(why, sizeof why, "per-session cap of %" PRIu64 " bytes reached", S.cap);
-        stop_recording(why);
+        std::string why = "per-session cap of " + std::to_string(S.cap) + " bytes reached";
+        // Name a renderer path row: its draw is the first one the recording
+        // cannot express, and the recording ends before it.
+        if (n >= 2 && row[0] == 'R' && row[1] == ' ')
+            why += " at a renderer path record (" + std::string(row, n && row[n - 1] == '\n' ? n - 1 : n) + ")";
+        stop_recording("cap", why);
         return false;
     }
     const uint64_t begin = now_ns();
@@ -344,7 +360,7 @@ bool emit(const char* row, size_t n) {
     S.stats.writer_ns += now_ns() - begin;
     if (!ok) {
         const char* why = S.writer->error();
-        stop_recording(why ? why : "replay writer refused a record");
+        stop_recording("writer", why ? why : "replay writer refused a record (queue full)");
         return false;
     }
     S.bytes += n; ++S.stats.rows; S.stats.bytes = S.bytes;
@@ -540,9 +556,13 @@ void end_of_stream() {
     if (S.truncated)
         finish("recording ends with a truncated record (the recording process stopped abnormally); "
                "replayed through its last complete record");
-    else
-        finish("recording ends without an end record (the recording process was terminated); "
-               "replayed through its last complete record");
+    else {
+        // No E or X: the process was terminated, or a full queue refused the
+        // X row too. Either way the recording was cut short.
+        S.truncated = true;
+        finish("recording ends without an end record (the recording process was terminated or its writer "
+               "fell behind); replayed through its last complete record");
+    }
 }
 // A record that should have been consumed before this point.
 bool unexpected(uint64_t field, const std::string& row, const char* what) {
@@ -706,10 +726,14 @@ static void reset_session() {
     if (S.disc_thread.joinable()) { S.disc_cancel = true; S.disc_thread.join(); }
     if (S.stream) std::fclose(S.stream);
     if (S.full_log) std::fclose(S.full_log);
-    if (S.writer) (void)S.writer->shutdown();
-    S.writer.reset();
+    {
+        std::lock_guard lock(emit_mutex);
+        if (S.writer) (void)S.writer->shutdown();
+        S.writer.reset();
+    }
     S.stream = nullptr; S.full_log = nullptr;
-    S.mode = Mode::Off; S.stopped = S.failed = S.finished = S.closed = S.full = false;
+    S.mode = Mode::Off; S.stopped = false; S.closed = false; S.ended = false; S.record_field = 0;
+    S.failed = S.finished = S.full = false;
     S.failure = Failure::None; S.incomplete = false; S.recording_stop.clear();
     S.options = {}; S.dir.clear(); S.path.clear(); S.report_dir.clear();
     S.bytes = 0; S.cap = kDefaultCap;
@@ -808,7 +832,7 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
     S.bytes = header.size();
     for (const auto& blob : blobs) {
         if (!S.writer->snapshot(blob.first.data(), blob.first.size(), blob.second)) {
-            stop_recording("cannot queue the recorded media");
+            stop_recording("writer", "cannot queue the recorded media");
             return false;
         }
         S.bytes += blob.first.size();
@@ -1112,6 +1136,7 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
     ++S.stats.fields;
     const uint64_t begin = now_ns();
     if (S.mode == Mode::Record) {
+        S.record_field = field;
         if (S.stopped) return true;
         char row[kLine];
         int n;
@@ -1141,12 +1166,19 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
     if (!r) { end_of_stream(); return false; }
     if (const char* f = fields_of(*r, 'E')) { (void)f; consume(); finish("end of recording"); return false; }
     if (const char* f = fields_of(*r, 'X')) {
-        std::string why = f;
-        const size_t space = why.find(' ');
-        why = space == std::string::npos ? why : why.substr(space + 1);
+        unsigned long long stop_field; char cause[16]; int used = 0;
+        if (std::sscanf(f, "%llu %15s %n", &stop_field, cause, &used) < 2 || !used ||
+            (std::strcmp(cause, "cap") && std::strcmp(cause, "writer") && std::strcmp(cause, "intervention"))) {
+            reject(field, *r, "invalid early-stop record");
+            return false;
+        }
+        const std::string why = f + used;
         consume();
-        S.recording_stop = why;
-        finish("the recording stopped early: " + why);
+        // The recording itself ended here: everything it holds was verified.
+        // A cap or writer stop cut it short (truncated); an intervention ended it.
+        S.recording_stop = std::string(cause) + ": " + why;
+        if (std::strcmp(cause, "intervention")) S.truncated = true;
+        finish("the recording stopped early (" + std::string(cause) + "): " + why);
         return false;
     }
     const char* h = fields_of(*r, 'H');
@@ -1348,13 +1380,22 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
     if (S.mode == Mode::Off || S.closed) return;
     S.closed = true;
     if (S.mode == Mode::Record) {
-        if (!S.stopped) {
-            S.field = field;
-            emitf("E %" PRIu64 " %" PRIu64 "\n", field, cycles);
-            if (!S.stopped) (void)S.writer->end();
+        // The writer is single-producer: E, end and shutdown happen under the
+        // emit lock, and every later row is refused (ended). The caller
+        // drains the renderer first, so no draw is in flight here.
+        const char* why = nullptr;
+        {
+            std::lock_guard lock(emit_mutex);
+            if (!S.stopped && !S.ended) {
+                S.field = field;
+                S.record_field = field;
+                emitf("E %" PRIu64 " %" PRIu64 "\n", field, cycles);
+                if (!S.stopped) (void)S.writer->end();
+            }
+            S.ended = true;
+            if (S.disc_thread.joinable()) { S.disc_cancel = true; S.disc_thread.join(); }
+            why = S.writer ? S.writer->shutdown() : nullptr;
         }
-        if (S.disc_thread.joinable()) { S.disc_cancel = true; S.disc_thread.join(); }
-        const char* why = S.writer ? S.writer->shutdown() : nullptr;
         if (why) std::fprintf(stderr, "[session-record] the writer reported: %s\n", why);
         std::fprintf(stderr, "[session-record] closed %s: fields=%" PRIu64 " rows=%" PRIu64 " bytes=%" PRIu64
                      " digest_us=%" PRIu64 " writer_us=%" PRIu64 " render_draws=%" PRIu64 " render_switches=%" PRIu64
@@ -1395,12 +1436,13 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
                      ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64
-                     ",\n  \"reached_end\": %s,\n  \"recording_stopped_early\": %s,\n  \"exit_code\": %d",
+                     ",\n  \"reached_end\": %s,\n  \"recording_stopped_early\": %s,\n  \"recording_stop\": \"%s\""
+                     ",\n  \"exit_code\": %d",
                      json_escape(S.dir).c_str(), result, S.verified, S.last_verified_field,
                      S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
                      S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits,
                      S.finished && !S.incomplete ? "true" : "false", S.recording_stop.empty() ? "false" : "true",
-                     gcn_session_exit_code(0));
+                     json_escape(S.recording_stop).c_str(), gcn_session_exit_code(0));
         if (S.options.inputs_only)
             std::fprintf(f, ",\n  \"inputs_only\": true,\n  \"fields_replayed\": %" PRIu64 ",\n  \"divergent_fields\": %"
                          PRIu64 ",\n  \"first_divergence_field\": %s,\n  \"late_events\": %" PRIu64
@@ -1470,7 +1512,7 @@ extern "C" void gcn_session_refuse(const char* why) {
 
 extern "C" void gcn_session_suspend(const char* why) {
     const std::string reason = why ? why : "development intervention";
-    if (S.mode == Mode::Record) stop_recording(("development intervention: " + reason).c_str());
+    if (S.mode == Mode::Record) stop_recording("intervention", "development intervention: " + reason);
     else if (S.mode == Mode::Play && !S.failed && !S.finished) {
         // The intervention itself takes effect (guest RAM writes and mods are
         // never rejected); only verification ends, so the replay is incomplete.

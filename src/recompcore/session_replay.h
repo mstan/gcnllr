@@ -33,7 +33,11 @@
  *                                          state digest at each field edge
  *   T <field> <wall_us> <underruns>        host timeline, never verified
  *   E <field> <cycles>                     recording ended normally
- *   X <field> <reason>                     recording stopped early
+ *   X <field> <cap|writer|intervention> <reason>
+ *                                          recording stopped early: the byte
+ *                                          cap or the writer cut it short
+ *                                          (playback reports it truncated), or
+ *                                          a development intervention ended it
  * A pad port is 16 hex digits: buttons(4) stick x/y, c-stick x/y, L, R (2 each).
  * Memory parts are `m<slice>:<hash>` / `a<slice>:<hash>` for the rotating
  * slice digest, or `M:<hash>` / `A:<hash>` for --replay-verify-full. */

@@ -592,7 +592,9 @@ static void session_render_hook(bool install) {
 }
 
 /* End of run: one end-state line (scripted runs and sessions), the recorder
- * cost summary, then the record/replay close. */
+ * cost summary, then the record/replay close. The caller has run the final
+ * scheduler barrier and drained graphics: no draw can reach the renderer-path
+ * policy while it is cleared and the writer ends. */
 static void session_finish(GcnNativeMachine* m) {
     const int mode=gcn_session_mode();
     if(m->session_script || mode!=GCN_SESSION_OFF) {

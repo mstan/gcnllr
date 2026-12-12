@@ -2394,6 +2394,14 @@ int main(int argc, char** argv) {
         }
         if (!machine.failed) gcn_native_clock_deliver(&machine.clock_registers,cpu);
     }
+    /* Retire earned device work, then every submitted graphics command, before
+     * the session closes: the FIFO translation thread calls the renderer-path
+     * policy, which may still write rows, until the drain returns. No guest
+     * command is in flight when session_finish clears the policy and ends the
+     * writer (the hook itself is a plain store in the core). */
+    if(!machine.failed)(void)scheduler_barrier(&machine);
+    if(!machine.failed && machine.graphics.renderer && !gcn_native_graphics_drain(&machine.graphics))
+        machine.failed=true;
     session_finish(&machine);
 #ifdef GCNLLR_RECOMP_NETPLAY
 #ifdef GCNLLR_RECOMP_ROLLBACK
@@ -2401,7 +2409,6 @@ int main(int argc, char** argv) {
 #endif
     gcn_netplay_close(&machine.netplay);
 #endif
-    if(!machine.failed)(void)scheduler_barrier(&machine);
 #if GCNLLR_INDEPENDENT_SERVICES
     fprintf(stderr,"[system-services] provider=%s credits=%llu observations=%llu services=%llu,%llu,%llu,%llu failures=%llu\n",
         gcn_domains_identity(),(unsigned long long)machine.domains.credits,
