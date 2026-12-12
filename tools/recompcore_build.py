@@ -411,7 +411,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     core_source = Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime'))).resolve()
     renderer_recipe_abi = None
     if graphics == 'aurora':
-        from pipeline_cache import configured_recipe_abi
+        from pipeline_cache import configured_recipe_abi,known_recipe_variants
         recipe_selection = renderer_recipe_contract(render_pipeline=render_pipeline,
             gpu_frame_packets=gpu_frame_packets, core_source=core_source)
     donor = ROOT / 'third_party/bluewake'
@@ -537,6 +537,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         'renderer_recipe_abi':renderer_recipe_abi,
         'renderer_recipe_abi_inputs':{name:recipe_selection[name] for name in ('variant','source_sha256')}
             if graphics == 'aurora' else None,
+        # Every renderer mode's recipe ABI, so Play (a staged launcher carries
+        # no renderer sources) can name the mode a legacy seed belongs to.
+        'renderer_recipe_variants':known_recipe_variants(core_source) if graphics == 'aurora' else None,
         'bluewake':bluewake,'recompcore':head,
         'machine_sources':own_sources,'native_pipeline':native_pipeline,
         'memory_ownership':memory,

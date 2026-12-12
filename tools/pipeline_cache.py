@@ -149,6 +149,11 @@ def rows_fit(rows: list[tuple], abi: dict) -> bool:
                for kind, _, version, config, _ in rows)
 
 
+# The renderer's default mode, and the only one export wrote before manifests
+# recorded "renderer_recipe_variant".
+DEFAULT_RECIPE_VARIANT = "retail-frame-packets"
+
+
 def known_recipe_variants(core_source: Path | None = None) -> dict:
     """Every renderer mode's complete recipe ABI, from the renderer's selector."""
     variants = {}
@@ -165,10 +170,12 @@ def select_seed_rows(path: Path, profile: dict | None, selected: dict | None, *,
     Recipes recorded for another renderer mode, or a mode without portable
     recipes, are skipped: build and Play proceed without a seed. Recipes for
     the selected mode whose ABI differs are stale and fail. `selected` may
-    carry the selector's "variant"; `variants` maps every known mode to its
-    ABI (or is a callable returning that map or None, consulted only on a
-    mismatch) and identifies manifests that predate the recorded variant. A
-    legacy database records no mode; the mode whose ABI fits all its rows
+    carry the selector's "variant". A manifest without
+    "renderer_recipe_variant" predates the field, when export produced only
+    DEFAULT_RECIPE_VARIANT, so it belongs to that mode; no renderer sources are
+    needed to decide. A legacy database records no mode; `variants` maps every
+    known mode to its ABI (or is a callable returning that map or None,
+    consulted only on a mismatch) and the mode whose ABI fits all its rows
     stands in.
     """
     if selected is None:
@@ -191,10 +198,9 @@ def select_seed_rows(path: Path, profile: dict | None, selected: dict | None, *,
             raise CacheError(f"{path}: invalid recipe manifest: {error}") from error
         if recorded == abi:
             return read_manifest(path, profile, runtime_abi=abi), None
-        recorded_mode = document.get("renderer_recipe_variant")
+        recorded_mode = document.get("renderer_recipe_variant", DEFAULT_RECIPE_VARIANT)
         if not isinstance(recorded_mode, str):
-            variants = variants() if callable(variants) else variants
-            recorded_mode = next((name for name, value in (variants or {}).items() if value == recorded), None)
+            raise CacheError(f"{path}: invalid recipe manifest renderer mode")
     if recorded_mode is not None and mode is not None and recorded_mode != mode:
         return None, (f"{path.name}: graphics recipes are recorded for renderer mode {recorded_mode}; "
                       f"this build uses {mode}; starting without prepared graphics recipes")

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -341,17 +342,77 @@ class PipelineCache(unittest.TestCase):
         # The same mode with a different ABI is a stale manifest.
         with self.assertRaisesRegex(pipeline_cache.CacheError, "differs from the runtime"):
             pipeline_cache.select_seed_rows(manifest, self.profile, {**other, "variant": "retail-frame-packets"})
-        # Manifests without a recorded mode are identified by the known modes.
+        # A manifest without a recorded mode predates the field, when export
+        # wrote only the default mode. No renderer mode table is needed.
         unrecorded = self.manifest("unrecorded.json")
-        known = {"retail-frame-packets": self.abi, "retail": pipeline_cache.validate_abi(other)}
-        rows, notice = pipeline_cache.select_seed_rows(unrecorded, self.profile, {**other, "variant": "retail"},
-                                                       variants=lambda: known)
-        self.assertIsNone(rows)
-        self.assertIn("retail-frame-packets", notice)
-        for variants in (None, {"retail": known["retail"]}):
-            with self.subTest(variants=variants), self.assertRaises(pipeline_cache.CacheError):
-                pipeline_cache.select_seed_rows(unrecorded, self.profile, {**other, "variant": "retail"},
-                                                variants=variants)
+        self.assertNotIn("renderer_recipe_variant", json.loads(unrecorded.read_text()))
+        for variants in (None, unused, {"retail": pipeline_cache.validate_abi(other)}):
+            with self.subTest(variants=variants):
+                rows, notice = pipeline_cache.select_seed_rows(unrecorded, self.profile,
+                                                               {**other, "variant": "retail"}, variants=variants)
+                self.assertIsNone(rows)
+                self.assertIn("recorded for renderer mode retail-frame-packets", notice)
+                self.assertIn("this build uses retail", notice)
+        self.assertEqual(pipeline_cache.select_seed_rows(unrecorded, self.profile, recorded, variants=unused),
+                         (pipeline_cache.read_manifest(unrecorded, self.profile, runtime_abi=self.abi), None))
+        # The default mode with a different ABI stays a stale manifest.
+        with self.assertRaisesRegex(pipeline_cache.CacheError, "differs from the runtime"):
+            pipeline_cache.select_seed_rows(unrecorded, self.profile,
+                                            {**other, "variant": pipeline_cache.DEFAULT_RECIPE_VARIANT},
+                                            variants=unused)
+        invalid = json.loads(unrecorded.read_text())
+        invalid["renderer_recipe_variant"] = 3
+        unrecorded.write_text(json.dumps(invalid))
+        with self.assertRaisesRegex(pipeline_cache.CacheError, "renderer mode"):
+            pipeline_cache.select_seed_rows(unrecorded, self.profile, {**other, "variant": "retail"})
+
+    def test_staged_play_of_another_mode_needs_no_renderer_sources(self):
+        """A staged launcher carries no native/gx selector; the build receipt
+        names the mode and every mode's ABI (staged packet-mode Play failed)."""
+        unrecorded = self.manifest()
+        self.profile["application"]["pipeline_manifest"] = unrecorded.name
+        staged = self.root / "engine"
+        (staged / "tools").mkdir(parents=True)
+        (staged / "player-runtime.json").write_text('{"version":1}')
+        executable = self.root / "runtime/game.exe"
+        directory = self.root / "profile/display-cache"
+        packet = abi()
+        packet["types"][1]["config_version"] = 19
+        table = {"retail-frame-packets": self.abi, "packet": pipeline_cache.validate_abi(packet)}
+
+        def no_selector(*_args, **_kwargs):
+            raise pipeline_cache.CacheError("initialize the matching renderer recipe ABI selector")
+        stderr = io.StringIO()
+        with (patch.object(title_runtime, "ROOT", self.root),
+              patch.object(title_runtime, "PROFILE", self.profile),
+              patch.object(title_runtime, "__file__", str(staged / "tools/title_runtime.py")),
+              patch("pipeline_cache.selected_runtime_recipe_abi", side_effect=no_selector),
+              patch("sys.stderr", stderr)):
+            for known in (table, None):
+                with self.subTest(known_variants=known is not None):
+                    self.assertIsNone(title_runtime.pipeline_cache_seed(
+                        executable, directory, runtime_abi=packet, variant="packet", known_variants=known))
+            # The default mode still prepares its seed from the same manifest.
+            seed = title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=self.abi,
+                                                     variant="retail-frame-packets", known_variants=table)
+            self.assertTrue(seed.is_file())
+            stale = abi()
+            stale["types"][3]["config_version"] += 1
+            with self.assertRaisesRegex(pipeline_cache.CacheError, "differs from the runtime"):
+                title_runtime.pipeline_cache_seed(executable, directory, runtime_abi=stale,
+                                                  variant="retail-frame-packets", known_variants=table)
+        notices = stderr.getvalue().splitlines()
+        self.assertEqual(len(notices), 2)
+        self.assertTrue(all("this build uses packet; starting without prepared graphics recipes" in line
+                            for line in notices))
+
+    def test_default_recipe_variant_is_the_renderer_default(self):
+        selector = Path(__file__).resolve().parents[1] / "third_party/lle/runtime/native/gx/recipe_abi.py"
+        if not selector.is_file():
+            self.skipTest("renderer recipe ABI selector is not initialized")
+        selected = pipeline_cache.selected_runtime_recipe_abi("retail", True,
+                                                              core_source=selector.parents[2])
+        self.assertEqual(selected["variant"], pipeline_cache.DEFAULT_RECIPE_VARIANT)
 
     def test_legacy_seed_is_checked_and_used_by_staged_play(self):
         legacy = self.root / "runtime" / "initial_pipeline_cache.db"

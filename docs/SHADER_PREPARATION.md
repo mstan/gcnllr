@@ -43,15 +43,17 @@ of the title's selected renderer mode with the build's selector; `--selection
 NAME=VALUE` replaces a title selection as on the build entry, and
 `--runtime-abi FILE` names a renderer-produced contract explicitly. `compile`
 without `--title` uses the pinned core's default contract. Exports record the
-mode as `renderer_recipe_variant`; older manifests are identified by matching
-their contract against the known modes.
+mode as `renderer_recipe_variant`. A manifest without it predates the field,
+when export wrote only the default mode, and belongs to `retail-frame-packets`.
 
 Building or playing another renderer mode than the manifest's (for example
 `--selection render_pipeline=packet`, `gx_frame_packets=false` or
 `graphics=software`) proceeds without a seed and prints one notice. A manifest
-whose contract differs for the same mode, or matches no known mode, is stale and
-fails. Title builds record the actual built contract, and packaging validates
-against that receipt, including legacy database seeds. A layout or
+whose contract differs for the same mode is stale and fails. Title builds record
+the actual built contract, its mode and every mode's contract in the host
+receipt (`renderer_recipe_variants`), so Play, including a staged launcher that
+carries no renderer sources, never runs the renderer's selector. Packaging
+validates against that receipt, including legacy database seeds. A layout or
 shader-semantics change requires a renderer version bump and a fresh export;
 incompatible rows cannot ship inert.
 Exports always use LF. Pin `shaders/pipelines.json text eol=lf` in each title's

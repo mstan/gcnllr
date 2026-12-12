@@ -63,13 +63,15 @@ def retain_legacy_device_cache(directory: Path) -> None:
 PIPELINE_CACHE_SEED = "initial_pipeline_cache.db"
 
 def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict | None = None,
-                        variant: str | None = None, portable: bool = True) -> Path | None:
+                        variant: str | None = None, portable: bool = True,
+                        known_variants: dict | None = None) -> Path | None:
     """A package ships the seed beside its executable; a source checkout or a
     staged launcher prepares the recipes its title declares.
 
     runtime_abi/variant describe the built renderer mode; portable=False means
-    that mode has no portable recipes. Recipes recorded for another mode are
-    skipped with one notice; recipes stale for this mode fail."""
+    that mode has no portable recipes; known_variants is the build receipt's
+    table of every mode's ABI. Recipes recorded for another mode are skipped
+    with one notice; recipes stale for this mode fail."""
     application = PROFILE["application"]
     if application.get("pipeline_cache") and application.get("pipeline_manifest"):
         raise ValueError("Declare a graphics recipe manifest or a legacy cache, not both")
@@ -95,10 +97,14 @@ def pipeline_cache_seed(executable: Path, directory: Path, *, runtime_abi: dict 
     selected = None if runtime_abi is None else {**runtime_abi, "variant": variant} if variant else runtime_abi
 
     def variants():
+        # The build recorded every mode; a staged player carries no renderer
+        # sources, so the selector is only a fallback for older receipts.
+        if known_variants:
+            return known_variants
         try:
             return known_recipe_variants()
         except (CacheError, RuntimeError):
-            return None  # A staged player may not carry the renderer's selector.
+            return None
     rows, notice = select_seed_rows(source, PROFILE, selected, legacy=not manifest, variants=variants)
     if notice:
         print(notice, file=sys.stderr)
@@ -159,6 +165,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     recipe_inputs = host.get("renderer_recipe_abi_inputs") or {}
     seed = pipeline_cache_seed(executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"),
                                variant=recipe_inputs.get("variant"),
+                               known_variants=host.get("renderer_recipe_variants"),
                                portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
     command=[str(executable),str(original),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
