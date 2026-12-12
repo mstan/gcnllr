@@ -12,6 +12,7 @@
 #include <xxhash.h>
 #include <zlib.h>
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -73,6 +74,17 @@ std::FILE* open_file(const std::string& path, const char* mode) {
     return f;
 #else
     return std::fopen(path.c_str(), mode);
+#endif
+}
+// Replaces `to` with `from` in one step (MoveFileEx on Windows).
+bool replace_file(const std::string& from, const std::string& to) {
+#ifdef _WIN32
+    try {
+        return MoveFileExW(from_utf8(from).c_str(), from_utf8(to).c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    } catch (...) { return false; }
+#else
+    return std::rename(from.c_str(), to.c_str()) == 0;
 #endif
 }
 int seek_file(std::FILE* f, uint64_t offset) {
@@ -1608,9 +1620,16 @@ extern "C" void gcn_session_hash_disc_async(const char* disc) {
 #endif
         std::string digest;
         if (!sha256_file(source, &S.disc_cancel, digest)) return;
-        if (std::FILE* f = open_file(target, "wb")) {
-            std::fprintf(f, "%s\n", digest.c_str());
-            std::fclose(f);
+        // Written under a pending name and renamed: a reader sees the whole
+        // digest or no sidecar, never a partial line.
+        const std::string pending = target + ".pending";
+        std::FILE* f = open_file(pending, "wb");
+        if (!f) return;
+        const bool written = std::fprintf(f, "%s\n", digest.c_str()) == 65;
+        if (std::fclose(f) != 0 || !written || !replace_file(pending, target)) {
+            std::error_code ignored;
+            fs::remove(from_utf8(pending), ignored);
+            std::fprintf(stderr, "[session-record] cannot write %s\n", target.c_str());
         }
     });
 }
@@ -1626,8 +1645,15 @@ extern "C" bool gcn_session_verify_disc(const char* disc) {
     char want[80] = {0};
     const bool read = std::fgets(want, sizeof want, f) != nullptr;
     std::fclose(f);
+    bool wellformed = read && std::strlen(want) >= 64 && (want[64] == '\n' || want[64] == '\r' || !want[64]);
+    for (unsigned i = 0; wellformed && i < 64; ++i) wellformed = std::isxdigit(uint8_t(want[i])) != 0;
+    if (!wellformed) {
+        std::fprintf(stderr, "[session-replay] corrupt recording: disc.sha256 is not one SHA-256 digest\n");
+        set_failure(Failure::Corrupt, "disc.sha256 is not one SHA-256 digest");
+        return false;
+    }
     std::string have;
-    if (!read || !disc || !sha256_file(disc, nullptr, have)) {
+    if (!disc || !sha256_file(disc, nullptr, have)) {
         std::fprintf(stderr, "[session-replay] refused: cannot hash the disc image\n");
         set_failure(Failure::Refused, "cannot hash the disc image");
         return false;

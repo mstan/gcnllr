@@ -239,7 +239,8 @@ It is host-only observation: guest execution is identical with it on or off.
   recordings hashed host structs and are refused with a message; `T`
   slow-field host timeline (never verified), `R` renderer path switch, `E`
   end, `X <field> <cap|writer|intervention> <reason>` early stop. `disc.sha256`
-  is written beside it by a background-priority thread.
+  is written beside it (pending name, then renamed) by a background-priority
+  thread; a malformed one is a corrupt recording.
 - Renderer path. A retail draw whose material the specialized builder can
   create uses its specialized pipeline once compiled and the general fallback
   while it compiles; that choice depends on host compile progress, and

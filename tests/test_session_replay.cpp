@@ -423,6 +423,7 @@ int main(int argc, char** argv) {
         // SHA-256 of bytes i % 256 for i < 300000 (Python hashlib).
         CHECK(read_text(rec / "disc.sha256") ==
               "5576a58a474142a55f619be58eea2c14d7d7937cb99d5ef600a704fcde5ddbd8\n");
+        CHECK(!fs::exists(rec / "disc.sha256.pending"));  // written under a pending name, then renamed
         const auto lines2 = header();
         GcnSessionOptions p{}; const std::string reports = (work / "reports-disc").string(); p.report_directory = reports.c_str();
         fs::create_directories(work / "reports-disc");
@@ -436,6 +437,15 @@ int main(int argc, char** argv) {
         CHECK(!gcn_session_verify_disc(other_disc.string().c_str()));
         CHECK(gcn_session_exit_code(0) == 2);
         gcn_session_close(0, 0);
+        // A damaged sidecar is a corrupt recording, not a different disc.
+        const std::string good = read_text(rec / "disc.sha256");
+        std::ofstream(rec / "disc.sha256", std::ios::binary) << good.substr(0, 40);
+        REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines2.data(), lines2.size(), &p, &out));
+        CHECK(!gcn_session_verify_disc(disc.string().c_str()));
+        gcn_session_close(0, 0);
+        CHECK(gcn_session_exit_code(0) == 2);
+        CHECK(result_has(work / "reports-disc", "\"outcome\": \"corrupt\""));
+        std::ofstream(rec / "disc.sha256", std::ios::binary) << good;
     }
 
     // 11. Renderer path: the start set and the first specialized draw of every
