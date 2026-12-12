@@ -1921,11 +1921,15 @@ int main(int argc, char** argv) {
             replay_pad_read,session_lines);
     if(session.replay &&
        (!gcn_session_replay_begin(session.replay,session_lines,session_line_count,&session.options,&session_media) ||
-        !gcn_session_verify_disc(disc) || !session_replay_ticks(&machine,session_netplay!=NULL))) {
+        !gcn_session_verify_disc(disc) || !session_replay_ticks(&machine,session_netplay!=NULL) ||
+        !session_render_cache(&cache))) {
         gcn_session_close(0,0);
         free(raw);machine_cpu_free(&machine);
         return gcn_session_exit_code(2);
     }
+    /* Recording: the renderer cache start state, before the renderer opens it. */
+    if(session.record && !session.replay && data && cache)
+        gcn_session_capture_render_cache(cache,getenv("GCNLLR_PIPELINE_CACHE_SEED"));
     GcnFirmwareConfig config = {0};
     config.cpu = machine.cpu;
     config.scrambled_ipl = raw;

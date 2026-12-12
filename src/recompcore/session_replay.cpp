@@ -55,6 +55,10 @@ std::string utf8(const fs::path& path) {
     const auto text = path.u8string();
     return std::string(text.begin(), text.end());
 }
+std::string generic_utf8(const fs::path& path) {
+    const auto text = path.generic_u8string();
+    return std::string(text.begin(), text.end());
+}
 std::FILE* open_file(const std::string& path, const char* mode) {
 #ifdef _WIN32
     try {
@@ -206,6 +210,7 @@ struct Session {
     std::string peeked; bool has_peek = false, eof = false, truncated = false;
     std::map<std::string, std::string> header;
     std::vector<std::vector<uint8_t>> media;
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> render_files; std::string render_seed;
     uint64_t verified = 0, last_verified_field = 0;
     std::string end_reason;
     std::FILE* full_log = nullptr;
@@ -216,6 +221,17 @@ struct Session {
     std::string line; // reused row buffer
 };
 Session S;
+
+// Renderer cache start state, captured before the renderer opens it (it lives
+// across reset_session: recording begins after graphics start).
+struct RenderCapture {
+    bool captured = false;
+    std::string reason;  // non-empty: not recorded, and why
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+    std::string seed;    // relative path of the recipe seed, or empty
+};
+RenderCapture R;
+constexpr uint64_t kRenderCacheCap = 64ull * 1024 * 1024;
 
 // ── Recording ────────────────────────────────────────────────────────────
 void stop_recording(const char* why) {
@@ -385,7 +401,7 @@ static void reset_session() {
     for (unsigned i = 0; i < GCN_SESSION_PORTS; ++i) { S.have_mouse[i] = S.mouse_present[i] = false; S.mouse[i] = {}; }
     S.mouse_seq = 0; S.have_view = false; S.view = {}; S.field = S.cycles = 0;
     S.peeked.clear(); S.has_peek = S.eof = S.truncated = false;
-    S.header.clear(); S.media.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
+    S.header.clear(); S.media.clear(); S.render_files.clear(); S.render_seed.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
     S.mem1 = {}; S.aram = {}; S.disc_cancel = false; S.stats = {};
 }
 
@@ -408,7 +424,15 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
     std::string header = "GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT) + "\n";
     for (size_t i = 0; i < count; ++i)
         if (lines[i].key && lines[i].value) header += std::string(lines[i].key) + " " + lines[i].value + "\n";
-    std::vector<std::vector<uint8_t>> blobs;
+    std::vector<std::pair<std::vector<uint8_t>, char>> blobs;
+    auto pack = [&blobs](const uint8_t* data, size_t size, char kind) {
+        uLongf packed = compressBound(uLong(size));
+        std::vector<uint8_t> blob(static_cast<size_t>(packed));
+        if (compress2(blob.data(), &packed, data, uLong(size), Z_BEST_SPEED) != Z_OK) return false;
+        blob.resize(packed);
+        blobs.emplace_back(std::move(blob), kind);
+        return true;
+    };
     if (media) {
         char text[160];
         header += "SRAM ";
@@ -422,19 +446,35 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
                 header += text;
                 continue;
             }
-            uLongf packed = compressBound(card.size);
-            std::vector<uint8_t> blob(packed);
-            if (compress2(blob.data(), &packed, card.data, card.size, Z_BEST_SPEED) != Z_OK) {
+            if (!pack(card.data, card.size, char('A' + slot))) {
                 std::fprintf(stderr, "[session-record] cannot compress the memory card image; recording is off\n");
                 return false;
             }
-            blob.resize(packed);
             std::snprintf(text, sizeof text, "CARD%c image %u %016" PRIx64 "\n", 'A' + slot, card.size,
                           XXH3_64bits(card.data, card.size));
             header += text;
-            blobs.push_back(std::move(blob));
         }
     }
+    // Renderer recipe cache start state: which pipelines exist decides whether
+    // a draw uses its compiled pipeline or the general fallback, and GPU copy
+    // bytes the guest reads back follow from that. Playback mounts a copy.
+    if (!R.captured) header += "RCACHE none not-captured\n";
+    else if (!R.reason.empty()) header += "RCACHE none " + R.reason + "\n";
+    else {
+        header += "RCACHE files " + std::to_string(R.files.size()) + " seed " + (R.seed.empty() ? "-" : R.seed) + "\n";
+        for (size_t i = 0; i < R.files.size(); ++i) {
+            const auto& file = R.files[i];
+            if (!pack(file.second.data(), file.second.size(), 'R')) {
+                std::fprintf(stderr, "[session-record] cannot compress the renderer cache; recording is off\n");
+                return false;
+            }
+            char text[96];
+            std::snprintf(text, sizeof text, "RFILE%zu %zu %016" PRIx64 " ", i, file.second.size(),
+                          XXH3_64bits(file.second.data(), file.second.size()));
+            header += text + file.first + "\n";
+        }
+    }
+    R = RenderCapture{};
     header += S.full ? "DIGEST full\n" : "DIGEST slice " + std::to_string(kSlice) + "\n";
     S.writer = ReplayWriter::create_with_capacity(ReplayWriter::Format::Hashed64, S.options.queue_bytes);
     if (!S.writer || !S.writer->begin(S.path, header, {}, {})) {
@@ -444,14 +484,12 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
     }
     S.mode = Mode::Record;
     S.bytes = header.size();
-    unsigned slot = 0;
     for (const auto& blob : blobs) {
-        while (slot < 2 && !(media->card[slot].data && media->card[slot].size)) ++slot;
-        if (!S.writer->snapshot(blob.data(), blob.size(), char('A' + slot++))) {
-            stop_recording("cannot queue the memory card image");
+        if (!S.writer->snapshot(blob.first.data(), blob.first.size(), blob.second)) {
+            stop_recording("cannot queue the recorded media");
             return false;
         }
-        S.bytes += blob.size();
+        S.bytes += blob.first.size();
     }
     if (S.options.report_directory) S.report_dir = S.options.report_directory;
     std::fprintf(stderr, "[session-record] recording %s (Gameplay Diagnostics; background writer; cap %" PRIu64
@@ -539,6 +577,47 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         out.card[slot].data = raw.data();
         out.card[slot].size = size;
     }
+    // Renderer recipe cache start state (mounted by gcn_session_render_cache).
+    const char* rcache = gcn_session_header("RCACHE");
+    unsigned long long rfiles = 0;
+    if (rcache && !std::strncmp(rcache, "files ", 6)) {
+        int at = 0;
+        if (std::sscanf(rcache, "files %llu seed %n", &rfiles, &at) != 1 || !at || !rcache[at] || rfiles > 4096) {
+            if (states) std::fclose(states);
+            return refuse("invalid RCACHE record");
+        }
+        S.render_seed = std::strcmp(rcache + at, "-") ? rcache + at : "";
+    }
+    for (unsigned long long i = 0; i < rfiles; ++i) {
+        const std::string key = "RFILE" + std::to_string(i);
+        const char* entry = gcn_session_header(key.c_str());
+        unsigned long long size = 0; uint64_t digest = 0; int used = 0;
+        if (!entry || std::sscanf(entry, "%llu %" SCNx64 " %n", &size, &digest, &used) != 2 || !used ||
+            !entry[used] || size > kRenderCacheCap) {
+            if (states) std::fclose(states);
+            return refuse("invalid " + key + " record");
+        }
+        const std::string* s = peek();
+        unsigned long long offset, packed; uint64_t hash; char kind;
+        if (!s || std::sscanf(s->c_str(), "S %llu %llu %" SCNx64 " %c", &offset, &packed, &hash, &kind) != 4 ||
+            kind != 'R' || packed > 256ull * 1024 * 1024) {
+            if (states) std::fclose(states);
+            return refuse("the recording's " + key + " image record is missing");
+        }
+        consume();
+        if (!states && !(states = open_file(state_path, "rb"))) return refuse("cannot open " + state_path);
+        std::vector<uint8_t> blob(static_cast<size_t>(packed));
+        std::vector<uint8_t> raw(static_cast<size_t>(size));
+        uLongf length = uLongf(size);
+        if (seek_file(states, offset) || std::fread(blob.data(), 1, blob.size(), states) != blob.size() ||
+            recomp::diagnostics::replay_hash(blob.data(), blob.size()) != hash ||
+            uncompress(raw.data(), &length, blob.data(), uLong(blob.size())) != Z_OK || length != size ||
+            XXH3_64bits(raw.data(), raw.size()) != digest) {
+            std::fclose(states);
+            return refuse("the recorded renderer cache file " + std::string(entry + used) + " is missing or damaged");
+        }
+        S.render_files.emplace_back(entry + used, std::move(raw));
+    }
     if (states) std::fclose(states);
     const char* digest = gcn_session_header("DIGEST");
     if (!digest) return refuse("the recording has no DIGEST layout");
@@ -557,6 +636,87 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     std::fprintf(stderr, "[session-replay] playing %s; every field is verified (digest %s)%s\n", S.dir.c_str(),
                  S.full ? "full" : "slice", S.options.paced_from_field ? "; unpaced and muted until the paced field" : "");
     return true;
+}
+
+extern "C" void gcn_session_capture_render_cache(const char* cache_dir, const char* seed_path) {
+    R = RenderCapture{};
+    R.captured = true;
+    std::error_code error;
+    const fs::path root = cache_dir && *cache_dir ? from_utf8(cache_dir) : fs::path();
+    if (root.empty() || !fs::is_directory(root, error)) { R.reason = "no-cache-directory"; return; }
+    uint64_t total = 0;
+    auto add = [&total](const fs::path& file, const std::string& name) {
+        std::FILE* stream = open_file(utf8(file), "rb");
+        if (!stream) { R.reason = "unreadable"; return false; }
+        std::vector<uint8_t> bytes;
+        uint8_t chunk[65536];
+        size_t got;
+        while ((got = std::fread(chunk, 1, sizeof chunk, stream)) > 0) {
+            total += got;
+            if (total > kRenderCacheCap) { std::fclose(stream); R.reason = "over-64MiB"; return false; }
+            bytes.insert(bytes.end(), chunk, chunk + got);
+        }
+        std::fclose(stream);
+        R.files.emplace_back(name, std::move(bytes));
+        return true;
+    };
+    std::vector<fs::path> files;
+    for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error))
+        if (it->is_regular_file(error)) files.push_back(it->path());
+    if (error) { R.reason = "unlistable"; return; }
+    std::sort(files.begin(), files.end());
+    for (const auto& file : files)
+        if (!add(file, generic_utf8(file.lexically_relative(root)))) { R.files.clear(); return; }
+    if (seed_path && *seed_path) {
+        const fs::path seed = from_utf8(seed_path);
+        if (fs::is_regular_file(seed, error)) {
+            const fs::path relative = fs::weakly_canonical(seed, error).lexically_relative(fs::weakly_canonical(root, error));
+            const std::string name = generic_utf8(relative);
+            if (!relative.empty() && name.rfind("..", 0) != 0) R.seed = name;
+            else if (add(seed, "seed/" + utf8(seed.filename()))) R.seed = "seed/" + utf8(seed.filename());
+            else R.files.clear();
+        }
+    }
+    if (R.reason.empty())
+        std::fprintf(stderr, "[session-record] renderer cache start state: %zu file(s), %" PRIu64 " bytes%s\n",
+                     R.files.size(), total, R.seed.empty() ? "" : " (with recipe seed)");
+}
+
+extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, char* seed, size_t seed_size) {
+    if (S.mode != Mode::Play || S.render_files.empty()) return 0;
+    std::error_code error;
+    const fs::path base = from_utf8(S.report_dir);
+    fs::path root = base / "render-cache";
+    for (unsigned n = 2; fs::exists(root, error) && n < 1000; ++n) root = base / ("render-cache-" + std::to_string(n));
+    if (!fs::create_directories(root, error)) {
+        std::fprintf(stderr, "[session-replay] cannot create %s\n", utf8(root).c_str());
+        return -1;
+    }
+    for (const auto& file : S.render_files) {
+        const fs::path relative = from_utf8(file.first).lexically_normal();
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
+            generic_utf8(relative).rfind("..", 0) == 0) {
+            std::fprintf(stderr, "[session-replay] refused renderer cache path %s\n", file.first.c_str());
+            return -1;
+        }
+        const fs::path target = root / relative;
+        fs::create_directories(target.parent_path(), error);
+        std::FILE* stream = open_file(utf8(target), "wb");
+        if (!stream || std::fwrite(file.second.data(), 1, file.second.size(), stream) != file.second.size() ||
+            std::fclose(stream) != 0) {
+            std::fprintf(stderr, "[session-replay] cannot write %s\n", utf8(target).c_str());
+            return -1;
+        }
+    }
+    const std::string mounted = utf8(root), seeded = S.render_seed.empty() ? "" : utf8(root / from_utf8(S.render_seed));
+    if (mounted.size() + 1 > dir_size || seeded.size() + 1 > seed_size) return -1;
+    std::memcpy(dir, mounted.c_str(), mounted.size() + 1);
+    std::memcpy(seed, seeded.c_str(), seeded.size() + 1);
+    std::fprintf(stderr, "[session-replay] renderer cache start state mounted at %s (%zu file(s)%s)\n", mounted.c_str(),
+                 S.render_files.size(), seeded.empty() ? "" : ", recipe seed");
+    S.render_files.clear();
+    S.render_files.shrink_to_fit();
+    return 1;
 }
 
 extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
@@ -789,6 +949,7 @@ extern "C" bool gcn_session_fast_forward(uint64_t field) {
 }
 
 extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
+    R = RenderCapture{};  // a capture whose recording never began
     if (S.mode == Mode::Off || S.closed) return;
     S.closed = true;
     if (S.mode == Mode::Record) {

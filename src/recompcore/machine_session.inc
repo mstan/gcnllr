@@ -34,9 +34,13 @@
  *     cycles only (rtc.c gcn_rtc_read_clock);
  *   - disc read completion (peripherals.c gcn_di_read_delay), timebase,
  *     VI/SI/DSP/AI/PE deadlines: guest cycles only;
- *   - GPU-produced bytes (EFB peeks, display copies materialized into MEM1):
- *     identical for one GPU/driver; the header records the adapter and a
- *     replay on another adapter warns. */
+ *   - GPU-produced bytes (EFB peeks, resident texture/display copies
+ *     materialized into MEM1 when the guest reads them): identical for one
+ *     GPU/driver AND one renderer recipe cache state, because a draw whose
+ *     pipeline is not compiled renders through the general fallback. The
+ *     cache start state is recorded as media and mounted on playback
+ *     (session_render_cache); the header records the adapter and a replay on
+ *     another adapter warns. */
 #include <stdarg.h>
 /* Some helpers serve only development or netplay products. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -433,6 +437,32 @@ static void session_field(GcnNativeMachine* m,double seconds) {
     gcn_ui_view_sample(&view.mode,&view.width,&view.height);
     if(gcn_session_active() && !gcn_session_view(field,&view))session_stop_machine(m);
     gcn_ui_view_latch(view.mode,view.width,view.height);
+}
+
+static void session_setenv(const char* name,const char* value) {
+#ifdef _WIN32
+    (void)_putenv_s(name,value ? value : ""); /* "" removes the variable */
+#else
+    if(value)(void)setenv(name,value,1);
+    else (void)unsetenv(name);
+#endif
+}
+
+/* Playback renders from the recording's renderer cache start state, mounted
+ * in a new directory; the player's own cache is neither read nor changed. */
+static bool session_render_cache(const char** cache) {
+    static char directory[2048],seed[2048];
+    const int mounted=gcn_session_render_cache(directory,sizeof directory,seed,sizeof seed);
+    if(mounted<0)return false;
+    if(mounted==0) {
+        fprintf(stderr,"[session-replay] warning: the recording has no renderer cache start state; GPU copy "
+            "bytes the guest reads back can differ\n");
+        return true;
+    }
+    *cache=directory;
+    session_setenv("GCNLLR_PIPELINE_CACHE_SEED",seed[0] ? seed : NULL);
+    session_setenv("GCNLLR_DEVICE_CACHE_DIRECTORY",directory);
+    return true;
 }
 
 /* End of run: one end-state line (scripted runs and sessions), the recorder

@@ -386,10 +386,77 @@ int main(int argc, char** argv) {
         gcn_session_close(0, 0);
     }
 
+    // 11. Renderer cache start state: captured before the renderer opens it,
+    // mounted unchanged in a new directory; the player's cache is untouched.
+    {
+        const fs::path cache = work / "display-cache";
+        fs::create_directories(cache / "manifests");
+        fs::create_directories(cache / "recipes v1");
+        { std::ofstream o(cache / "manifests" / "seed.db", std::ios::binary); for (int i = 0; i < 70000; ++i) o.put(char(i * 7)); }
+        { std::ofstream o(cache / "recipes v1" / "pipeline_cache.db", std::ios::binary); o << "recipes"; }
+        { std::ofstream o(cache / "dawn_cache.db", std::ios::binary); o << std::string(4096, 'd'); }
+        const fs::path outside = work / "package-seed.db";
+        { std::ofstream o(outside, std::ios::binary); o << "packaged seed"; }
+        const uint64_t seed_before = file_hash(cache / "manifests" / "seed.db");
+        const fs::path rec = work / "render-record";
+        const auto lines = header();
+        GcnSessionOptions o{};
+        gcn_session_capture_render_cache(cache.string().c_str(), (cache / "manifests" / "seed.db").string().c_str());
+        REQUIRE(gcn_session_record_begin(rec.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        Machine m;
+        for (int f = 0; f < 20; ++f) REQUIRE(step(m, false));
+        gcn_session_close(m.field, m.cycles);
+        const std::string text = read_text(rec / "session.replay");
+        CHECK(text.find("\nRCACHE files 3 seed manifests/seed.db\n") != std::string::npos);
+        CHECK(text.find(" recipes v1/pipeline_cache.db\n") != std::string::npos);
+        CHECK(count_rows(text, 'S') == 4);  // card A + three cache files
+        const fs::path reports = work / "reports-render";
+        fs::create_directories(reports);
+        GcnSessionOptions p{}; const std::string report_dir = reports.string(); p.report_directory = report_dir.c_str();
+        GcnSessionMedia out{};
+        REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines.data(), lines.size(), &p, &out));
+        char dir[1024], seed[1024];
+        CHECK(gcn_session_render_cache(dir, sizeof dir, seed, sizeof seed) == 1);
+        const fs::path mounted = fs::path(dir);
+        CHECK(fs::equivalent(mounted, reports / "render-cache"));
+        CHECK(file_hash(mounted / "manifests" / "seed.db") == seed_before);
+        CHECK(read_text(mounted / "recipes v1" / "pipeline_cache.db") == "recipes");
+        CHECK(fs::file_size(mounted / "dawn_cache.db") == 4096);
+        CHECK(fs::equivalent(fs::path(seed), mounted / "manifests" / "seed.db"));
+        Machine r;
+        if (out.card[0].data) r.card.assign(out.card[0].data, out.card[0].data + out.card[0].size);
+        while (step(r, true)) {}
+        CHECK(gcn_session_finished() && !gcn_session_failed());
+        gcn_session_close(r.field, r.cycles);
+        CHECK(file_hash(cache / "manifests" / "seed.db") == seed_before);
+
+        // A seed outside the cache (a packaged seed) travels as its own file;
+        // a second mount in the same report directory gets a new directory.
+        const fs::path rec2 = work / "render-record-package";
+        gcn_session_capture_render_cache(cache.string().c_str(), outside.string().c_str());
+        REQUIRE(gcn_session_record_begin(rec2.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        gcn_session_close(0, 0);
+        CHECK(read_text(rec2 / "session.replay").find("\nRCACHE files 4 seed seed/package-seed.db\n") != std::string::npos);
+        REQUIRE(gcn_session_replay_begin(rec2.string().c_str(), lines.data(), lines.size(), &p, &out));
+        CHECK(gcn_session_render_cache(dir, sizeof dir, seed, sizeof seed) == 1);
+        CHECK(fs::equivalent(fs::path(dir), reports / "render-cache-2"));
+        CHECK(read_text(seed) == "packaged seed");
+        gcn_session_close(0, 0);
+
+        // Without a capture the header says so and playback mounts nothing.
+        const fs::path rec3 = work / "render-record-none";
+        REQUIRE(gcn_session_record_begin(rec3.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        gcn_session_close(0, 0);
+        CHECK(read_text(rec3 / "session.replay").find("\nRCACHE none not-captured\n") != std::string::npos);
+        REQUIRE(gcn_session_replay_begin(rec3.string().c_str(), lines.data(), lines.size(), &p, &out));
+        CHECK(gcn_session_render_cache(dir, sizeof dir, seed, sizeof seed) == 0);
+        gcn_session_close(0, 0);
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
               "identity reasons, truncated tail, until/paced, full digest, cap, blocked writer, disc identity, "
-              "media volatility");
+              "renderer cache media, media volatility");
     return 0;
 }

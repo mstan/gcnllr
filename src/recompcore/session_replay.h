@@ -15,7 +15,11 @@
  * Grammar (one line per record; header keys are words, records one letter):
  *   GCNREPLAY <format>
  *   BUILD ... ROM ... MODS ... RECORDS ... <GameCube keys, see machine glue>
- *   S <offset> <size> <hash64> <A|B>       compressed card image blob
+ *   SRAM <hex> / RTC <counter> <running> / CARDA|CARDB <none|image size xxh3>
+ *   RCACHE <none reason | files <n> seed <relpath|->>  renderer cache media
+ *   RFILE<i> <size> <xxh3> <relpath>       one renderer cache file
+ *   DIGEST <slice 524288 | full>
+ *   S <offset> <size> <hash64> <A|B|R>     compressed card / cache file blob
  *   I <seq> <F|P> <field> <cycles> <connected> <port0> .. <port3>
  *                                          pad admission, only on change
  *   K <seq> <field> <port> <present> <yaw> <pitch> <strafe> <visor> <lock>
@@ -157,6 +161,19 @@ int gcn_session_exit_code(int host_code);
  * hashes synchronously before boot and refuses a different image. */
 void gcn_session_hash_disc_async(const char* disc_path);
 bool gcn_session_verify_disc(const char* disc_path);
+
+/* Renderer recipe cache start state. Which compiled pipelines exist decides
+ * whether a draw renders through its pipeline or the general fallback, and
+ * GPU copy bytes the guest reads back (resident copy materialization) follow
+ * from that, so the cache is console media of the session. Recording: call
+ * before the renderer opens the cache (files up to 64 MiB, plus the recipe
+ * seed when it lies outside); gcn_session_record_begin writes them as RCACHE/
+ * RFILE<n> header lines and compressed S..R blobs. Playback: mounts the
+ * recorded files in a new <report dir>/render-cache directory and returns it
+ * and the seed path ("" without one); 1 mounted, 0 none recorded, -1 failure.
+ * The player's own cache is never opened or changed by a replay. */
+void gcn_session_capture_render_cache(const char* cache_dir, const char* seed_path);
+int gcn_session_render_cache(char* dir, size_t dir_size, char* seed, size_t seed_size);
 
 /* Shared digest (XXH3-64); machine parts and tests use the same function. */
 uint64_t gcn_session_hash(const void* data, size_t size, uint64_t seed);

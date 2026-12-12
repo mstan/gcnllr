@@ -226,12 +226,20 @@ It is host-only observation: guest execution is identical with it on or off.
 - `session.replay` is text: `GCNREPLAY 1`, header lines (`BUILD`, `ROM`,
   `BIOS`, `MODS`, `RECORDS`, `NETPLAY`, `TICK`, `EFB_SCALE`,
   `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `SRAM`, `RTC`, `CARDA`,
-  `CARDB`, `DIGEST`), then records: `S` card image blobs (zlib, in
-  `session.replay.state`), `I` four-port input on change, `K` keyboard/mouse
+  `CARDB`, `RCACHE`/`RFILE<n>`, `DIGEST`), then records: `S` card image and
+  renderer cache file blobs (zlib, in `session.replay.state`), `I` four-port input on change, `K` keyboard/mouse
   reads on change, `V` host output view on change, `H` per-field digest (CPU,
   devices, rotating 512 KiB MEM1/ARAM slices; all memory about once per
   second), `T` slow-field host timeline (never verified), `E` end, `X` early
   stop. `disc.sha256` is written beside it by a background-priority thread.
+- The renderer recipe cache (the `--graphics` cache directory and the recipe
+  seed, up to 64 MiB) is session media. Which compiled pipelines exist decides
+  whether a draw uses its pipeline or the general fallback, and texture-copy
+  bytes the guest reads back from GPU-resident copies follow from that: a
+  Melee replay against a cache that had learned 195 more recipes diverged in
+  MEM1 at field 5351 while CPU and devices still matched. Playback mounts the
+  recorded files in a new `render-cache` directory beside its reports and
+  never opens or changes the player's cache.
 - The background writer flushes about every 100 ms. A full queue or the
   256 MiB per-session cap stops recording with one message; the game thread
   never waits on it.
