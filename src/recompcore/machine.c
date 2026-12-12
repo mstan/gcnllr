@@ -495,9 +495,9 @@ extern int gcnllr_native_gx_gamecube_input(u32 abi,GcnllrGameCubeInput* output);
 extern int gcnllr_native_gx_keyboard_mouse(u32 port,u32 consume,GcnllrKeyboardMouseInput* output);
 extern int gcnllr_native_gx_resize_window(u32 width,u32 height);
 extern void gcnllr_native_gx_scanout_timing(u64 native_ns);
-#ifdef GCNLLR_NATIVE_DEBUG
 extern int gcnllr_native_gx_request_present(void);
 extern int gcnllr_native_gx_take_present(const u8** rgba,u32* width,u32* height);
+#ifdef GCNLLR_NATIVE_DEBUG
 extern int gcnllr_native_gx_fullscreen(int enabled);
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
@@ -1990,6 +1990,12 @@ int main(int argc, char** argv) {
     machine.host_graphics.pad.substick_x=machine.host_graphics.pad.substick_y=128;
     session_si_input(&machine,&machine.admitted);
     if(!session.replay)machine.session_script=session_script_open(getenv("GCNLLR_TEST_INPUT_SCRIPT"));
+    if(getenv("GCNLLR_PREPARE_MEDIA") && !machine.session_script) {
+        fprintf(stderr,"Unable to start the menu capture script.\n");
+        gcn_recompcore_firmware_destroy(machine.firmware);
+        machine_cpu_free(&machine);
+        return 2;
+    }
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if (!gcn_native_audio_host_start(muted,unpaced)) {
         fprintf(stderr,"[system-native] audio host initialization failed\n");

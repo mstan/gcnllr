@@ -39,6 +39,7 @@ def main(argv=None):
     play.add_argument('--background',action='store_true')
     play.add_argument('--no-diagnostics',action='store_true')
     play.add_argument('--no-fit-to-screen',action='store_true')
+    play.add_argument('--title-mod', action='append', default=[], help='Enable a declared title mod by ID')
     play.add_argument('--widescreen-aspect',choices=('fit','16:9','21:9','32:9'),default='fit')
     play.add_argument('--efb-scale',type=int)
     play.add_argument('--interpolation-fps',type=int,default=0)
@@ -107,6 +108,7 @@ def main(argv=None):
     return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,
         args.profile.resolve(),args.port,background=args.background,
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
+        title_mods=args.title_mod,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
         keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,
         widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect,

@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -102,6 +103,7 @@ struct Profile {
     mk::Settings keyboard_mouse;
     std::array<std::string, 2> card_paths;
     std::array<bool, 2> card_enabled{true, true};
+    std::set<std::string> enabled_title_mods;
 
     fs::path settings() const { return fs::u8path(directory) / "launcher.cfg"; }
     fs::path sensitivity_path() const { return fs::u8path(directory) / mk::sensitivity_file; }
@@ -149,6 +151,12 @@ struct Profile {
                 card_enabled[slot] = enabled;
                 card_paths[slot] = std::move(path);
             }
+            std::string tag, id;
+            while (file >> tag >> id && tag == "title-mod") {
+                for (const auto& spec : title_mods)
+                    if (id == spec.id)
+                        enabled_title_mods.insert(id);
+            }
         }
         refresh_sensitivity();
     }
@@ -167,6 +175,8 @@ struct Profile {
         file << '\n' << multiplayer_aspect << '\n';
         for (size_t slot = 0; slot < card_paths.size(); ++slot)
             file << card_enabled[slot] << ' ' << std::quoted(card_paths[slot]) << '\n';
+        for (const auto& id : enabled_title_mods)
+            file << "title-mod " << id << '\n';
         file.close();
         if (file && SDL_RenamePath(pending.u8string().c_str(), current.u8string().c_str()))
             return true;
@@ -280,6 +290,10 @@ struct Mod {
     const char* description;
     bool Profile::*enabled;
     const ModOption* option = nullptr;
+
+    bool active(const Profile& profile) const {
+        return enabled ? profile.*enabled : profile.enabled_title_mods.count(id) != 0;
+    }
 };
 
 const auto mods_catalog = [] {
@@ -300,6 +314,8 @@ const auto mods_catalog = [] {
         mods.push_back({keyboard_mouse_id, "Mouse + Keyboard",
             "Click in gameplay to capture mouse aim. Press Escape for aim settings.",
             &Profile::use_keyboard_mouse});
+    for (const auto& spec : title_mods)
+        mods.push_back({spec.id, spec.name, spec.description, nullptr});
     return mods;
 }();
 
@@ -323,7 +339,7 @@ int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     copy(out->version, "1");
     copy(out->name, mod.name);
     copy(out->description, mod.description);
-    out->enabled = static_cast<Profile*>(context)->*mod.enabled;
+    out->enabled = mod.active(*static_cast<Profile*>(context));
     out->option_count = option_count(mod);
     return 1;
 }
@@ -338,7 +354,7 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
     copy(out->package_name, mod.name);
     copy(out->name, mod.name);
     copy(out->description, mod.description);
-    out->enabled = static_cast<Profile*>(context)->*mod.enabled;
+    out->enabled = mod.active(*static_cast<Profile*>(context));
     out->option_count = option_count(mod);
     if (std::strcmp(mod.id, interpolation_id) == 0)
         out->channel = RECOMP_MOD_CHANNEL_EXPERIMENTAL;
@@ -476,7 +492,12 @@ int set_mod(void* context, const char* package, int enabled) {
         if (std::strcmp(package, mod.id))
             continue;
         Profile proposed = profile;
-        proposed.*mod.enabled = enabled != 0;
+        if (mod.enabled)
+            proposed.*mod.enabled = enabled != 0;
+        else if (enabled)
+            proposed.enabled_title_mods.insert(mod.id);
+        else
+            proposed.enabled_title_mods.erase(mod.id);
         if (!proposed.save())
             return 0;
         profile = std::move(proposed);
@@ -517,6 +538,10 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     }
     if (!profile.diagnostics)
         arguments.push_back("--no-diagnostics");
+    for (const auto& id : profile.enabled_title_mods) {
+        arguments.push_back("--title-mod");
+        arguments.push_back(id.c_str());
+    }
     if (!widescreen_supported || !profile.widescreen) {
         arguments.push_back("--no-fit-to-screen");
     } else {
