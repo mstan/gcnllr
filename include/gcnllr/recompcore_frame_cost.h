@@ -36,8 +36,8 @@ typedef enum GcnNativeResumeEvent {
  * - timeline.scanout_display_copies: copies completed between two active-video
  *   scanouts.
  * - timeline.dropped_display_copies: copies the guest completed into a scanned
- *   framebuffer and then overwrote before any scanout showed them. Only this
- *   counter (and the "dropped_frame" hitch event) records a lost frame. */
+ *   framebuffer and then overwrote entirely before any scanout showed them.
+ *   Only this counter (and the "dropped_frame" hitch event) records a lost frame. */
 typedef struct GcnFrameWork {
     uint64_t fifo_bytes, draws, display_copies, texture_copies;
     uint64_t resident_materializations, gx_readback_ns, disc_io_ticks, audio_submit_ns;
@@ -75,10 +75,11 @@ typedef struct GcnFieldTimeline {
 
 /* Guest display-copy fate, independent of host presentation. A completed
  * display copy stays pending until an active-video scanout covers its
- * destination (shown) or a newer display copy overwrites it first. The latter
- * is a dropped frame only when the destination lies in a framebuffer the VI
- * has scanned out; scratch XFB-format copies are never classified. Showing one
- * image for several fields (a 30 fps title) or one field late records nothing.
+ * destination (shown) or newer display copies overwrite all of it first. The
+ * latter is a dropped frame only when the destination lies in a framebuffer the
+ * VI has scanned out; scratch XFB-format copies are never classified. Showing
+ * one image for several fields (a 30 fps title) or one field late records
+ * nothing, and neither does a frame assembled from strips whose rows overlap.
  * A scanout that repeats an image while a newer copy waits elsewhere is not
  * recorded: a title may flip on its own schedule, so it is not unambiguous. */
 enum { GCN_PENDING_DISPLAY_COPIES = 8, GCN_SCANNED_FRAMEBUFFERS = 4 };

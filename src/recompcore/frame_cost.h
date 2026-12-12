@@ -115,8 +115,23 @@ static inline void gcn_frame_display_copy(GcnFrameCostRing* ring,uint32_t addres
     const uint64_t now=gcn_hitch_now_ns();
     uint32_t kept=0;
     for(uint32_t i=0;i<t->pending_count;++i) {
-        const GcnPendingDisplayCopy pending=t->pending[i];
+        GcnPendingDisplayCopy pending=t->pending[i];
         if(!gcn_display_overlaps(pending.range,range)) {t->pending[kept++]=pending;continue;}
+        /* A frame may be assembled from several copies whose rows overlap
+         * (the IPL copies 226 rows, then the next strip from row 224). Only
+         * bytes this copy replaced are lost; the pending copy is a dropped
+         * frame once newer copies have replaced every byte of it. */
+        const uint64_t begin=pending.range.address,end=begin+pending.range.bytes;
+        const uint64_t over_begin=range.address,over_end=over_begin+range.bytes;
+        if(over_begin>begin || over_end<end) {
+            if(over_begin<=begin)pending.range=(GcnDisplayRange){(uint32_t)over_end,(uint32_t)(end-over_end)};
+            else if(over_end>=end)pending.range.bytes=(uint32_t)(over_begin-begin);
+            /* An interior overwrite leaves visible bytes on both sides. The
+             * span is kept whole: that can only miss a later drop, never
+             * invent one. */
+            t->pending[kept++]=pending;
+            continue;
+        }
         if(t->replaying || !gcn_display_scanned(t,pending.range))continue;
         ++t->dropped;
         ++ring->timeline.dropped_display_copies;
@@ -201,7 +216,7 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
         "\"dropped_display_copies\":%llu,\"display_copies_completed\":%llu,"
         "\"definitions\":{\"display_copies\":\"display copies completed between two retrace boundaries; 0 then 2 is phase drift, not a dropped frame\","
         "\"timeline.scanout_display_copies\":\"display copies completed between two active-video scanouts\","
-        "\"timeline.dropped_display_copies\":\"display copies overwritten in a scanned framebuffer before any scanout showed them (dropped frames), detected in this retrace interval\"},"
+        "\"timeline.dropped_display_copies\":\"display copies entirely overwritten in a scanned framebuffer before any scanout showed them (dropped frames), detected in this retrace interval\"},"
         "\"samples\":[",
         GCN_FRAME_TIMELINE_VERSION,(unsigned long long)oldest,(unsigned long long)last,
         (unsigned long long)ring->display.dropped,(unsigned long long)ring->display.completed);
