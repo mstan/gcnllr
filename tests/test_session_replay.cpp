@@ -309,6 +309,32 @@ int main(int argc, char** argv) {
         CHECK(result.find("\"fields_verified\": 400") != std::string::npos);
     }
 
+    // 5b. A line longer than any record, ended by '\n' before the end of the
+    // file, is a damaged recording: refused as corrupt, never treated as a
+    // crash-truncated tail. Only an unterminated final line at the real end
+    // is truncation, whatever its length.
+    {
+        const std::string longline(3 * 1024, 'T');
+        const size_t at = text.find("\nH 300 ");
+        REQUIRE(at != std::string::npos);
+        const fs::path damaged = work / "overlong";
+        fs::create_directories(damaged);
+        std::ofstream(damaged / "session.replay", std::ios::binary)
+            << text.substr(0, at + 1) << "T " << longline << "\n" << text.substr(at + 1);
+        fs::copy_file(base / "session.replay.state", damaged / "session.replay.state");
+        const Replay r = replay(damaged, work / "reports-overlong");
+        CHECK(r.code == 2 && r.failed && !r.finished && r.fields == 300);
+        CHECK(result_has(work / "reports-overlong", "\"outcome\": \"corrupt\""));
+        CHECK(result_has(work / "reports-overlong", "\"truncated\": false"));
+        const fs::path tail = work / "overlong-tail";
+        fs::create_directories(tail);
+        std::ofstream(tail / "session.replay", std::ios::binary) << text.substr(0, at + 1) << "H 300 " << longline;
+        fs::copy_file(base / "session.replay.state", tail / "session.replay.state");
+        const Replay t = replay(tail, work / "reports-overlong-tail");
+        CHECK(t.code == 0 && t.finished && !t.failed && t.fields == 300);
+        CHECK(result_has(work / "reports-overlong-tail", "\"truncated\": true"));
+    }
+
     // 6. Until-field and paced-from-field.
     {
         GcnSessionOptions o{}; o.until_field = 120; o.paced_from_field = 100;
@@ -487,6 +513,26 @@ int main(int argc, char** argv) {
             const std::string result = read_text(reports / "replay-result.json");
             CHECK(result.find("\"render_switches\": 2") != std::string::npos);
             CHECK(result.find("\"outcome\": \"complete\"") != std::string::npos);
+        }
+
+        // The renderer-path scan reads lines exactly as playback does: an
+        // overlong line refuses the recording before the first field.
+        {
+            const fs::path damaged = work / "render-overlong";
+            fs::create_directories(damaged);
+            const size_t at = text.find("\nR 129 ");
+            REQUIRE(at != std::string::npos);
+            std::ofstream(damaged / "session.replay", std::ios::binary)
+                << text.substr(0, at + 1) << "R " << std::string(2048, '1') << "\n" << text.substr(at + 1);
+            fs::copy_file(rec / "session.replay.state", damaged / "session.replay.state");
+            const fs::path reports = work / "reports-render-overlong";
+            fs::create_directories(reports);
+            GcnSessionOptions p{}; const std::string report_dir = reports.string(); p.report_directory = report_dir.c_str();
+            GcnSessionMedia out{};
+            CHECK(!gcn_session_replay_begin(damaged.string().c_str(), lines.data(), lines.size(), &p, &out));
+            gcn_session_close(0, 0);
+            CHECK(gcn_session_exit_code(0) == 2);
+            CHECK(result_has(reports, "\"outcome\": \"corrupt\""));
         }
 
         // A different pipeline at a recorded switch is a divergence at the next
@@ -687,7 +733,7 @@ int main(int argc, char** argv) {
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
-              "identity reasons, truncated tail, until/paced, full digest, cap, blocked writer, disc identity, "
+              "identity reasons, truncated tail, overlong line, until/paced, full digest, cap, blocked writer, disc identity, "
               "renderer path (start set, switches, empty/warm cache, divergence, blocking switch), media volatility, "
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
               "(refused, corrupt, diverged, incomplete, host failure)");

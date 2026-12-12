@@ -269,8 +269,10 @@ It is host-only observation: guest execution is identical with it on or off.
 - `--session-replay DIR` checks the header line by line (a GPU/driver
   difference only warns), mounts the recorded cards/SRAM/RTC as volatile media
   with no persistence path, injects the recorded input at the same admission,
-  verifies every `H` and stops at the end (exit 0). A truncated tail is
-  replayed through its last complete record. The first mismatch prints
+  verifies every `H` and stops at the end (exit 0). A truncated tail (an
+  unterminated final line at the end of the file) is replayed through its
+  last complete record; a line longer than any record before the end is a
+  corrupt recording (exit 2). Every reader uses the same line rule. The first mismatch prints
   `FIRST DIVERGENCE field=N part=<name>`, writes `replay-divergence.json`
   (parts plus 1 MiB MEM1/ARAM block hashes) and exits 2.
   `replay-result.json` names the outcome and exit status: `complete` 0

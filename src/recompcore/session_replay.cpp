@@ -213,7 +213,7 @@ struct Session {
     uint64_t field = 0, cycles = 0;
     // Playback
     std::FILE* stream = nullptr;
-    std::string peeked; bool has_peek = false, eof = false, truncated = false;
+    std::string peeked; bool has_peek = false, eof = false, truncated = false, overlong = false;
     std::map<std::string, std::string> header;
     std::vector<std::vector<uint8_t>> media;
     uint64_t verified = 0, last_verified_field = 0;
@@ -348,28 +348,53 @@ template <class... A> bool emitf(const char* format, A... args) {
 }
 
 // ── Playback ─────────────────────────────────────────────────────────────
-// Reads one complete line. A final line without '\n' is a truncated tail.
-bool read_line(std::string& out) {
+// One record line. Every reader of a recording uses this, so they agree on
+// what a record is. The writer never produces a row longer than kLine, so a
+// longer line ended by '\n' is a damaged recording (Overlong). Only the final
+// line at the real end of the file may lack its '\n', whatever its length:
+// that is a recording process that stopped mid-row (Truncated).
+enum class LineRead { Line, End, Truncated, Overlong };
+LineRead read_line_from(std::FILE* f, std::string& out) {
     out.clear();
+    bool overlong = false;
     int c;
-    while ((c = std::fgetc(S.stream)) != EOF) {
+    while ((c = std::fgetc(f)) != EOF) {
         if (c == '\n') {
+            if (overlong) return LineRead::Overlong;
             if (!out.empty() && out.back() == '\r') out.pop_back();
-            return true;
+            return LineRead::Line;
         }
-        if (out.size() >= kLine) { S.truncated = true; return false; }
+        if (overlong) continue;
+        if (out.size() >= kLine) { overlong = true; continue; }
         out.push_back(char(c));
     }
-    if (!out.empty()) S.truncated = true;
+    return out.empty() && !overlong ? LineRead::End : LineRead::Truncated;
+}
+// Playback's stream. False at the end, a truncated tail (S.truncated) or a
+// damaged line (S.overlong; the caller rejects the recording).
+bool read_line(std::string& out) {
+    switch (read_line_from(S.stream, out)) {
+    case LineRead::Line: return true;
+    case LineRead::End: return false;
+    case LineRead::Truncated: S.truncated = true; return false;
+    case LineRead::Overlong: S.overlong = true; return false;
+    }
     return false;
 }
+void reject(uint64_t field, const std::string& row, const std::string& detail);
 // The next record that playback compares; host timeline rows are skipped and
 // renderer-path rows were read ahead by the render-path scan.
 const std::string* peek() {
     if (S.has_peek) return &S.peeked;
     if (S.eof) return nullptr;
     for (;;) {
-        if (!read_line(S.peeked)) { S.eof = true; return nullptr; }
+        if (!read_line(S.peeked)) {
+            S.eof = true;
+            if (S.overlong)
+                reject(S.field, "<a record longer than " + std::to_string(kLine) + " bytes>",
+                       "a record line is longer than any record before the end of the recording");
+            return nullptr;
+        }
         if (S.peeked.size() >= 2 && (S.peeked[0] == 'T' || S.peeked[0] == 'R') && S.peeked[1] == ' ') continue;
         S.has_peek = true;
         return &S.peeked;
@@ -475,6 +500,7 @@ const char* fields_of(const std::string& row, char tag) {
     return row.size() >= 2 && row[0] == tag && row[1] == ' ' ? row.c_str() + 2 : nullptr;
 }
 void end_of_stream() {
+    if (S.failed) return;  // a damaged line, already rejected
     if (S.truncated)
         finish("recording ends with a truncated record (the recording process stopped abnormally); "
                "replayed through its last complete record");
@@ -598,7 +624,7 @@ static void reset_session() {
     S.have_input = false; S.input = {}; S.admit_seq = 0;
     for (unsigned i = 0; i < GCN_SESSION_PORTS; ++i) { S.have_mouse[i] = S.mouse_present[i] = false; S.mouse[i] = {}; }
     S.mouse_seq = 0; S.have_view = false; S.view = {}; S.field = S.cycles = 0;
-    S.peeked.clear(); S.has_peek = S.eof = S.truncated = false;
+    S.peeked.clear(); S.has_peek = S.eof = S.truncated = S.overlong = false;
     S.header.clear(); S.media.clear(); S.verified = S.last_verified_field = 0; S.end_reason.clear();
     S.diverged = S.render_reported = false;
     S.first_divergence = S.divergent_fields = S.event_resyncs = 0; S.mismatches.clear();
@@ -727,10 +753,12 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
     if (!S.stream) return refuse("cannot open " + S.path);
     std::string row;
     if (!read_line(row) || row != "GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT))
-        return refuse("not a GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT) + " recording (" + row + ")");
+        return refuse("not a GCNREPLAY " + std::to_string(GCN_SESSION_FORMAT) + " recording (" + row.substr(0, 64) + ")");
     // Header lines are "<WORD> <value>"; the first one-letter tag starts records.
     for (;;) {
-        if (!read_line(row)) return corrupt("the recording header is incomplete");
+        if (!read_line(row))
+            return corrupt(S.overlong ? "a header line is longer than " + std::to_string(kLine) + " bytes"
+                                      : std::string("the recording header is incomplete"));
         const size_t space = row.find(' ');
         if (space == 1) { S.peeked = row; S.has_peek = true; break; }
         if (space == std::string::npos || space < 2) return corrupt("invalid header line: " + row);
@@ -839,21 +867,23 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
         // main reader skips them). Only complete lines count.
         std::FILE* scan = open_file(S.path, "rb");
         if (!scan) { std::fclose(states); return refuse("cannot open " + S.path); }
-        char line[kLine + 2];
+        // The same line reader as playback: a truncated tail ends the scan, a
+        // damaged line refuses the recording here as it would later.
+        std::string line;
         uint64_t previous = 0;
-        while (std::fgets(line, sizeof line, scan)) {
-            const size_t n = std::strlen(line);
-            if (!n || line[n - 1] != '\n') {
-                if (std::feof(scan)) break;  // truncated tail
-                int c;                       // a longer row (never an R row): skip its rest
-                while ((c = std::fgetc(scan)) != EOF && c != '\n') {}
-                continue;
-            }
-            if (line[0] != 'R' || line[1] != ' ') continue;
-            unsigned long long draw, field; uint64_t pipeline;
-            if (std::sscanf(line + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 || draw <= previous) {
+        for (;;) {
+            const LineRead read = read_line_from(scan, line);
+            if (read == LineRead::End || read == LineRead::Truncated) break;
+            if (read == LineRead::Overlong) {
                 std::fclose(scan); std::fclose(states);
-                return corrupt(std::string("invalid renderer path record: ") + line);
+                return corrupt("a record line is longer than " + std::to_string(kLine) + " bytes");
+            }
+            if (line.size() < 2 || line[0] != 'R' || line[1] != ' ') continue;
+            unsigned long long draw, field; uint64_t pipeline;
+            if (std::sscanf(line.c_str() + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 ||
+                draw <= previous) {
+                std::fclose(scan); std::fclose(states);
+                return corrupt("invalid renderer path record: " + line);
             }
             previous = draw;
             RP.transitions.push_back({draw, pipeline, field});
