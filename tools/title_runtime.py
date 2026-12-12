@@ -443,6 +443,17 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         env["GCNLLR_KEYBOARD_MOUSE"] = keyboard_mouse
         env["GCNLLR_MOUSE_SENSITIVITY_FILE"] = str(profile / "mouse-sensitivity.cfg")
     if PROFILE.get("build", {}).get("gba_link"):
+        from gba_client import read_client, program_image
+        spec = PROFILE["build"]["gba_link"]
+        if host["configuration"].get("gba_link") != spec:
+            raise ValueError("The handheld runtime differs from the selected title")
+        with disc.open("rb") as image:
+            client = read_client(image, image.read(0x440), PROFILE["disc_size"], spec)
+        source = profile / "handheld-program.bin"
+        program = program_image(client, spec)
+        if not source.is_file() or source.stat().st_size != len(program) or source.read_bytes() != program:
+            source.write_bytes(program)
+        env["GCNLLR_HANDHELD_PROGRAM"] = str(source)
         env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / "handheld-windows.cfg")
         if not background:
             env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"

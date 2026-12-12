@@ -114,7 +114,7 @@ def package(title,work,output,*,purpose='release'):
     if os.name=='nt':bundle_python.verify(launcher/'engine/python')
     shutil.copy2(app,stage/app.name)
     if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
-    stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine')
+    stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine',handheld=bool(profile.get('build',{}).get('gba_link')))
     bundle_python.copy_runtime(launcher/'engine/python',stage/'engine/python')
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)

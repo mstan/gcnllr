@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Prepare a multiboot program for native ARM generation from the disc client."""
-import hashlib
+"""Read a verified multiboot program from the original player disc."""
+import hashlib, struct
 
 def lz77(blob, offset, limit):
     """Decode a declared BIOS LZ77 WRAM stream, bounding both input and output."""
@@ -31,11 +31,50 @@ def lz77(blob, offset, limit):
     return out
 
 
-def prepare_program(client, spec):
-    # This address map is compiler input only. The game still transfers the
-    # original client and executes its own loader in the running handheld.
+def read_client(image, header, total, spec):
+    """Extract only the declared GBA multiboot client from the verified disc."""
+    from rel_format import archive_files
+    if type(spec.get("ports")) is not int or not 1 <= spec["ports"] <= 4:
+        raise ValueError("Expected one to four handheld ports")
+    start, size = struct.unpack_from(">II", header, 0x424)
+    if not (12 <= size <= 1 << 20 and 0x440 <= start <= total-size):
+        raise ValueError("Invalid GameCube file table")
+    image.seek(start)
+    table = image.read(size)
+    count = struct.unpack_from(">I", table, 8)[0]
+    if len(table) != size or not 1 <= count <= size // 12:
+        raise ValueError("Incomplete GameCube file table")
+    strings = table[12*count:]
+    parents = []
+    archive = None
+    for index in range(1, count):
+        while parents and parents[-1][1] == index:
+            parents.pop()
+        flags, offset, length = struct.unpack_from(">III", table, index*12)
+        pos = flags & 0xffffff
+        end = strings.find(b"\0", pos)
+        if end <= pos:
+            raise ValueError("Invalid GameCube filename")
+        name = strings[pos:end]
+        if flags >> 24:
+            if not index < length <= (parents[-1][1] if parents else count):
+                raise ValueError("Invalid GameCube directory extent")
+            parents.append((name, length))
+        elif b"/".join([p[0] for p in parents]+[name]) == spec["archive"].encode("ascii"):
+            if archive is not None or not (0 < length <= 32 << 20 and 0x440 <= offset <= total-length):
+                raise ValueError("Ambiguous or invalid handheld archive")
+            image.seek(offset)
+            archive = image.read(length)
+    if archive is None:
+        raise ValueError("Missing handheld archive")
+    client = dict(archive_files(archive)).get(spec["member"])
+    if not client or len(client) > 256*1024 or hashlib.sha256(client).hexdigest() != spec["sha256"]:
+        raise ValueError("Unexpected handheld program")
+    return client
+
+
+def program_image(data, spec):
     base = 0x02000000
-    data = client.read_bytes()
     image = bytearray(data)
     if 'expand' in spec:
         stream = spec['expand']
@@ -47,14 +86,4 @@ def prepare_program(client, spec):
             raise ValueError("Unexpected decompressed handheld program")
         image.extend(bytes(destination - len(image)))
         image.extend(body)
-    rows = []
-    for address, mode in spec.get('entries', {}).items():
-        pc = int(address, 0)
-        if (mode not in ('arm', 'thumb') or pc % (4 if mode == 'arm' else 2)
-                or not base <= pc < base+len(image)):
-            raise ValueError("Invalid multiboot execution entry")
-        rows.append(f"0x{pc:08x}\t{mode}\tentry_{pc:08x}\n")
-    for name, content in (('program.bin', image), ('entries.tsv', ''.join(rows).encode())):
-        path = client.with_name(name)
-        if not path.exists() or path.read_bytes() != content:
-            path.write_bytes(content)
+    return image
