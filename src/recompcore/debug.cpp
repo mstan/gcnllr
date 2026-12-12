@@ -401,6 +401,16 @@ struct GcnNativeDebug {
         } else if(*cmd=="controller_state") {
             result["connected"]=number(s.connected_controllers);
             result["overridden"]=number(s.overridden_controllers);
+            if(s.handheld_count) {
+                picojson::array devices;
+                for(unsigned i=0;i<s.handheld_count;++i) {
+                    const auto& h=s.handheld[i];
+                    devices.emplace_back(Object{{"phase",number(h.phase)},{"received",number(h.received)},
+                        {"frames",number(h.frames)},{"transfers",number(h.transfers)},{"pc",number(h.pc)},
+                        {"buttons",number(h.buttons)},{"command",number(h.command)},{"failures",number(h.failures)}});
+                }
+                result["handhelds"]=Value(devices);
+            }
         } else if(*cmd=="audio_state") {
             result["dsp_provider"]=Value(std::string(s.dsp_provider==1 ? "native-hle" : s.dsp_provider==2 ? "native-aot" : s.dsp_provider==3 ? "interpreter-development" : "absent"));
             result["dsp_provider_id"]=number(s.dsp_provider);

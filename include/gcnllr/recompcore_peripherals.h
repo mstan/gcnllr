@@ -19,6 +19,9 @@ typedef struct GcnNativeDiscRead {
 typedef struct GcnNativePeripherals {
     DolDi di;
     GcnSi si;
+#ifdef GCNLLR_GBA_LINK
+    GcnSiDevices devices;
+#endif
     FILE* disc;
     struct GcnDiscPreparation* disc_preparation;
     u64 disc_size;

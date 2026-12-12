@@ -351,7 +351,11 @@ void gcn_native_peripherals_close(GcnNativePeripherals* p) {
 }
 void gcn_native_peripherals_beam_poll(GcnNativePeripherals* p,u32 halfline,int field) {
     if(halfline==p->si.next_poll_halfline)p->pad_polls++;
+#ifdef GCNLLR_GBA_LINK
+    gcn_si_beam_poll_devices(&p->si,halfline,field,&p->devices);
+#else
     gcn_si_beam_poll(&p->si,halfline,field);
+#endif
 }
 bool gcn_native_peripherals_si_pending(const GcnNativePeripherals* p) {
     return p->si.irq_level!=0;
@@ -370,7 +374,11 @@ bool gcn_native_peripherals_write(GcnNativePeripherals* p, CPUState* cpu, u32 ad
         return true;
     }
     if (address<GCN_SI_BASE || address>=GCN_SI_BASE+GCN_SI_SIZE) return false;
+#ifdef GCNLLR_GBA_LINK
+    gcn_si_write_devices(&p->si,address,(u32)value,size,&p->devices);
+#else
     gcn_si_write(&p->si,cpu,address,(u32)value,size);
+#endif
     if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART))
         p->pad_transfers++;
     return true;

@@ -442,6 +442,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if keyboard_mouse:
         env["GCNLLR_KEYBOARD_MOUSE"] = keyboard_mouse
         env["GCNLLR_MOUSE_SENSITIVITY_FILE"] = str(profile / "mouse-sensitivity.cfg")
+    if PROFILE.get("build", {}).get("gba_link"):
+        env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / "handheld-windows.cfg")
+        if not background:
+            env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)

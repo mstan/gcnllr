@@ -151,6 +151,10 @@ def package(title,work,output,*,purpose='release'):
             toolchain=toolchain_directories(cmake_compilers(launcher)))
         closures['runtime']=artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
     notices=stage/'LICENSES';notices.mkdir()
+    if profile['build'].get('gba_link') != host['configuration'].get('gba_link'):
+        raise ValueError('Rebuild the title with the declared handheld configuration')
+    if profile['build'].get('gba_link'):
+        shutil.copytree(work/'native/app/handheld-notices',notices/'handheld')
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))

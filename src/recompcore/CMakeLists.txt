@@ -293,6 +293,15 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
     list(APPEND _machine_sources "${CMAKE_CURRENT_LIST_DIR}/machine.c")
   endif()
   add_executable(gcnllr-native-reset ${_machine_sources})
+  if(GCNLLR_GBA_LINK)
+    target_link_libraries(gcnllr-native-reset PRIVATE gbarecomp_host)
+    set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        GCNLLR_GBA_LINK=1 GCNLLR_GBA_ID="${GCNLLR_GBA_ID}" GCNLLR_GBA_PORTS=${GCNLLR_GBA_PORTS})
+    target_compile_definitions(gcnllr_recompcore_peripherals PRIVATE GCNLLR_GBA_LINK=1)
+    add_custom_command(TARGET gcnllr-native-reset POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:gbarecomp_host>"
+        "$<TARGET_FILE_DIR:gcnllr-native-reset>" VERBATIM)
+  endif()
 
   option(GCNLLR_NATIVE_THP_VIDEO "Use a host THP video decoder at verified title call sites" OFF)
   if(GCNLLR_NATIVE_THP_VIDEO AND NOT GCNLLR_FUNCTION_NATIVE_SOURCES)

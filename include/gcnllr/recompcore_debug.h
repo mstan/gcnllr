@@ -35,6 +35,11 @@ typedef struct GcnNativeDebugState {
     u16 vi_registers[64];
     GcnNativeAudioHostStats audio;
     u32 connected_controllers, overridden_controllers;
+    u32 handheld_count;
+    struct {
+        u64 frames, transfers;
+        u32 phase, received, pc, buttons, command, failures;
+    } handheld[4];
 } GcnNativeDebugState;
 typedef struct GcnNativeDebugConfig {
     CPUState* cpu;

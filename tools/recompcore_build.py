@@ -74,7 +74,7 @@ def machine_sources() -> dict:
     files += [ROOT/'third_party/lle/runtime/src'/name for name in ('device_domains.c','resident_memory.c')]
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
-    files += [ROOT/'cmake/RecompNet.cmake']
+    files += [ROOT/'cmake/RecompNet.cmake', ROOT/'cmake/GbaLink.cmake', ROOT/'src/gba/link.inc']
     # Native output moved under the explicit optional Audio provider. Retain
     # its real source identity in the existing current-build manifest.
     audio=ROOT/'external/shared-cores/recomp-audio-core'
@@ -301,7 +301,7 @@ def renderer_recipe_contract(*, graphics='aurora', render_pipeline='auto', game_
     return selected_runtime_recipe_abi(render_pipeline, gpu_frame_packets, core_source=core_source)
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
     shared_objects=resolve_object_cache(object_cache,object_cache_size)
@@ -485,6 +485,12 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_GPU_VISIBLE_CACHE='+('ON' if gpu_visible_cache else 'OFF'),
         '-DGCNLLR_COPY_OWNER='+copy_owner,
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
+    configure.append('-DGCNLLR_GBA_LINK='+('ON' if gba_link else 'OFF'))
+    if gba_link:
+        configure.extend(['-DGCNLLR_GBA_PROGRAM='+str(work/'gba'),
+            '-DGCNLLR_GBA_ROOT='+os.environ.get('GCNLLR_GBA_ROOT',''),
+            '-DGCNLLR_GBA_PORTS='+str(gba_link['ports']),
+            '-DGCNLLR_GBA_ID='+gba_link['sha256']])
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))
     configure.append('-DGCNLLR_NATIVE_THP_VIDEO='+('ON' if native_thp_video else 'OFF'))
     configure.append('-DGCNLLR_GAME_STATE='+('ON' if game_state else 'OFF'))
@@ -577,6 +583,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'fixed_display_aspect':graphics=='aurora',
             'keyboard_mouse':graphics=='aurora' and bool(function_manifest and
                 'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE ' in function_manifest.read_text(encoding='utf-8')),
+            'gba_link':gba_link,
             'netplay':netplay,
             'netplay_input_replay':netplay and not game_state,
             'gx_completion':gx_completion,

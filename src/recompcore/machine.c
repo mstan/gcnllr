@@ -42,6 +42,9 @@
 #include "mmio_profile.h"
 #include "frame_cost.h"
 #include "session_replay.h"
+#ifdef GCNLLR_GBA_LINK
+#include "gba_host.h"
+#endif
 /* Function-native builds define this from their generation selection. Other
  * native paths count every retired instruction. */
 #ifndef GCNLLR_NATIVE_INSTRUCTION_STATE
@@ -91,6 +94,9 @@ typedef struct GcnNativeMachine {
     GcnDeviceDomains domains;
     DolInterrupts interrupts;
     GcnNativePeripherals peripherals;
+#ifdef GCNLLR_GBA_LINK
+    GbaHost* handhelds;
+#endif
     GcnNativeGraphics graphics;
     GcnMemoryWatch* memory_watch;
     u8 resident_flags[GCN_NATIVE_MEMORY_PAGE_COUNT];
@@ -440,6 +446,10 @@ static bool firmware_service_fifo(void* user,CPUState* cpu,const u8* bytes,u32 s
 }
 #endif
 static void machine_cpu_free(GcnNativeMachine* m) {
+#ifdef GCNLLR_GBA_LINK
+    gba_host_destroy(m->handhelds);
+    m->handhelds=NULL;
+#endif
 #if GCNLLR_FIRMWARE_CPU_MODULE
     fprintf(stderr,"[system-firmware-module] native_calls=%llu owner_handoffs=%llu\n",
         (unsigned long long)gcn_native_module_firmware_calls(m->module),
@@ -544,6 +554,9 @@ static void host_pads_into(GcnNativeMachine* m,GcnSessionInput* input) {
 }
 
 /* Local host pads enter at the field-edge admission (tick F). */
+#ifdef GCNLLR_GBA_LINK
+#include "../gba/link.inc"
+#endif
 static void apply_host_pads(GcnNativeMachine* m) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay))return;
@@ -950,6 +963,9 @@ static void field_present(void* user,double seconds) {
         m->failed|=m->host_graphics.failed;
         m->quit|=m->host_graphics.quit;
         if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+#ifdef GCNLLR_GBA_LINK
+        if(m->handhelds && !m->failed && !m->quit)handheld_field(m);
+#endif
     }
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!m->failed && !m->quit) {
@@ -996,6 +1012,20 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
     GcnNativeMachine* m=user;
     (void)services_observe(m,GCN_DOMAIN_ALL);
     s->dispatches=m->native_dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
+#ifdef GCNLLR_GBA_LINK
+    GbaHostStatus status;
+    for(unsigned i=0;i<4 && gba_host_status(m->handhelds,i,&status);++i) {
+        s->handheld_count=i+1;
+        s->handheld[i].frames=status.frames;
+        s->handheld[i].transfers=status.transfers;
+        s->handheld[i].phase=status.phase;
+        s->handheld[i].received=status.received;
+        s->handheld[i].pc=status.pc;
+        s->handheld[i].buttons=status.buttons;
+        s->handheld[i].command=status.command;
+        s->handheld[i].failures=status.failures;
+    }
+#endif
     s->misses=m->native_misses;s->cpu_interpreter_instructions=m->fallback.instructions;
     s->cpu_native_instructions=m->ppc_native_instructions;
     s->cpu_native_instructions_collected=GCNLLR_NATIVE_INSTRUCTION_STATE;
@@ -2072,6 +2102,20 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[system-native] this build has no native renderer\n");return 2;
 #endif
     }
+#ifdef GCNLLR_GBA_LINK
+    if(disc) {
+        machine.handhelds=gba_host_create(GCNLLR_GBA_PORTS,GCNLLR_GBA_ID,hidden,muted);
+        if(!machine.handhelds) {
+            audio_stop(&machine);
+            gcn_native_graphics_stop(&machine.graphics);
+            gcn_native_peripherals_close(&machine.peripherals);
+            gcn_recompcore_firmware_destroy(machine.firmware);
+            machine_cpu_free(&machine);
+            return 2;
+        }
+        machine.peripherals.devices=(GcnSiDevices){handheld_transfer,&machine,(1u<<GCNLLR_GBA_PORTS)-1};
+    }
+#endif
     gcn_mi_init(&machine.mi);
     gcn_vi_init(&machine.video);
     gcn_vi_set_irq(&machine.video,video_irq,&machine);
