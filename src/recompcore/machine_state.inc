@@ -198,6 +198,7 @@ static bool gcn_machine_checkpoint_apply(GcnNativeMachine* m,const GcnllrNativeG
     g->presented_generation=UINT64_MAX;
     g->presented_token=0;
     g->scanout_valid=false;
+    gcn_frame_display_reset(&m->frame_cost);
     return true;
 }
 

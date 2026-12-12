@@ -38,6 +38,10 @@ using Value=picojson::value;
 namespace {
 using Clock=std::chrono::steady_clock;
 Value number(u64 n) {return Value(double(n));}
+// Only these hitch causes carry a GcnFallbackReason in their detail.
+bool refusal_detail(u32 cause) {
+    return cause==GCN_HITCH_REFUSAL || cause==GCN_HITCH_PIPELINE_WAIT;
+}
 Value field_timeline(const GcnFieldTimeline& timeline) {
     static constexpr const char* names[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
     static_assert(std::size(names)==GCN_FIELD_MARK_KIND_COUNT);
@@ -50,7 +54,8 @@ Value field_timeline(const GcnFieldTimeline& timeline) {
         {"scanout_xfb_address",number(timeline.scanout_xfb_address)},
         {"scanout_xfb_generation",number(timeline.scanout_xfb_generation)},
         {"scanout_token",number(timeline.scanout_token)},
-        {"scanout_display_copies",number(timeline.scanout_display_copies)}};
+        {"scanout_display_copies",number(timeline.scanout_display_copies)},
+        {"dropped_display_copies",number(timeline.dropped_display_copies)}};
     for(unsigned kind=0;kind<GCN_FIELD_MARK_KIND_COUNT;++kind) {
         const auto& group=timeline.marks[kind];
         picojson::array events;
@@ -226,15 +231,22 @@ struct GcnNativeDebug {
             picojson::array events,counters;
             for(u32 i=0;i<count;++i) {
                 const auto& e=captured[i];char key[17];std::snprintf(key,sizeof(key),"%016llx",(unsigned long long)e.key);
-                events.emplace_back(Object{{"sequence",number(e.sequence)},{"field",number(e.field)},
+                Object event{{"sequence",number(e.sequence)},{"field",number(e.field)},
                     {"present",number(e.present)},{"time_ns",number(e.time_ns)},{"duration_ns",number(e.duration_ns)},
-                    {"cause",Value(gcn_hitch_cause_name(e.cause))},{"detail",number(e.detail)},{"key",Value(key)}});
+                    {"cause",Value(gcn_hitch_cause_name(e.cause))},{"detail",number(e.detail)},{"key",Value(key)}};
+                if(refusal_detail(e.cause) && e.detail)event["reason"]=Value(gcn_fallback_reason_name(e.detail));
+                events.emplace_back(std::move(event));
             }
             for(u32 cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause)
                 for(u32 detail=0;detail<GCN_HITCH_DETAIL_COUNT;++detail) {
                     const auto value=gcn_hitch_counter(cause,detail);if(!value)continue;
-                    counters.emplace_back(Object{{"cause",Value(gcn_hitch_cause_name(cause))},{"detail",number(detail)},
-                        {"reason",Value(gcn_fallback_reason_name(detail))},{"count",number(value)}});
+                    Object counter{{"cause",Value(gcn_hitch_cause_name(cause))},{"detail",number(detail)},
+                        {"count",number(value)}};
+                    // Same labelling as the core's exit dump (src/hitch_ring.cpp).
+                    if(refusal_detail(cause))counter["reason"]=Value(gcn_fallback_reason_name(detail));
+                    else if(cause==GCN_HITCH_FALLBACK_DRAW)
+                        counter["specialized"]=Value(detail==GCN_FALLBACK_SPECIALIZED_UNSUPPORTED?"unsupported":"available");
+                    counters.emplace_back(std::move(counter));
                 }
             return {{"ok",Value(true)},{"written",number(gcn_hitch_written())},
                     {"events",Value(events)},{"counters",Value(counters)}};

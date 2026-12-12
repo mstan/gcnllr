@@ -22,12 +22,18 @@ def main():
     observations=profile/'owner-observations.json'
     records=json.loads(observations.read_text()) if observations.exists() else {}
     cases=manifest['cases']
+    # A production (development OFF) runtime has no debug transport: omit the
+    # port and leave the game controls to the game window itself.
+    port=manifest.get('port') or 0
+    if type(port) is not int or not (port==0 or 1024<=port<=65535):
+        raise SystemExit('The review manifest port must be absent, 0 or 1024-65535')
     root=tk.Tk();root.title(manifest['title']+' review');root.geometry('700x540')
     root.minsize(580,450)
     # Leave the game unopened until the owner explicitly asks for it.
     process=None;client=None;log=None
     selected=0
-    status=tk.StringVar(value='Choose a check, then open the launcher and press its Play button.')
+    status=tk.StringVar(value='Choose a check, then open the launcher and press its Play button.'+
+        ('' if port else ' This build has no debug port; use the game window to pause or close it.'))
     choice=tk.StringVar(value=cases[0]['name'])
     picker=ttk.Combobox(root,textvariable=choice,values=[c['name'] for c in cases],state='readonly')
     picker.pack(fill='x',padx=12,pady=12)
@@ -67,10 +73,11 @@ def main():
         nonlocal process,log
         if process is not None and process.poll() is None:
             status.set('The current launcher/game is still open.');return
-        try:
-            with socket.create_connection(('127.0.0.1',manifest['port']),timeout=0.2):
-                messagebox.showerror('Review port busy','Another session is using this review port.');return
-        except OSError:pass
+        if port:
+            try:
+                with socket.create_connection(('127.0.0.1',port),timeout=0.2):
+                    messagebox.showerror('Review port busy','Another session is using this review port.');return
+            except OSError:pass
         if digest(Path(manifest['launcher']))!=manifest['launcher_sha256']:
             messagebox.showerror('Build changed','Prepare a review manifest for the current build.');return
         if log:log.close()
@@ -80,15 +87,16 @@ def main():
             env.pop(name,None)
         process=subprocess.Popen([manifest['launcher'],'--work-root',manifest['work_root'],
             '--disc',manifest['disc'],'--bios',manifest['bios'],'--profile',str(profile),
-            '--port',str(manifest['port'])],env=env,cwd=profile,
+            *(('--port',str(port)) if port else ())],env=env,cwd=profile,
             stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        status.set('Press Play in the launcher. The game will pause when it connects.')
+        status.set('Press Play in the launcher. The game will pause when it connects.' if port else
+                   'Press Play in the launcher, then record a result for each check.')
 
     def poll():
         nonlocal client
-        if process is not None and process.poll() is None and client is None:
+        if port and process is not None and process.poll() is None and client is None:
             try:
-                client=DebugClient(manifest['port'],connect_timeout=0.1,read_timeout=2)
+                client=DebugClient(port,connect_timeout=0.1,read_timeout=2)
                 client.command('pause')
                 status.set('Game paused. Press Play / resume when ready.')
             except (OSError,RuntimeError):
@@ -114,9 +122,14 @@ def main():
         if command('screenshot',path=str(capture)) is not None:status.set('Captured '+capture.name)
 
     buttons=ttk.Frame(root);buttons.pack(fill='x',padx=12,pady=10)
-    for text,callback in [('Open launcher',open_launcher),('Play / resume',resume),('Pause',pause),
-                          ('Restart',restart),('Capture',capture)]:
-        ttk.Button(buttons,text=text,command=callback).pack(side='left',padx=2)
+    ttk.Button(buttons,text='Open launcher',command=open_launcher).pack(side='left',padx=2)
+    for text,callback in [('Play / resume',resume),('Pause',pause),('Restart',restart),('Capture',capture)]:
+        control=ttk.Button(buttons,text=text,command=callback)
+        # These drive the debug transport, which a production build lacks.
+        if not port:control.state(['disabled'])
+        control.pack(side='left',padx=2)
+    if not port:
+        ttk.Label(buttons,text='(debug controls need a development build)').pack(side='left',padx=4)
     results=ttk.Frame(root);results.pack(fill='x',padx=12,pady=(0,12))
     for result in ('Pass','Bug found','Deferred'):
         ttk.Button(results,text=result,command=lambda value=result:save(value)).pack(side='left',padx=3)

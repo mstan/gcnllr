@@ -19,10 +19,14 @@ set(_audio_session "${_audio_core}/backends/aurora/session.cpp")
 file(READ "${_audio_session}" _audio_observed)
 set(_audio_underrun "        underruns.fetch_add(1,std::memory_order_relaxed);")
 set(_audio_throttle "        ++g_audio_throttle_count;")
-foreach(_anchor IN ITEMS "${_audio_underrun}" "${_audio_throttle}")
-  string(FIND "${_audio_observed}" "${_anchor}" _found)
-  if(_found EQUAL -1)
-    message(FATAL_ERROR "Shared audio attribution boundary differs")
+set(_audio_delay "        SDL_DelayPrecise(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);")
+# Every anchor must occur exactly once; a moved or duplicated boundary fails
+# configuration instead of silently dropping or duplicating a record.
+foreach(_anchor IN ITEMS _audio_underrun _audio_throttle _audio_delay)
+  string(FIND "${_audio_observed}" "${${_anchor}}" _first)
+  string(FIND "${_audio_observed}" "${${_anchor}}" _last REVERSE)
+  if(_first EQUAL -1 OR NOT _first EQUAL _last)
+    message(FATAL_ERROR "Shared audio attribution boundary ${_anchor} is missing or repeated in ${_audio_session}")
   endif()
 endforeach()
 string(REPLACE "${_audio_underrun}"
@@ -31,8 +35,8 @@ string(REPLACE "${_audio_underrun}"
 string(REPLACE "${_audio_throttle}"
   "${_audio_throttle}\n        const auto throttle_begin=gcn_hitch_now_ns();"
   _audio_observed "${_audio_observed}")
-string(REPLACE "        SDL_DelayPrecise(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);"
-  "        SDL_DelayPrecise(uint64_t(queued - max_queued) * 1000000000ull / bytes_per_second);\n        gcn_hitch_record(GCN_HITCH_AUDIO_THROTTLE,uint32_t(queued-max_queued),0,throttle_begin,gcn_hitch_now_ns(),0);"
+string(REPLACE "${_audio_delay}"
+  "${_audio_delay}\n        gcn_hitch_record(GCN_HITCH_AUDIO_THROTTLE,uint32_t(queued-max_queued),0,throttle_begin,gcn_hitch_now_ns(),0);"
   _audio_observed "${_audio_observed}")
 string(PREPEND _audio_observed "#include <gcnllr/hitch_ring.h>\n")
 set(_audio_observed_path "${CMAKE_CURRENT_BINARY_DIR}/audio_hitch_session.cpp")

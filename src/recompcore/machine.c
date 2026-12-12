@@ -792,16 +792,44 @@ static void dev_counters_publish(GcnNativeMachine* m,u64 field) {
 #define GCN_DEV(statement) do { } while(0)
 #endif
 
-static void present_field(GcnNativeMachine* m,u64 native_ns) {
+static bool field_scanout_visible(const GcnNativeMachine* m) {
+    return !m->skip_bios || (m->title_entered && m->graphics.xfb_generation!=m->firmware_xfb_generation);
+}
+
+/* Guest-visible GX work keeps its retrace-boundary position: copy publication,
+ * PE finish/token interrupts, the blocking renderer's drain, the pixel-aspect
+ * guest write and the hidden-firmware drain happen here exactly as they did
+ * when the boundary also presented. Only XFB sampling and the host present
+ * move to the active-video scanout below. */
+static void field_service(GcnNativeMachine* m) {
+    u32 address,width,height,stride;
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
+        if(!gcn_native_graphics_service_display(&m->graphics))m->failed=true;
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+        if(!m->failed && !update_pixel_aspect(m,width,height))m->failed=true;
+#endif
+    } else if(m->skip_bios && !m->title_entered) {
+        /* Retire device work and preserve copy/PE side effects during the
+         * hidden firmware fields. Only the host scanout is skipped. */
+        if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
+    }
+}
+
+/* retrace: also perform the boundary service first (a checkpoint load
+ * presents immediately, with no separate retrace edge). */
+static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
     if (!m->graphics.renderer) return;
 #if GCNLLR_INDEPENDENT_SERVICES
     /* Dependencies belong to actual scanout, not every VI beam step or SI
      * register access. Those frequent observations keep their own cursor. */
     if(!services_observe(m,GCN_DOMAIN_AUDIO|GCN_DOMAIN_GPU))return;
 #endif
+    if(retrace) {
+        field_service(m);
+        if(m->failed)return;
+    }
     u32 address,width,height,stride;
-    if (gcn_vi_xfb_info(&address,&width,&height,&stride) &&
-        (!m->skip_bios || (m->title_entered && m->graphics.xfb_generation!=m->firmware_xfb_generation))) {
+    if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
 #ifdef GCNLLR_RECOMP_NETPLAY
         if(gcn_netplay_active(&m->netplay)) {
             const GcnNetplayView view=gcn_vi_get_field_count()-m->netplay_view_field<=3u
@@ -815,19 +843,14 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
 #else
         (void)native_ns;
 #endif
+        /* present() services GX again first: a copy completed during
+         * blanking, after the retrace service, belongs to this scanout. */
         if(!gcn_native_graphics_present(&m->graphics,address,width,height,stride))m->failed=true;
         else if(m->skip_bios) {
             m->skip_bios=false;
             fprintf(stderr,"[system-boot] first game scanout field=%llu\n",
                 (unsigned long long)gcn_vi_get_field_count());
         }
-#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-        if(!m->failed && !update_pixel_aspect(m,width,height))m->failed=true;
-#endif
-    } else if(m->skip_bios && !m->title_entered) {
-        /* Retire device work and preserve copy/PE side effects during the
-         * hidden firmware fields. Only the host scanout is skipped. */
-        if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
     }
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
@@ -838,13 +861,23 @@ static void present_field(GcnNativeMachine* m,u64 native_ns) {
  * and their handlers execute during blanking before this callback; a display
  * copy crossing the field boundary must not select an older XFB for a whole
  * extra field. Pacing, audio and input stay in field_present below. */
+static void scanout_observed(GcnNativeMachine* m) {
+    u32 address,width,height,stride;
+    if(gcn_vi_xfb_info(&address,&width,&height,&stride))
+        gcn_frame_display_scanout(&m->frame_cost,address,
+            (height-1u)*stride+width*2u);
+}
+
 static void scanout_present(void* user) {
     GcnNativeMachine* m=user;
 #ifdef GCNLLR_RECOMP_ROLLBACK
-    if(m->replaying)return;
+    // Replayed fields are guest scanouts too; only host presentation stops.
+    if(m->replaying) {scanout_observed(m);return;}
 #endif
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
-    present_field(m,m->field_native_ns);
+    present_field(m,m->field_native_ns,false);
+    // After present(): its service publishes copies completed in blanking.
+    scanout_observed(m);
     gcn_frame_scanout(&m->frame_cost,gcn_vi_get_field_count(),m->video.last_cycles,
         m->graphics.presented_address,m->graphics.presented_generation,
         m->graphics.presented_token,m->host_graphics.display_copies);
@@ -892,6 +925,7 @@ static void field_present(void* user,double seconds) {
     /* Preserve the established input sampling boundary. Only framebuffer
      * observation moves past the register-defined vertical blanking region. */
     if(m->graphics.renderer) {
+        field_service(m);
         m->graphics.renderer->status(&m->host_graphics);
         m->failed|=m->host_graphics.failed;
         m->quit|=m->host_graphics.quit;
@@ -918,31 +952,8 @@ static void field_present(void* user,double seconds) {
     work.resume_sample_ns=gcn_frame_ns(&m->frame_cost,m->function_resume_ticks);
 #endif
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
-    const GcnFrameCost* published=&m->frame_cost.samples[gcn_vi_get_field_count()%GCN_FRAME_COST_CAPACITY];
-#if defined(GCN_FRAME_TIMELINE_VERSION) && GCN_FRAME_TIMELINE_VERSION >= 2
-    // Active-video scanout annotates the preceding published field. Report
-    // that actual latch outcome without relabeling physical retrace copies.
-    if(published->field>2) {
-        const GcnFrameCost* shown=&m->frame_cost.samples[(published->field-1)%GCN_FRAME_COST_CAPACITY];
-        const GcnFrameCost* before=&m->frame_cost.samples[(published->field-2)%GCN_FRAME_COST_CAPACITY];
-        if(shown->field+1==published->field && before->field+1==shown->field &&
-           shown->timeline.scanout_time_ns && before->timeline.scanout_time_ns &&
-           shown->timeline.scanout_xfb_address==before->timeline.scanout_xfb_address &&
-           shown->timeline.scanout_xfb_generation==before->timeline.scanout_xfb_generation &&
-           shown->timeline.scanout_token==before->timeline.scanout_token) {
-            gcn_hitch_context(shown->field,m->host_graphics.presents);
-            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,shown->timeline.scanout_xfb_generation,
-                shown->timeline.scanout_time_ns,shown->timeline.scanout_time_ns,m->host_graphics.presents);
-        }
-    }
-#else
-    if(gcn_vi_get_field_count()>1 && published->work.display_copies==0) {
-        const GcnFrameCost* previous_sample=&m->frame_cost.samples[(gcn_vi_get_field_count()-1)%GCN_FRAME_COST_CAPACITY];
-        if(previous_sample->field+1==published->field && previous_sample->xfb_generation==published->xfb_generation)
-            gcn_hitch_record(GCN_HITCH_HELD_FIELD,0,published->xfb_generation,
-                published->time_ns,published->time_ns,m->host_graphics.presents);
-    }
-#endif
+    // Dropped frames are classified where copies complete and VI scans out
+    // (gcn_frame_display_copy/_scanout), not from per-field copy counts.
     gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     GCN_DEV(dev_counters_publish(m,gcn_vi_get_field_count()));
 }
@@ -1077,7 +1088,12 @@ static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxChec
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(!gcn_native_audio_host_discontinuity(gcn_native_audio_output_rate(m->native_audio)))m->failed=true;
 #endif
-    if(!m->failed)present_field(m,0);
+    /* The loaded machine starts a new presentation timeline. A load between a
+     * retrace and active video must not give that field's scanout the timestamp
+     * of the field that was running before the load. Rollback needs no reset:
+     * re-simulation ends in the live field and skips its boundaries. */
+    m->field_native_ns=0;
+    if(!m->failed)present_field(m,0,true);
     return !m->failed;
 }
 static bool debug_state_file(void* user,const char* path,bool load) {
@@ -1607,6 +1623,43 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 #include "function_cpu.inc"
 #endif
 
+/* Bounded exit records go to the launcher's session directory
+ * (GCNLLR_SESSION_DIRECTORY; the working directory only when unset). Each is
+ * written under a pending name and renamed, so no reader sees a partial file. */
+typedef int (*SessionRecordWriter)(FILE*,const GcnNativeMachine*);
+static int write_hitch_record(FILE* file,const GcnNativeMachine* m) {
+    (void)m;return gcn_hitch_dump(file);
+}
+static int write_frame_cost_record(FILE* file,const GcnNativeMachine* m) {
+    gcn_frame_cost_dump(file,&m->frame_cost);return !ferror(file);
+}
+static void write_session_record(const GcnNativeMachine* m,const char* name,SessionRecordWriter writer) {
+    const char* directory=getenv("GCNLLR_SESSION_DIRECTORY");
+    char path[4096],pending[4096+16];
+    const int length=directory && *directory ? snprintf(path,sizeof(path),"%s/%s",directory,name)
+                                              : snprintf(path,sizeof(path),"%s",name);
+    if(length<0 || (size_t)length>=sizeof(path)) {
+        fprintf(stderr,"[system-records] %s: session path is too long\n",name);return;
+    }
+    snprintf(pending,sizeof(pending),"%s.pending",path);
+    FILE* file=fopen(pending,"wb");
+    if(!file) {fprintf(stderr,"[system-records] cannot create %s\n",pending);return;}
+    const int written=writer(file,m);
+    if(fclose(file)!=0 || !written) {
+        remove(pending);fprintf(stderr,"[system-records] cannot write %s\n",path);return;
+    }
+#ifdef _WIN32
+    const bool replaced=MoveFileExA(pending,path,MOVEFILE_REPLACE_EXISTING)!=0;
+#else
+    const bool replaced=rename(pending,path)==0;
+#endif
+    if(!replaced) {remove(pending);fprintf(stderr,"[system-records] cannot publish %s\n",path);}
+}
+static void write_session_records(const GcnNativeMachine* m) {
+    write_session_record(m,"hitches.json",write_hitch_record);
+    write_session_record(m,"frame-costs.json",write_frame_cost_record);
+}
+
 int main(int argc, char** argv) {
     mmio_profile_init();
     const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
@@ -1919,6 +1972,7 @@ int main(int argc, char** argv) {
     bluewake_cycle_domain_init(&machine.clock, GCNLLR_NATIVE_CYCLE_CAP, advance, deadline, &machine);
     if(!audio_start(&machine,argv[1])) {
         fprintf(stderr,"[system-native] common audio/DSP initialization failed\n");
+        write_session_records(&machine);
         gcn_native_peripherals_close(&machine.peripherals);
         audio_stop(&machine);gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
     }
@@ -2317,10 +2371,7 @@ int main(int argc, char** argv) {
 #endif
     gcn_native_module_set_fast_paths(machine.module,NULL);
     gcn_native_graphics_stop(&machine.graphics);
-    FILE* hitch_file=fopen("hitches.json","w");
-    if(hitch_file) {gcn_hitch_dump(hitch_file);fclose(hitch_file);}
-    FILE* cost_file=fopen("frame-costs.json","w");
-    if(cost_file) {gcn_frame_cost_dump(cost_file,&machine.frame_cost);fclose(cost_file);}
+    write_session_records(&machine);
     if(machine.graphics.failed)machine.failed=true;
     gcn_native_peripherals_close(&machine.peripherals);
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU

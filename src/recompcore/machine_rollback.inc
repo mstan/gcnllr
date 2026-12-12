@@ -107,6 +107,7 @@ static void rollback_publish(void* user,u32 tick,const RNetRbFrame* rows,int cou
 static void rollback_resim_begin(void* user) {
     GcnNativeMachine* m=user;
     m->replaying=true;
+    m->frame_cost.display.replaying=1;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     gcn_native_audio_host_replay(true,0);
 #endif
@@ -115,6 +116,7 @@ static void rollback_resim_begin(void* user) {
 static void rollback_resim_end(void* user) {
     GcnNativeMachine* m=user;
     m->replaying=false;
+    m->frame_cost.display.replaying=0;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     gcn_native_audio_host_replay(false,gcn_native_audio_output_rate(m->native_audio));
 #endif

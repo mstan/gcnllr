@@ -10,6 +10,13 @@ Aurora prepares its known pipelines before gameplay when Play starts.
 
     python tools/pipeline_cache.py merge OUTPUT INPUT [INPUT ...]
     python tools/pipeline_cache.py inspect CACHE
+    python tools/pipeline_cache.py export MANIFEST INPUT [INPUT ...] --title TITLE
+    python tools/pipeline_cache.py compile MANIFEST OUTPUT [--title TITLE]
+    python tools/pipeline_cache.py merge-profile MANIFEST PROFILE --title TITLE
+
+export, compile and merge-profile use the renderer recipe ABI of the title's
+selected renderer mode (its build.selections, replaced by --selection
+NAME=VALUE as on the build entry); --runtime-abi FILE names one explicitly.
 
 merge unions rows by (type, hash), keeps the earliest first frame, and writes
 rows in a fixed order to a rollback-journal database that a read-only open
@@ -137,6 +144,71 @@ def validate_recipe_abi(path: Path, rows: list[tuple], abi: dict) -> None:
                              "re-export recipes with the matching renderer")
 
 
+def rows_fit(rows: list[tuple], abi: dict) -> bool:
+    return all((version, len(config)) == (abi["types"][kind]["config_version"], abi["types"][kind]["config_size"])
+               for kind, _, version, config, _ in rows)
+
+
+# The renderer's default mode, and the only one export wrote before manifests
+# recorded "renderer_recipe_variant".
+DEFAULT_RECIPE_VARIANT = "retail-frame-packets"
+
+
+def known_recipe_variants(core_source: Path | None = None) -> dict:
+    """Every renderer mode's complete recipe ABI, from the renderer's selector."""
+    variants = {}
+    for render_pipeline, packets in (("retail", True), ("retail", False), ("packet", False)):
+        selected = selected_runtime_recipe_abi(render_pipeline, packets, core_source=core_source)
+        variants[selected["variant"]] = validate_abi(selected)
+    return variants
+
+
+def select_seed_rows(path: Path, profile: dict | None, selected: dict | None, *, legacy: bool = False,
+                     variants=None) -> tuple[list[tuple] | None, str | None]:
+    """Rows to prepare for the selected renderer mode, or None and one notice.
+
+    Recipes recorded for another renderer mode, or a mode without portable
+    recipes, are skipped: build and Play proceed without a seed. Recipes for
+    the selected mode whose ABI differs are stale and fail. `selected` may
+    carry the selector's "variant". A manifest without
+    "renderer_recipe_variant" predates the field, when export produced only
+    DEFAULT_RECIPE_VARIANT, so it belongs to that mode; no renderer sources are
+    needed to decide. A legacy database records no mode; `variants` maps every
+    known mode to its ABI (or is a callable returning that map or None,
+    consulted only on a mismatch) and the mode whose ABI fits all its rows
+    stands in.
+    """
+    if selected is None:
+        return None, (f"{path.name}: the selected renderer mode has no portable recipe ABI; "
+                      "starting without prepared graphics recipes")
+    abi = validate_abi(selected)
+    mode = selected.get("variant")
+    if legacy:
+        rows = read(path)
+        if rows_fit(rows, abi):
+            return rows, None
+        variants = variants() if callable(variants) else variants
+        recorded_mode = next((name for name, value in (variants or {}).items()
+                              if name != mode and rows_fit(rows, value)), None)
+    else:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            recorded = validate_abi(document["renderer_recipe_abi"])
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise CacheError(f"{path}: invalid recipe manifest: {error}") from error
+        if recorded == abi:
+            return read_manifest(path, profile, runtime_abi=abi), None
+        recorded_mode = document.get("renderer_recipe_variant", DEFAULT_RECIPE_VARIANT)
+        if not isinstance(recorded_mode, str):
+            raise CacheError(f"{path}: invalid recipe manifest renderer mode")
+    if recorded_mode is not None and mode is not None and recorded_mode != mode:
+        return None, (f"{path.name}: graphics recipes are recorded for renderer mode {recorded_mode}; "
+                      f"this build uses {mode}; starting without prepared graphics recipes")
+    if legacy:
+        validate_recipe_abi(path, rows, abi)
+    raise CacheError(f"{path}: manifest renderer recipe ABI differs from the runtime; re-export recipes")
+
+
 def recipe_store(directory: Path, abi: dict) -> Path:
     """The renderer's full-ABI store identity, independent of manifest coverage."""
     abi = validate_abi(abi)
@@ -223,7 +295,13 @@ def read_manifest(path: Path, profile: dict | None = None, *, runtime_abi: dict 
         raise CacheError(f"{path}: invalid recipe manifest: {error}") from error
 
 
-def _write_manifest(output: Path, rows: list[tuple], profile: dict, abi: dict, notes: dict) -> dict:
+def _variant(runtime_abi) -> str | None:
+    value = runtime_abi.get("variant") if isinstance(runtime_abi, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _write_manifest(output: Path, rows: list[tuple], profile: dict, abi: dict, notes: dict,
+                    variant: str | None = None) -> dict:
     """Commit portable state recipes; database files remain generated outputs."""
     validate_recipe_abi(output, rows, abi)
     document = {"format": "gcnllr.pipeline-recipes", "version": 1,
@@ -232,6 +310,9 @@ def _write_manifest(output: Path, rows: list[tuple], profile: dict, abi: dict, n
                     {"type": kind, "hash": f"{key & ((1 << 64) - 1):016x}",
                      "config_version": version, "config": config.hex(), "first_frame_used": first}
                     for kind, key, version, config, first in rows]}
+    if variant is not None:
+        # The renderer mode these recipes belong to; another mode skips them.
+        document["renderer_recipe_variant"] = variant
     output.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(prefix=output.name + ".", suffix=".pending", dir=output.parent)
     os.close(handle)
@@ -252,7 +333,7 @@ def export_manifest(output: Path, inputs: list[Path], profile: dict, *, drop_old
     sources = [(path, read_manifest(path, profile, runtime_abi=abi) if path.suffix.lower() == ".json" else read(path))
                for path in inputs]
     rows, notes = union(sources, drop_older=drop_older)
-    return _write_manifest(output, rows, profile, abi, notes)
+    return _write_manifest(output, rows, profile, abi, notes, _variant(runtime_abi))
 
 
 def compile_manifest(source: Path, output: Path, profile: dict | None = None, *,
@@ -260,7 +341,11 @@ def compile_manifest(source: Path, output: Path, profile: dict | None = None, *,
     abi = runtime_recipe_abi(runtime_abi)
     rows = read_manifest(source, profile, runtime_abi=abi)
     write(output, rows)
-    return {**describe(output), "manifest_sha256": digest(source), "renderer_recipe_abi": abi}
+    # The database bytes depend on the host's SQLite library (its header records
+    # the writer's version). The manifest hash and canonical rows are the
+    # host-stable recipe identity.
+    return {**describe(output), "recipe_sha256": digest(source), "manifest_sha256": digest(source),
+            "renderer_recipe_abi": abi}
 
 
 def merge_profile(output: Path, directory: Path, title: Path, *, runtime_abi: dict | Path | None = None,
@@ -280,15 +365,17 @@ def merge_profile(output: Path, directory: Path, title: Path, *, runtime_abi: di
     rows, notes = union(sources)
     before = {(kind, key) for kind, key, *_ in sources[0][1]}
     return _write_manifest(output, rows, profile, abi,
-                           {**notes, "added": len({(kind, key) for kind, key, *_ in rows} - before)})
+                           {**notes, "added": len({(kind, key) for kind, key, *_ in rows} - before)},
+                           _variant(runtime_abi))
 
 
-def export_learned(output: Path, directory: Path, profile: dict, abi: dict) -> dict | None:
+def export_learned(output: Path, directory: Path, profile: dict, abi: dict, variant: str | None = None) -> dict | None:
     """Portable development-session output after the renderer has closed SQLite."""
     store = recipe_store(directory, abi)
     if not store.is_file():
         return None
-    return export_manifest(output, [store], profile, runtime_abi=abi)
+    return export_manifest(output, [store], profile,
+                           runtime_abi={**abi, "variant": variant} if variant else abi)
 
 
 def counts(rows) -> dict:
@@ -352,15 +439,28 @@ def write(path: Path, rows: list[tuple]) -> None:
 
 
 def digest(path: Path) -> str:
+    # hashlib.file_digest is Python 3.11+; the build accepts Python 3.10.
+    value = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def rows_digest(rows: list[tuple]) -> str:
+    """Host-independent identity of recipe rows, whatever database holds them."""
+    value = hashlib.sha256()
+    for kind, key, version, config, first in sorted(rows, key=lambda row: (row[0], row[1])):
+        value.update(f"{kind} {key & ((1 << 64) - 1):016x} {version} {first} {config.hex()}\n".encode("ascii"))
+    return value.hexdigest()
 
 
 def describe(path: Path) -> dict:
-    """Validated identity of one cache for package receipts."""
+    """Validated identity of one cache for package receipts. sha256 names the
+    database bytes (host SQLite dependent); rows_sha256 names its recipes."""
     rows = read(path)
     return {"sha256": digest(path), "bytes": path.stat().st_size, "schema": SCHEMA,
-            "rows": len(rows), "pipelines": counts(rows)}
+            "rows": len(rows), "pipelines": counts(rows), "rows_sha256": rows_digest(rows)}
 
 
 def merge(output: Path, inputs: list[Path], *, drop_older: bool = False) -> dict:
@@ -377,6 +477,35 @@ def merge(output: Path, inputs: list[Path], *, drop_older: bool = False) -> dict
     if grown:
         report["added"] = len({(kind, key) for kind, key, *_ in rows} - previous)
     return report
+
+
+def cli_recipe_abi(args) -> dict | None:
+    """--runtime-abi, else the title's selected renderer mode, else the default."""
+    if args.runtime_abi is not None:
+        if args.selection:
+            raise CacheError("--runtime-abi names the contract; do not combine it with --selection")
+        try:
+            document = json.loads(args.runtime_abi.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise CacheError(f"{args.runtime_abi}: cannot read renderer recipe ABI: {error}") from error
+        validate_abi(document)
+        return document
+    if args.title is None:
+        if args.selection:
+            raise CacheError("--selection needs --title")
+        return None
+    import title_selections
+    try:
+        profile = json.loads(args.title.read_text(encoding="utf-8"))
+        selections = {**title_selections.declared(profile), **title_selections.overrides(args.selection)}
+        selected = title_selections.renderer_recipe_selection(profile, selections)
+    except (OSError, KeyError) as error:
+        raise CacheError(f"{args.title}: cannot resolve the selected renderer mode: {error}") from error
+    except ValueError as error:
+        raise CacheError(str(error)) from error
+    if selected is None:
+        raise CacheError("the selected renderer mode has no portable recipe ABI")
+    return selected
 
 
 def main(argv=None) -> int:
@@ -398,17 +527,20 @@ def main(argv=None) -> int:
     compiling.add_argument("manifest", type=Path)
     compiling.add_argument("output", type=Path)
     compiling.add_argument("--title", type=Path)
-    for command in (exporting, compiling):
-        command.add_argument("--runtime-abi", type=Path,
-                             help="renderer-produced ABI metadata (default: the pinned core's contract)")
     learning = commands.add_parser("merge-profile", help="merge a profile's learned recipes into a title manifest")
     learning.add_argument("output", type=Path)
     learning.add_argument("profile", type=Path)
     learning.add_argument("--title", type=Path, required=True)
     learning.add_argument("--manifest", type=Path, help="explicit existing manifest instead of the title declaration")
-    learning.add_argument("--runtime-abi", type=Path)
+    for command in (exporting, compiling, learning):
+        command.add_argument("--runtime-abi", type=Path,
+                             help="renderer-produced ABI metadata, overriding the title's selected renderer mode")
+        command.add_argument("--selection", action="append", metavar="NAME=VALUE",
+                             help="replace one title build selection when resolving the renderer mode")
     args = parser.parse_args(argv)
     try:
+        if args.command in ("export", "compile", "merge-profile"):
+            args.runtime_abi = cli_recipe_abi(args)
         if args.command == "merge":
             report = merge(args.output, args.inputs, drop_older=args.drop_older_config_versions)
         elif args.command == "inspect":

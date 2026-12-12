@@ -145,10 +145,20 @@ replacement can own the consumers of formerly shared internal state.
 The native machine observes the VI framebuffer at the start of active video,
 after the guest-programmed equalization and pre-blanking interval. Retrace
 interrupts and their handlers may update the framebuffer during that interval.
-Field pacing, input sampling and audio service retain the field-boundary clock.
-Diagnostics retain physical per-retrace copy counts and record the later
-scanout address, generation, token and copy interval separately; a copy crossing
-retrace is not by itself proof that the displayed image was held or skipped.
+Field pacing, input sampling and audio service retain the field-boundary clock,
+and so does guest-visible GX service: copy publication, PE finish/token
+interrupts, the blocking renderer's drain and the pixel-aspect guest write run
+at the retrace boundary; presentation repeats the service before sampling.
+
+Frame costs name three copy counts. `display_copies` counts display copies
+completed between two retrace boundaries; 0 followed by 2 is phase drift, not a
+lost frame. `timeline.scanout_display_copies` counts copies between two
+active-video scanouts. `timeline.dropped_display_copies` and the `dropped_frame`
+hitch event (enum `GCN_HITCH_HELD_FIELD`) record the defect itself: a display
+copy completed into a framebuffer the VI scans and entirely overwritten before
+any scanout covered it. A title that shows each image for two fields records
+none, and neither does a frame assembled from overlapping strip copies (the IPL
+copies rows 0-225, then the next strip from row 224).
 
 The build-selected batched submission provider may publish an immutable GPU
 resource handle before submitting its recording packet. It records each copy's
