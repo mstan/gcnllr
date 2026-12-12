@@ -23,7 +23,12 @@
  *   R <draw> <pipeline> <field>            renderer path: the first draw that
  *                                          used <pipeline> specialized (not in
  *                                          the start set); <draw> counts every
- *                                          draw that could use the fallback
+ *                                          retail draw that reached pipeline
+ *                                          selection (every decide call)
+ *   D <draw> <pipeline> <requested> <drawn> <refusal> <host_refusal> <field>
+ *                                          a draw whose actual path differed
+ *                                          from the requested one (the general
+ *                                          path refused it, e.g. capacity)
  *   I <seq> <F|P> <field> <cycles> <connected> <port0> .. <port3>
  *                                          pad admission, only on change
  *   K <seq> <field> <port> <present> <yaw> <pitch> <strafe> <visor> <lock>
@@ -33,9 +38,10 @@
  *                                          state digest at each field edge
  *   T <field> <wall_us> <underruns>        host timeline, never verified
  *   E <field> <cycles>                     recording ended normally
- *   X <field> <cap|writer|intervention> <reason>
+ *   X <field> <cap|writer|renderer|intervention> <reason>
  *                                          recording stopped early: the byte
- *                                          cap or the writer cut it short
+ *                                          cap, the writer or the renderer
+ *                                          path hook cut it short
  *                                          (playback reports it truncated), or
  *                                          a development intervention ended it
  * A pad port is 16 hex digits: buttons(4) stick x/y, c-stick x/y, L, R (2 each).
@@ -223,25 +229,52 @@ bool gcn_session_verify_disc(const char* disc_path);
 /* Renderer path. A retail draw renders through its specialized pipeline or,
  * while that compiles asynchronously, the general fallback; the two produce
  * different bytes, which reach guest memory through GPU copies and EFB peeks.
- * Compile completion is host timing, so the session owns the choice:
+ * Compile completion is host timing, so the session owns the choice. The
+ * native GX service (gcnllr/native_render_path.h) reports every retail draw
+ * that reaches pipeline selection twice, on its FIFO translation thread, in
+ * guest command-stream order: decide, then drawn once the path is final.
  *   - gcn_session_render_start, before gcn_session_record_begin: the
  *     pipelines usable at session start (RSTART + S..P blob), or none with
  *     the reason (a renderer without such a choice, or not captured);
- *   - gcn_session_render_path, for every draw that may use the fallback, in
- *     guest command-stream order (any one thread). Recording returns `ready`
- *     unchanged (host-only observation) and writes R for the first draw that
- *     uses a pipeline outside the start set. Playback returns the recorded
- *     choice whatever this run has compiled: the fallback until the recorded
- *     draw, the specialized pipeline from it on (the caller compiles it first
- *     when not ready; a stall), and never for a pipeline the recording did not
- *     draw specialized. A different pipeline at a recorded draw is a
- *     divergence, reported at the next field edge.
- * The draw ordinal is guest-deterministic: the FIFO command stream is a pure
- * function of guest execution and the renderer reaches the decision once per
- * draw command in stream order, however bytes are chunked or which thread
- * translates them. Fields are informational (a worker translator lags). */
+ *   - gcn_session_render_decide, for every such draw. Its answer applies only
+ *     when draw->choice (specialized, and the general path can draw it).
+ *     Recording returns draw->ready unchanged (host-only observation: the
+ *     live choice is readiness, as without a session) and writes R for the
+ *     first choice draw that uses a pipeline outside the start set. Playback
+ *     returns the recorded choice whatever this run has compiled: the general
+ *     path until the recorded draw, the specialized pipeline from it on (the
+ *     caller compiles it first when not ready; a stall), and never for a
+ *     pipeline the recording did not draw specialized. A different pipeline,
+ *     or a draw without a choice, at a recorded switch is a divergence,
+ *     reported at the next field edge;
+ *   - gcn_session_render_drawn, for the same draw with requested/drawn.
+ *     Recording writes D when they differ (the general path refused the draw,
+ *     with its reason). Playback compares: a D the recording has and this run
+ *     did not repeat, or the reverse, or another outcome, is a divergence.
+ * The draw ordinal counts decide calls. It is guest-deterministic: the FIFO
+ * command stream is a pure function of guest execution and the renderer
+ * reaches selection once per draw command in stream order, independent of
+ * host capabilities, however bytes are chunked or which thread translates
+ * them. Fields are informational (a worker translator lags). */
+enum {
+    GCN_SESSION_PATH_SPECIALIZED = 1, /* = GCNLLR_RENDER_PATH_SPECIALIZED */
+    GCN_SESSION_PATH_GENERAL = 2,     /* = GCNLLR_RENDER_PATH_GENERAL */
+    GCN_SESSION_PATH_SKIPPED = 3,     /* = GCNLLR_RENDER_PATH_SKIPPED */
+};
+/* One draw as the native GX service reports it (GcnllrRenderPathDraw). */
+typedef struct GcnSessionRenderDraw {
+    uint64_t pipeline;    /* the specialized pipeline; 0 when !specialized */
+    uint32_t refusal;     /* why the general path cannot draw it (0: it can) */
+    uint8_t host_refusal; /* the refusal follows from a host capability */
+    uint8_t specialized, ready, choice;
+    uint8_t requested, drawn; /* GCN_SESSION_PATH_*; drawn only */
+} GcnSessionRenderDraw;
 void gcn_session_render_start(const uint64_t* pipelines, size_t count, const char* none_reason);
-int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t field);
+int gcn_session_render_decide(const GcnSessionRenderDraw* draw, uint64_t field);
+void gcn_session_render_drawn(const GcnSessionRenderDraw* draw, uint64_t field);
+/* The renderer path hook could not be installed or cleared: recording stops
+ * (X ... renderer, a truncated recording); playback is refused. */
+void gcn_session_render_failed(const char* why);
 /* Playback renders with a new, empty renderer cache in the report directory
  * (<report>/render-cache[-n]); correctness never depends on its contents. A
  * recipe seed (seed_in) is copied in as a compile speed-up only; the player's
@@ -279,9 +312,10 @@ static inline void gcn_session_digest_u64(GcnSessionDigestBuilder* b, uint64_t v
  * the session and records/bytes accepted. */
 typedef struct GcnSessionStats {
     uint64_t fields, admissions, rows, bytes, digest_ns, writer_ns;
-    /* Renderer path: draws decided, R transitions written or replayed, and
-     * playback switches to a pipeline this run had not compiled yet. */
-    uint64_t render_draws, render_transitions, render_waits;
+    /* Renderer path: draws decided, R transitions written or replayed,
+     * playback switches to a pipeline this run had not compiled yet, and D
+     * outcomes (drawn != requested) written or replayed. */
+    uint64_t render_draws, render_transitions, render_waits, render_outcomes;
 } GcnSessionStats;
 GcnSessionStats gcn_session_stats(void);
 

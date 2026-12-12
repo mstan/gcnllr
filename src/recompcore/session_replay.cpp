@@ -305,17 +305,37 @@ struct RenderStart {
 };
 RenderStart RS;
 
+std::string hex64(uint64_t v);
 struct Transition { uint64_t draw, pipeline, field; };
+// A draw whose actual path differed from the requested one (D row).
+struct Outcome {
+    uint64_t draw = 0, pipeline = 0, field = 0;
+    uint32_t refusal = 0;
+    unsigned requested = 0, drawn = 0, host = 0;
+};
 // Session renderer-path state. Touched only by the translation thread once
-// the session runs (begin/close are ordered around it by the caller).
+// the session runs (begin/close are ordered around it by the caller, which
+// installs the hook after begin and clears it before close).
 struct RenderPath {
     bool gated = false;      // the recording carries a start set
     PipelineSet usable;      // start set plus pipelines switched so far
-    uint64_t draws = 0;
+    uint64_t draws = 0;      // decide calls: the draw ordinal
     bool have_last = false; uint64_t last = 0;  // the previous draw's usable pipeline
     std::vector<Transition> transitions;        // playback: every recorded R
     size_t next = 0;
+    std::vector<Outcome> outcomes;              // playback: every recorded D
+    size_t next_outcome = 0;
 };
+const char* path_name(unsigned path) {
+    return path == GCN_SESSION_PATH_SPECIALIZED ? "specialized" : path == GCN_SESSION_PATH_GENERAL ? "general"
+         : path == GCN_SESSION_PATH_SKIPPED ? "skipped" : "unknown";
+}
+std::string describe_outcome(uint64_t draw, uint64_t pipeline, unsigned requested, unsigned drawn, uint32_t refusal,
+                             unsigned host, uint64_t field) {
+    return "draw " + std::to_string(draw) + " pipeline " + hex64(pipeline) + " requested " + path_name(requested) +
+           " drew " + path_name(drawn) + " refusal " + std::to_string(refusal) + (host ? " (host capability)" : "") +
+           " (field " + std::to_string(field) + ")";
+}
 RenderPath RP;
 // A render-path divergence found on the translation thread, reported by the
 // next field edge on the machine thread.
@@ -432,7 +452,9 @@ const std::string* peek() {
                        "a record line is longer than any record before the end of the recording");
             return nullptr;
         }
-        if (S.peeked.size() >= 2 && (S.peeked[0] == 'T' || S.peeked[0] == 'R') && S.peeked[1] == ' ') continue;
+        if (S.peeked.size() >= 2 && (S.peeked[0] == 'T' || S.peeked[0] == 'R' || S.peeked[0] == 'D') &&
+            S.peeked[1] == ' ')
+            continue;
         S.has_peek = true;
         return &S.peeked;
     }
@@ -1018,36 +1040,58 @@ extern "C" bool gcn_session_replay_begin(const char* dir, const GcnSessionHeader
             for (unsigned b = 0; b < 8; ++b) p |= uint64_t(raw[i * 8 + b]) << (8 * b);
             RP.usable.insert(p);
         }
-        // Every R row, read ahead in one pass (rows come in draw order; the
-        // main reader skips them). Only complete lines count.
+        std::fprintf(stderr, "[session-replay] renderer path: %llu pipeline(s) usable at start; draws follow the "
+                     "recording, not this run's compile progress\n", count);
+    }
+    if (states) { std::fclose(states); states = nullptr; }
+    {
+        // Every R and D row, read ahead in one pass (rows come in draw order;
+        // the main reader skips them). The same line reader as playback: a
+        // truncated tail ends the scan, a damaged line refuses the recording
+        // here as it would later.
         std::FILE* scan = open_file(S.path, "rb");
-        if (!scan) { std::fclose(states); return refuse("cannot open " + S.path); }
-        // The same line reader as playback: a truncated tail ends the scan, a
-        // damaged line refuses the recording here as it would later.
+        if (!scan) return refuse("cannot open " + S.path);
         std::string line;
-        uint64_t previous = 0;
+        uint64_t previous = 0, previous_outcome = 0;
         for (;;) {
             const LineRead read = read_line_from(scan, line);
             if (read == LineRead::End || read == LineRead::Truncated) break;
             if (read == LineRead::Overlong) {
-                std::fclose(scan); std::fclose(states);
+                std::fclose(scan);
                 return corrupt("a record line is longer than " + std::to_string(kLine) + " bytes");
             }
-            if (line.size() < 2 || line[0] != 'R' || line[1] != ' ') continue;
-            unsigned long long draw, field; uint64_t pipeline;
-            if (std::sscanf(line.c_str() + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 ||
-                draw <= previous) {
-                std::fclose(scan); std::fclose(states);
-                return corrupt("invalid renderer path record: " + line);
+            if (line.size() < 2 || line[1] != ' ' || (line[0] != 'R' && line[0] != 'D')) continue;
+            if (line[0] == 'R') {
+                unsigned long long draw, field; uint64_t pipeline;
+                if (!RP.gated || std::sscanf(line.c_str() + 2, "%llu %" SCNx64 " %llu", &draw, &pipeline, &field) != 3 ||
+                    draw <= previous) {
+                    std::fclose(scan);
+                    return corrupt("invalid renderer path record: " + line);
+                }
+                previous = draw;
+                RP.transitions.push_back({draw, pipeline, field});
+                continue;
             }
-            previous = draw;
-            RP.transitions.push_back({draw, pipeline, field});
+            unsigned long long draw, field; uint64_t pipeline; unsigned requested, drawn, refusal, host;
+            if (std::sscanf(line.c_str() + 2, "%llu %" SCNx64 " %u %u %u %u %llu", &draw, &pipeline, &requested, &drawn,
+                            &refusal, &host, &field) != 7 || draw <= previous_outcome || !draw ||
+                (requested != GCN_SESSION_PATH_SPECIALIZED && requested != GCN_SESSION_PATH_GENERAL) ||
+                drawn < GCN_SESSION_PATH_SPECIALIZED || drawn > GCN_SESSION_PATH_SKIPPED || drawn == requested ||
+                host > 1) {
+                std::fclose(scan);
+                return corrupt("invalid renderer outcome record: " + line);
+            }
+            previous_outcome = draw;
+            Outcome outcome;
+            outcome.draw = draw; outcome.pipeline = pipeline; outcome.field = field; outcome.refusal = refusal;
+            outcome.requested = requested; outcome.drawn = drawn; outcome.host = host;
+            RP.outcomes.push_back(outcome);
         }
         std::fclose(scan);
-        std::fprintf(stderr, "[session-replay] renderer path: %llu pipeline(s) usable at start, %zu recorded switch(es); "
-                     "draws follow the recording, not this run's compile progress\n", count, RP.transitions.size());
+        if (!RP.transitions.empty() || !RP.outcomes.empty())
+            std::fprintf(stderr, "[session-replay] renderer path: %zu recorded switch(es), %zu draw(s) the general "
+                         "path refused\n", RP.transitions.size(), RP.outcomes.size());
     }
-    if (states) std::fclose(states);
     const char* digest = gcn_session_header("DIGEST");
     if (!digest) return corrupt("the recording has no DIGEST layout");
     S.full = !std::strcmp(digest, "full");
@@ -1079,13 +1123,16 @@ extern "C" void gcn_session_render_start(const uint64_t* pipelines, size_t count
     std::fprintf(stderr, "[session-record] renderer path: %zu pipeline(s) usable at start\n", RS.pipelines.size());
 }
 
-extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t field) {
-    if (!RP.gated) return ready;
+extern "C" int gcn_session_render_decide(const GcnSessionRenderDraw* d, uint64_t field) {
+    if (!d) return 0;
+    const int ready = d->ready ? 1 : 0;
+    const uint64_t pipeline = d->pipeline;
     if (S.mode == Mode::Record) {
         if (S.stopped || S.closed) return ready;
         const uint64_t draw = ++RP.draws;
         ++S.stats.render_draws;
-        // Host-only: the live choice is readiness, unchanged.
+        // Host-only: the live choice is readiness, unchanged, for every draw.
+        if (!RP.gated || !d->choice) return ready;
         if (!ready || (RP.have_last && RP.last == pipeline)) return ready;
         RP.have_last = true; RP.last = pipeline;
         if (RP.usable.insert(pipeline)) {
@@ -1101,11 +1148,12 @@ extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t fi
         const Transition& t = RP.transitions[RP.next];
         if (t.draw == draw) {
             ++RP.next;
-            if (t.pipeline != pipeline) {
+            if (!d->choice || t.pipeline != pipeline) {
                 render_diverged("pipeline " + hex64(t.pipeline) + " at draw " + std::to_string(t.draw) +
                                     " (field " + std::to_string(t.field) + ")",
-                                "pipeline " + hex64(pipeline) + " at draw " + std::to_string(draw) +
-                                    " (field " + std::to_string(field) + ")",
+                                (d->choice ? "pipeline " + hex64(pipeline) : std::string("a draw without a choice (") +
+                                     (d->specialized ? "refusal " + std::to_string(d->refusal) : "general-only") + ")") +
+                                    " at draw " + std::to_string(draw) + " (field " + std::to_string(field) + ")",
                                 "the recording first drew a different pipeline specialized at this draw");
                 // Inputs-only: a different build's draw stream shifts; keep the
                 // recording's specialized set as of this draw ordinal.
@@ -1116,11 +1164,57 @@ extern "C" int gcn_session_render_path(uint64_t pipeline, int ready, uint64_t fi
             }
         }
     }
+    if (!RP.gated || !d->choice) return ready;
     bool use;
     if (RP.have_last && RP.last == pipeline) use = true;
     else if ((use = RP.usable.contains(pipeline))) { RP.have_last = true; RP.last = pipeline; }
     if (use && !ready) ++S.stats.render_waits;
     return use ? 1 : 0;
+}
+
+extern "C" void gcn_session_render_drawn(const GcnSessionRenderDraw* d, uint64_t field) {
+    if (!d) return;
+    const uint64_t draw = RP.draws;  // the draw decide just counted
+    const bool differs = d->drawn != d->requested;
+    const unsigned host = d->host_refusal ? 1u : 0u;
+    if (S.mode == Mode::Record) {
+        if (S.stopped || S.closed || !differs) return;
+        ++S.stats.render_outcomes;
+        emitf("D %" PRIu64 " %016" PRIx64 " %u %u %u %u %" PRIu64 "\n", draw, d->pipeline, unsigned(d->requested),
+              unsigned(d->drawn), unsigned(d->refusal), host, field);
+        return;
+    }
+    if (S.mode != Mode::Play) return;
+    // A recorded outcome this run passed without repeating it.
+    while (RP.next_outcome < RP.outcomes.size() && RP.outcomes[RP.next_outcome].draw < draw) {
+        const Outcome& o = RP.outcomes[RP.next_outcome++];
+        render_diverged(describe_outcome(o.draw, o.pipeline, o.requested, o.drawn, o.refusal, o.host, o.field),
+                        "draw " + std::to_string(o.draw) + " drew its requested path",
+                        "the recording drew a draw on another path than requested; this run did not");
+    }
+    const Outcome* want = RP.next_outcome < RP.outcomes.size() && RP.outcomes[RP.next_outcome].draw == draw
+                              ? &RP.outcomes[RP.next_outcome++] : nullptr;
+    if (!want && !differs) return;
+    if (want) ++S.stats.render_outcomes;
+    if (want && differs && want->pipeline == d->pipeline && want->requested == d->requested &&
+        want->drawn == d->drawn && want->refusal == d->refusal && want->host == host)
+        return;
+    const std::string have = differs ? describe_outcome(draw, d->pipeline, d->requested, d->drawn, d->refusal, host, field)
+                                     : "draw " + std::to_string(draw) + " drew its requested path (" +
+                                           path_name(d->requested) + ")";
+    render_diverged(want ? describe_outcome(want->draw, want->pipeline, want->requested, want->drawn, want->refusal,
+                                            want->host, want->field)
+                         : "draw " + std::to_string(draw) + " drew its requested path",
+                    have, "the recording and this run drew this draw on different paths");
+}
+
+extern "C" void gcn_session_render_failed(const char* why) {
+    const std::string reason = why ? why : "the renderer path hook could not be installed";
+    if (S.mode == Mode::Record) stop_recording("renderer", reason);
+    else if (S.mode == Mode::Play) {
+        std::fprintf(stderr, "[session-replay] refused: %s\n", reason.c_str());
+        set_failure(Failure::Refused, reason);
+    }
 }
 
 extern "C" int gcn_session_render_cache(char* dir, size_t dir_size, const char* seed_in, char* seed, size_t seed_size) {
@@ -1195,7 +1289,8 @@ extern "C" bool gcn_session_field(uint64_t field, const GcnSessionDigest* d) {
     if (const char* f = fields_of(*r, 'X')) {
         unsigned long long stop_field; char cause[16]; int used = 0;
         if (std::sscanf(f, "%llu %15s %n", &stop_field, cause, &used) < 2 || !used ||
-            (std::strcmp(cause, "cap") && std::strcmp(cause, "writer") && std::strcmp(cause, "intervention"))) {
+            (std::strcmp(cause, "cap") && std::strcmp(cause, "writer") && std::strcmp(cause, "renderer") &&
+             std::strcmp(cause, "intervention"))) {
             reject(field, *r, "invalid early-stop record");
             return false;
         }
@@ -1426,9 +1521,9 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
         if (why) std::fprintf(stderr, "[session-record] the writer reported: %s\n", why);
         std::fprintf(stderr, "[session-record] closed %s: fields=%" PRIu64 " rows=%" PRIu64 " bytes=%" PRIu64
                      " digest_us=%" PRIu64 " writer_us=%" PRIu64 " render_draws=%" PRIu64 " render_switches=%" PRIu64
-                     "%s\n", S.dir.c_str(), S.stats.fields, S.stats.rows, S.bytes, S.stats.digest_ns / 1000u,
-                     S.stats.writer_ns / 1000u, S.stats.render_draws, S.stats.render_transitions,
-                     S.stopped ? " (stopped early)" : "");
+                     " render_refused_draws=%" PRIu64 "%s\n", S.dir.c_str(), S.stats.fields, S.stats.rows, S.bytes,
+                     S.stats.digest_ns / 1000u, S.stats.writer_ns / 1000u, S.stats.render_draws,
+                     S.stats.render_transitions, S.stats.render_outcomes, S.stopped ? " (stopped early)" : "");
         return;
     }
     if (!S.failed && !S.render_reported && render_mismatch.load(std::memory_order_acquire)) {
@@ -1453,22 +1548,24 @@ extern "C" void gcn_session_close(uint64_t field, uint64_t cycles) {
                      S.divergent_fields, S.first_divergence, S.event_resyncs, render_mismatches.load(),
                      counts.c_str());
     }
-    if (RP.gated)
+    if (RP.gated || !RP.outcomes.empty() || S.stats.render_outcomes)
         std::fprintf(stderr, "[session-replay] renderer path: draws=%" PRIu64 " switches=%" PRIu64 "/%zu "
-                     "waits_for_compile=%" PRIu64 "\n", S.stats.render_draws, S.stats.render_transitions,
-                     RP.transitions.size(), S.stats.render_waits);
+                     "waits_for_compile=%" PRIu64 " refused_draws=%" PRIu64 "/%zu\n", S.stats.render_draws,
+                     S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits,
+                     S.stats.render_outcomes, RP.outcomes.size());
     const std::string path = report_path("replay-result.json");
     if (std::FILE* f = path.empty() ? nullptr : open_file(path, "wb")) {
         std::fprintf(f, "{\n  \"recording\": \"%s\",\n  \"outcome\": \"%s\",\n  \"fields_verified\": %" PRIu64
                      ",\n  \"last_field\": %" PRIu64 ",\n  \"truncated\": %s,\n  \"end\": \"%s\",\n"
                      "  \"digest_us\": %" PRIu64 ",\n  \"render_draws\": %" PRIu64 ",\n  \"render_switches\": %" PRIu64
                      ",\n  \"render_switches_recorded\": %zu,\n  \"render_waits_for_compile\": %" PRIu64
+                     ",\n  \"render_refused_draws\": %" PRIu64 ",\n  \"render_refused_draws_recorded\": %zu"
                      ",\n  \"reached_end\": %s,\n  \"recording_stopped_early\": %s,\n  \"recording_stop\": \"%s\""
                      ",\n  \"verdict_exit_code\": %d",
                      json_escape(S.dir).c_str(), result, S.verified, S.last_verified_field,
                      S.truncated ? "true" : "false", json_escape(S.end_reason).c_str(), S.stats.digest_ns / 1000u,
                      S.stats.render_draws, S.stats.render_transitions, RP.transitions.size(), S.stats.render_waits,
-                     S.finished && !S.incomplete ? "true" : "false", S.recording_stop.empty() ? "false" : "true",
+                     S.stats.render_outcomes, RP.outcomes.size(), S.finished && !S.incomplete ? "true" : "false", S.recording_stop.empty() ? "false" : "true",
                      json_escape(S.recording_stop).c_str(), gcn_session_exit_code(0));
         if (S.options.inputs_only)
             std::fprintf(f, ",\n  \"inputs_only\": true,\n  \"fields_replayed\": %" PRIu64 ",\n  \"divergent_fields\": %"
@@ -1507,7 +1604,10 @@ static bool check_line(const GcnSessionHeaderLine& line, std::string* refusal) {
         " (recorded '" + (recorded ? recorded : "<missing>") + "', this run '" + mine + "')";
     // Inputs-only playback exists to run the recorded inputs on another build
     // or mod plan; every other identity line still applies.
-    const bool build_line = !std::strcmp(line.key, "BUILD") || !std::strcmp(line.key, "MODS");
+    // RPROFILE (host render profile) also differs between the builds and
+    // hosts an inputs-only comparison runs on; it warns there.
+    const bool build_line = !std::strcmp(line.key, "BUILD") || !std::strcmp(line.key, "MODS") ||
+                            !std::strcmp(line.key, "RPROFILE");
     if (S.options.inputs_only && build_line) {
         std::fprintf(stderr, "[session-replay] warning: inputs-only replay on a different %s: %s\n", line.key,
                      why.c_str());

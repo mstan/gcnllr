@@ -39,7 +39,7 @@
  *     GPU/driver once every renderer choice is guest-deterministic. The one
  *     host-timed choice is a retail draw's specialized pipeline versus the
  *     general fallback while the pipeline compiles; the session owns it
- *     (session_render_policy, RSTART + R records), so a replay uses the
+ *     (session_render_decide/drawn, RSTART + R and D records), so a replay uses the
  *     recording's path with any cache contents, including an empty cache.
  *     Every other renderer choice is a function of the guest command stream
  *     (general-variant pipelines and the fallback's staging are created or
@@ -552,24 +552,51 @@ static bool session_render_cache(const char** cache) {
     return true;
 }
 
-/* Renderer path glue (render_path.hpp in the native GX service). The policy
- * runs on the FIFO translation thread for each retail draw that may use the
- * general fallback; the field is informational. */
+/* Renderer path glue (gcnllr/native_render_path.h). The native GX service
+ * calls decide and then drawn on its FIFO translation thread for every retail
+ * draw that reaches pipeline selection; the field is informational. Order:
+ * graphics start, then the render profile and adapter identity in the header,
+ * the start set, record begin (or replay identity check), then the hook,
+ * before the first guest draw. It is cleared before the session closes. */
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-extern int gcnllr_native_gx_render_path(int (*policy)(void*,uint64_t,int),void* user);
-extern uint32_t gcnllr_native_gx_ready_pipelines(uint64_t* out,uint32_t capacity);
-static int session_render_policy(void* user,uint64_t pipeline,int ready) {
-    (void)user;
-    return gcn_session_render_path(pipeline,ready,gcn_vi_get_field_count());
+#include <gcnllr/native_render_path.h>
+#define SESSION_NATIVE_RENDER_PATH 1
+_Static_assert(GCNLLR_RENDER_PATH_SPECIALIZED==GCN_SESSION_PATH_SPECIALIZED &&
+               GCNLLR_RENDER_PATH_GENERAL==GCN_SESSION_PATH_GENERAL &&
+               GCNLLR_RENDER_PATH_SKIPPED==GCN_SESSION_PATH_SKIPPED,"renderer path values");
+static GcnSessionRenderDraw session_render_draw(const GcnllrRenderPathDraw* d) {
+    GcnSessionRenderDraw s={0};
+    s.pipeline=d->pipeline;s.refusal=d->refusal;s.host_refusal=d->host_refusal;
+    s.specialized=d->specialized;s.ready=d->ready;s.choice=d->choice;
+    s.requested=d->requested;s.drawn=d->drawn;
+    return s;
 }
+static int session_render_decide(void* user,const GcnllrRenderPathDraw* draw) {
+    (void)user;
+    const GcnSessionRenderDraw d=session_render_draw(draw);
+    return gcn_session_render_decide(&d,gcn_vi_get_field_count());
+}
+static void session_render_drawn(void* user,const GcnllrRenderPathDraw* draw) {
+    (void)user;
+    const GcnSessionRenderDraw d=session_render_draw(draw);
+    gcn_session_render_drawn(&d,gcn_vi_get_field_count());
+}
+#else
+#define SESSION_NATIVE_RENDER_PATH 0
 #endif
-/* After graphics start, before recording begins: the pipelines usable now. */
+/* After graphics start, before recording begins: the pipelines usable now,
+ * when the render profile says the retail fallback may draw while a pipeline
+ * compiles (render_path 1). */
 static void session_render_start(bool graphics) {
-#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+#if SESSION_NATIVE_RENDER_PATH
     if(!graphics) {gcn_session_render_start(NULL,0,"no-renderer");return;}
-    const int mode=gcnllr_native_gx_render_path(NULL,NULL);
-    if(mode!=1) {
-        gcn_session_render_start(NULL,0,mode==2 ? "renderer-blocking" : "renderer-ungated");
+    GcnllrNativeGxRenderProfile profile={0};
+    if(!gcnllr_native_gx_render_profile(&profile)) {
+        gcn_session_render_start(NULL,0,"renderer-profile-unavailable");
+        return;
+    }
+    if(profile.render_path!=1) {
+        gcn_session_render_start(NULL,0,profile.render_path==2 ? "renderer-blocking" : "renderer-ungated");
         return;
     }
     uint32_t count=gcnllr_native_gx_ready_pipelines(NULL,0);
@@ -582,12 +609,20 @@ static void session_render_start(bool graphics) {
     gcn_session_render_start(NULL,0,graphics ? "software-renderer" : "no-renderer");
 #endif
 }
-/* Installs (or clears) the session's renderer-path policy. */
-static void session_render_hook(bool install) {
-#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-    (void)gcnllr_native_gx_render_path(install ? session_render_policy : NULL,NULL);
+/* Installs (or clears) the session's renderer-path hook. The renderer first
+ * completes queued FIFO work; after a clear returns, the hook is never called
+ * again. A refusal (-1) stops the recording or refuses the replay. */
+static bool session_render_hook(bool install) {
+#if SESSION_NATIVE_RENDER_PATH
+    static const GcnllrRenderPathHook hook={GCNLLR_RENDER_PATH_ABI,(uint32_t)sizeof(GcnllrRenderPathHook),
+        session_render_decide,session_render_drawn,NULL};
+    if(gcnllr_native_gx_set_render_path(install ? &hook : NULL)>=0)return true;
+    gcn_session_render_failed(install ? "the renderer refused the session's renderer path hook"
+                                      : "the renderer refused to clear the session's renderer path hook");
+    return false;
 #else
     (void)install;
+    return true;
 #endif
 }
 
@@ -613,7 +648,8 @@ static void session_finish(GcnNativeMachine* m) {
             (unsigned long long)stats.fields,stats.fields ? m->session_ns/1000.0/(double)stats.fields : 0.0,
             session_cost_percentile(0.50),session_cost_percentile(0.99),m->session_ns_max/1000.0);
     }
-    session_render_hook(false);
+    /* Cleared before close: after it returns no decide/drawn runs. */
+    if(mode!=GCN_SESSION_OFF)(void)session_render_hook(false);
     gcn_session_close(gcn_vi_get_field_count(),m->clock.absolute_cycles);
     session_script_close(m->session_script);
     m->session_script=NULL;
@@ -651,9 +687,11 @@ typedef struct GcnSessionArgs {
     const char* record;
     const char* replay;
     GcnSessionOptions options;
-    char build[96],rom[64],bios[80],tick[48],netplay[160],efb[24],aspect[48],gpu[256],host[16],view[224];
+    char build[96],rom[64],bios[80],tick[48],netplay[160],efb[24],aspect[48],gpu[256],host[16],view[224],
+        rprofile[192];
 } GcnSessionArgs;
-enum { GCN_SESSION_HEADER_LINES = 13 };
+/* Lines session_header fills; GPU and RPROFILE follow after graphics start. */
+enum { GCN_SESSION_HEADER_LINES = 12, GCN_SESSION_RENDER_LINES = 2 };
 
 static const char* session_env(const char* name) {
     const char* value=getenv(name);
@@ -682,7 +720,7 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
      * loads them. Title hooks and in-memory image patches compiled into the
      * build are covered by BUILD. */
     lines[n++]=(GcnSessionHeaderLine){"MODS","none",GCN_SESSION_REQUIRED,"different runtime mod plan"};
-    lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X R",GCN_SESSION_REQUIRED,
+    lines[n++]=(GcnSessionHeaderLine){"RECORDS","I K V H T S E X R D",GCN_SESSION_REQUIRED,
         "different replay record layout"};
     lines[n++]=(GcnSessionHeaderLine){"STATE",GCN_SESSION_STATE_LAYOUT,GCN_SESSION_REQUIRED,
         "different field-edge state digest layout; the recorded digests cannot be compared"};
@@ -727,4 +765,23 @@ static GcnSessionHeaderLine session_gpu(GcnSessionArgs* a) {
 #endif
     return (GcnSessionHeaderLine){"GPU",a->gpu,GCN_SESSION_WARNING,
         "different GPU or driver; GPU-produced bytes the game reads may differ"};
+}
+/* The host render profile: which draws the general path can draw (a host
+ * capability refusal), the sample count in every pipeline identity, and what
+ * GPU copies produce. Strict playback refuses another; inputs-only warns.
+ * Vendor and device are the GPU line's (a warning). */
+static GcnSessionHeaderLine session_render_profile(GcnSessionArgs* a,bool graphics) {
+#if SESSION_NATIVE_RENDER_PATH
+    GcnllrNativeGxRenderProfile p={0};
+    if(!graphics)snprintf(a->rprofile,sizeof a->rprofile,"no-renderer");
+    else if(!gcnllr_native_gx_render_profile(&p))snprintf(a->rprofile,sizeof a->rprofile,"%s",GCN_SESSION_UNAVAILABLE);
+    else snprintf(a->rprofile,sizeof a->rprofile,
+        "caps=%x msaa=%u scale=%u anisotropy=%u depth=%u ubershader=%u path=%u backend=%u",
+        p.capabilities,p.msaa_samples,p.internal_scale,p.texture_anisotropy,p.depth_format,p.ubershader,
+        p.render_path,p.backend);
+#else
+    snprintf(a->rprofile,sizeof a->rprofile,"%s",graphics ? "software" : "no-renderer");
+#endif
+    return (GcnSessionHeaderLine){"RPROFILE",a->rprofile,GCN_SESSION_REQUIRED,
+        "different host render profile; which draws the general path can draw, and what GPU copies produce, can differ"};
 }

@@ -1868,7 +1868,7 @@ int main(int argc, char** argv) {
         session.record=NULL;
     }
 #endif
-    GcnSessionHeaderLine session_lines[GCN_SESSION_HEADER_LINES+1];
+    GcnSessionHeaderLine session_lines[GCN_SESSION_HEADER_LINES+GCN_SESSION_RENDER_LINES];
     size_t session_line_count=0;
     const char* aspect=getenv("GCNLLR_DISPLAY_PIXEL_ASPECT");
     if(aspect) {
@@ -2189,10 +2189,12 @@ int main(int argc, char** argv) {
 #endif
     }
     if(session.replay && !machine.failed) {
+        /* The adapter (a warning) and the render profile settled at graphics
+         * start, then the hook: draws follow the recorded renderer path from
+         * the first guest draw. */
         const GcnSessionHeaderLine gpu=session_gpu(&session);
-        if(!gcn_session_check(&gpu))machine.failed=true;
-        /* Draws follow the recorded renderer path from the first guest draw. */
-        else session_render_hook(true);
+        const GcnSessionHeaderLine profile=session_render_profile(&session,data!=NULL);
+        if(!gcn_session_check(&gpu) || !gcn_session_check(&profile) || !session_render_hook(true))machine.failed=true;
     }
     if(session.record && !machine.failed) {
         /* Capture the console media exactly as the guest will first see them. */
@@ -2207,11 +2209,13 @@ int main(int argc, char** argv) {
             }
         }
         session_lines[session_line_count]=session_gpu(&session);
+        session_lines[session_line_count+1]=session_render_profile(&session,data!=NULL);
         /* The renderer prepared its cache in graphics start; no guest draw yet. */
         session_render_start(data!=NULL);
-        if(gcn_session_record_begin(session.record,session_lines,session_line_count+1,&media,&session.options)) {
+        if(gcn_session_record_begin(session.record,session_lines,session_line_count+GCN_SESSION_RENDER_LINES,&media,
+                                    &session.options)) {
             gcn_session_hash_disc_async(disc);
-            session_render_hook(true);
+            (void)session_render_hook(true);  /* a refusal stops the recording (X ... renderer) */
         }
     }
 #ifdef GCNLLR_RECOMP_NETPLAY

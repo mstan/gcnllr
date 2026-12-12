@@ -36,6 +36,36 @@ struct Machine {
     bool quit = false;
 };
 
+// One retail draw as the native GX service reports it: decide, then drawn.
+// choice draws (specialized, general path can draw) by default; the general
+// path draws whatever is requested unless `refused` names why it could not.
+static GcnSessionRenderDraw make_draw(uint64_t pipeline, int ready, bool specialized = true, uint32_t refusal = 0) {
+    GcnSessionRenderDraw d{};
+    d.pipeline = specialized ? pipeline : 0;
+    d.refusal = refusal;
+    d.specialized = specialized;
+    d.ready = uint8_t(specialized && ready);
+    d.choice = uint8_t(specialized && refusal == 0);
+    return d;
+}
+static int render_draw_as(GcnSessionRenderDraw d, uint64_t field, uint32_t refused = 0, bool host = false) {
+    const int answer = gcn_session_render_decide(&d, field);
+    // The core's requested path: the answer for a choice draw; otherwise
+    // specialized when it exists and the general path cannot draw it.
+    const bool specialized = d.choice ? answer != 0 : d.specialized && d.refusal != 0;
+    d.requested = specialized ? GCN_SESSION_PATH_SPECIALIZED : GCN_SESSION_PATH_GENERAL;
+    d.drawn = d.requested;
+    if (refused && !specialized) {
+        d.refusal = refused; d.host_refusal = host;
+        d.drawn = d.specialized ? GCN_SESSION_PATH_SPECIALIZED : GCN_SESSION_PATH_SKIPPED;
+    }
+    gcn_session_render_drawn(&d, field);
+    return answer;
+}
+static int render_draw(uint64_t pipeline, int ready, uint64_t field) {
+    return render_draw_as(make_draw(pipeline, ready), field);
+}
+
 static GcnSessionInput live_input(uint64_t field, bool scrambled) {
     GcnSessionInput in{};
     in.connected = field < 300 ? 1u : 3u; // hot-plug port 2 at field 300
@@ -324,7 +354,9 @@ int main(int argc, char** argv) {
             << text.substr(0, at + 1) << "T " << longline << "\n" << text.substr(at + 1);
         fs::copy_file(base / "session.replay.state", damaged / "session.replay.state");
         const Replay r = replay(damaged, work / "reports-overlong");
-        CHECK(r.code == 2 && r.failed && !r.finished && r.fields == 300);
+        // The render-path scan reads every line before the first field, with
+        // the same reader as playback, so the recording is refused at once.
+        CHECK(r.code == 2 && r.failed && !r.finished && r.fields == 0);
         CHECK(result_has(work / "reports-overlong", "\"outcome\": \"corrupt\""));
         CHECK(result_has(work / "reports-overlong", "\"truncated\": false"));
         const fs::path tail = work / "overlong-tail";
@@ -469,7 +501,7 @@ int main(int argc, char** argv) {
                     if (swap_from_draw && field * 5 + i + 1 == swap_from_draw) p = 0x77;  // a different pipeline
                     const int r = ready_mode < 0 ? int(recorded_ready(field, p)) : ready_mode;
                     ready.push_back(r);
-                    use.push_back(gcn_session_render_path(p, r, field));
+                    use.push_back(render_draw(p, r, field));
                 }
             });
             translator.join();
@@ -576,7 +608,7 @@ int main(int argc, char** argv) {
         {
             const fs::path rec2 = work / "render-record-none";
             REQUIRE(gcn_session_record_begin(rec2.string().c_str(), lines.data(), lines.size(), &media.media, &o));
-            CHECK(gcn_session_render_path(C, 0, 0) == 0 && gcn_session_render_path(C, 1, 0) == 1);
+            CHECK(render_draw(C, 0, 0) == 0 && render_draw(C, 1, 0) == 1);
             gcn_session_close(0, 0);
             const std::string t = read_text(rec2 / "session.replay");
             CHECK(t.find("\nRSTART none not-captured\n") != std::string::npos && count_rows(t, 'R') == 0);
@@ -589,7 +621,7 @@ int main(int argc, char** argv) {
             fs::create_directories(report_dir); p.report_directory = report_dir.c_str();
             GcnSessionMedia out{};
             REQUIRE(gcn_session_replay_begin(rec2.string().c_str(), lines.data(), lines.size(), &p, &out));
-            CHECK(gcn_session_render_path(E, 1, 0) == 1 && gcn_session_render_path(E, 0, 0) == 0);
+            CHECK(render_draw(E, 1, 0) == 1 && render_draw(E, 0, 0) == 0);
             gcn_session_close(0, 0);
         }
 
@@ -929,14 +961,14 @@ int main(int argc, char** argv) {
         std::atomic<bool> go{true};
         std::atomic<uint64_t> drawn{0};
         std::thread translator([&] {
-            for (uint64_t p = 0x1000; go.load(); ++p) { (void)gcn_session_render_path(p, 1, 4); ++drawn; }
-            for (uint64_t p = 0x900000; p < 0x900100; ++p) (void)gcn_session_render_path(p, 1, 5);  // after close
+            for (uint64_t p = 0x1000; go.load(); ++p) { (void)render_draw(p, 1, 4); ++drawn; }
+            for (uint64_t p = 0x900000; p < 0x900100; ++p) (void)render_draw(p, 1, 5);  // after close
         });
         while (drawn.load() < 2000) std::this_thread::yield();
         gcn_session_close(m.field, m.cycles);
         go = false;
         translator.join();
-        (void)gcn_session_render_path(0x777777, 1, 6);  // a late draw on this thread too
+        (void)render_draw(0x777777, 1, 6);  // a late draw on this thread too
         const std::string t = read_text(rec / "session.replay");
         CHECK(t.find("\nX ") == std::string::npos);
         CHECK(t.size() > 2 && t.rfind("\nE 5 ") == t.rfind('\n', t.size() - 2));  // E is the last row
@@ -948,7 +980,7 @@ int main(int argc, char** argv) {
         const fs::path capped = work / "render-capped";
         GcnSessionOptions c{}; c.byte_cap = 1;  // below the header: the first row reaches it
         REQUIRE(gcn_session_record_begin(capped.string().c_str(), lines.data(), lines.size(), &media.media, &c));
-        std::thread draw([] { (void)gcn_session_render_path(0xc3, 1, 0); });
+        std::thread draw([] { (void)render_draw(0xc3, 1, 0); });
         draw.join();
         CHECK(!gcn_session_active());
         gcn_session_close(0, 0);
@@ -977,6 +1009,149 @@ int main(int argc, char** argv) {
         CHECK(result_has(work / "reports-intervention-record", "\"recording_stop\": \"intervention: "));
     }
 
+    // 19. Every retail draw reaching pipeline selection is decided and then
+    // reported drawn. Ordinals count every decide call (general-only and
+    // refused materials too); recording answers readiness unchanged for every
+    // draw; a draw whose actual path differs from the requested one is a D
+    // row, and playback must repeat it exactly.
+    {
+        const uint64_t A = 0xa1, B = 0xb2, C = 0xc3, X = 0x5e;
+        enum Variation { Same, NoRefusal, ExtraRefusal, OtherReason, SwitchWithoutChoice };
+        // One field of draws; returns whether every answer equalled readiness.
+        auto draws = [&](uint64_t f, int ready_mode, Variation v) {
+            bool host_only = true;
+            auto ready_of = [&](bool recorded) { return ready_mode < 0 ? int(recorded) : ready_mode; };
+            const uint32_t general_refused = v == ExtraRefusal && f == 8 ? 7u : 0u;
+            int a = render_draw_as(make_draw(0, 0, false), f, general_refused);               // general-only
+            host_only &= a == 0;
+            a = render_draw_as(make_draw(A, ready_of(true)), f);                              // choice
+            host_only &= a == ready_of(true);
+            a = render_draw_as(make_draw(B, ready_of(true), true, 4), f);                     // guest refusal
+            host_only &= a == ready_of(true);
+            const bool c_ready = f >= 10;
+            if (v == SwitchWithoutChoice && f == 10) a = render_draw_as(make_draw(C, ready_of(c_ready), true, 4), f);
+            else a = render_draw_as(make_draw(C, ready_of(c_ready)), f);
+            host_only &= a == ready_of(c_ready);
+            if (f == 5) {  // not compiled: the general path is requested and refuses it (capacity)
+                const uint32_t reason = v == NoRefusal ? 0u : v == OtherReason ? 8u : 7u;
+                a = render_draw_as(make_draw(X, ready_of(false)), f, reason);
+                host_only &= a == ready_of(false);
+            }
+            return host_only;
+        };
+        const uint64_t start[1] = {A};
+        gcn_session_render_start(start, 1, nullptr);
+        const fs::path rec = work / "render-outcomes";
+        const auto lines = header();
+        GcnSessionOptions o{};
+        REQUIRE(gcn_session_record_begin(rec.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+        Machine m;
+        bool host_only = true;
+        for (int f = 0; f < 30; ++f) { REQUIRE(step(m, false)); host_only &= draws(m.field - 1, -1, Same); }
+        CHECK(host_only);
+        CHECK(gcn_session_stats().render_draws == 30 * 4 + 1 && gcn_session_stats().render_outcomes == 1);
+        gcn_session_close(m.field, m.cycles);
+        const std::string t = read_text(rec / "session.replay");
+        CHECK(t.find("\nR 45 00000000000000c3 10\n") != std::string::npos);
+        CHECK(t.find("\nD 25 000000000000005e 2 1 7 0 5\n") != std::string::npos);
+        CHECK(count_rows(t, 'R') == 1 && count_rows(t, 'D') == 1);
+
+        auto play = [&](const char* name, Variation v, GcnSessionOptions p = {}) {
+            const fs::path reports = work / name;
+            fs::create_directories(reports);
+            const std::string report_dir = reports.string(); p.report_directory = report_dir.c_str();
+            REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines.data(), lines.size(), &p, nullptr));
+            Machine r;
+            while (step(r, true)) (void)draws(r.field - 1, 1, v);
+            const uint64_t fields = r.field;
+            gcn_session_close(r.field, r.cycles);
+            return std::make_pair(gcn_session_exit_code(0), fields);
+        };
+        const auto same = play("reports-outcomes-same", Same);
+        CHECK(same.first == 0 && same.second == 30);
+        CHECK(result_has(work / "reports-outcomes-same", "\"render_refused_draws\": 1"));
+        CHECK(result_has(work / "reports-outcomes-same", "\"render_switches\": 1"));
+        const auto missing = play("reports-outcomes-missing", NoRefusal);
+        CHECK(missing.first == 2 && missing.second == 6);  // reported at the next field edge
+        CHECK(read_text(work / "reports-outcomes-missing" / "replay-divergence.json").find("\"name\": \"render-path\"") !=
+              std::string::npos);
+        const auto extra = play("reports-outcomes-extra", ExtraRefusal);
+        CHECK(extra.first == 2 && extra.second == 9);
+        const auto reason = play("reports-outcomes-reason", OtherReason);
+        CHECK(reason.first == 2 && reason.second == 6);
+        CHECK(read_text(work / "reports-outcomes-reason" / "replay-divergence.json").find("refusal 7") != std::string::npos);
+        const auto nochoice = play("reports-outcomes-nochoice", SwitchWithoutChoice);
+        CHECK(nochoice.first == 2 && nochoice.second == 11);
+        CHECK(read_text(work / "reports-outcomes-nochoice" / "replay-divergence.json").find("without a choice") !=
+              std::string::npos);
+        GcnSessionOptions io{}; io.inputs_only = true;
+        const auto counted = play("reports-outcomes-inputs", NoRefusal, io);
+        CHECK(counted.first == GCN_SESSION_EXIT_DIVERGED && counted.second == 30);  // reported, playback continues
+        CHECK(result_has(work / "reports-outcomes-inputs", "\"render_path_mismatches\": 1"));
+
+        // A damaged D row is a corrupt recording.
+        {
+            const fs::path bad = work / "render-outcomes-bad";
+            fs::create_directories(bad);
+            std::string b = t;
+            b.replace(b.find("\nD 25 ") + 1, 30, "D 25 000000000000005e 2 2 7 0 5");
+            std::ofstream(bad / "session.replay", std::ios::binary) << b;
+            fs::copy_file(rec / "session.replay.state", bad / "session.replay.state");
+            const Replay r = replay(bad, work / "reports-outcomes-bad");
+            CHECK(r.code == 2 && r.fields == 0);
+            CHECK(result_has(work / "reports-outcomes-bad", "invalid renderer outcome record"));
+        }
+    }
+
+    // 20. RPROFILE: the host render profile. Strict playback refuses another;
+    // inputs-only playback warns. A renderer that refuses the session hook
+    // stops the recording (truncated) or refuses the replay.
+    {
+        auto profile_lines = [](const char* profile) {
+            static std::string value;
+            value = profile;
+            return std::vector<GcnSessionHeaderLine>{
+                {"BUILD", "1.0 engine", GCN_SESSION_REQUIRED, "different build"},
+                {"GPU", "Test GPU 1", GCN_SESSION_WARNING, "different GPU"},
+                {"RPROFILE", value.c_str(), GCN_SESSION_REQUIRED, "different host render profile"}};
+        };
+        const char* recorded = "caps=1f msaa=4 scale=2 anisotropy=16 depth=41 ubershader=0 path=1 backend=4";
+        const fs::path rec = work / "render-profile";
+        {
+            const auto lines = profile_lines(recorded);
+            GcnSessionOptions o{};
+            REQUIRE(gcn_session_record_begin(rec.string().c_str(), lines.data(), lines.size(), &media.media, &o));
+            Machine m;
+            for (int f = 0; f < 10; ++f) REQUIRE(step(m, false));
+            gcn_session_render_failed("the renderer refused the session's renderer path hook");
+            gcn_session_close(m.field, m.cycles);
+        }
+        CHECK(read_text(rec / "session.replay").find("\nX 9 renderer the renderer refused") != std::string::npos);
+        for (const bool inputs : {false, true}) {
+            const auto lines = profile_lines("caps=1e msaa=4 scale=2 anisotropy=16 depth=41 ubershader=0 path=1 backend=4");
+            GcnSessionOptions o{}; o.inputs_only = inputs;
+            const std::string reports = (work / (inputs ? "reports-rprofile-inputs" : "reports-rprofile")).string();
+            fs::create_directories(reports); o.report_directory = reports.c_str();
+            const bool begun = gcn_session_replay_begin(rec.string().c_str(), lines.data(), lines.size(), &o, nullptr);
+            CHECK(begun == inputs);
+            if (begun) { Machine r; while (step(r, true)) {} CHECK(r.field == 10); }
+            gcn_session_close(0, 0);
+            CHECK(gcn_session_exit_code(0) == (inputs ? 0 : 2));
+        }
+        CHECK(result_has(work / "reports-rprofile", "RPROFILE: different host render profile"));
+        CHECK(result_has(work / "reports-rprofile-inputs", "\"truncated\": true"));
+        CHECK(result_has(work / "reports-rprofile-inputs", "\"recording_stop\": \"renderer: "));
+        // Same profile, the replay's renderer refuses the hook: refused.
+        const auto lines = profile_lines(recorded);
+        GcnSessionOptions o{}; const std::string reports = (work / "reports-hook-refused").string();
+        fs::create_directories(reports); o.report_directory = reports.c_str();
+        REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines.data(), lines.size(), &o, nullptr));
+        gcn_session_render_failed("the renderer refused the session's renderer path hook");
+        gcn_session_close(0, 0);
+        CHECK(gcn_session_exit_code(0) == 2);
+        CHECK(result_has(work / "reports-hook-refused", "\"outcome\": \"refused\""));
+    }
+
     CHECK(file_hash(card_file) == card_before);
     if (failures) { std::fprintf(stderr, "%d session replay check(s) failed\n", failures); return 1; }
     std::puts("PASS session replay: round trip, on-change rows, title ticks, view/mouse, divergence report, "
@@ -985,6 +1160,6 @@ int main(int argc, char** argv) {
               "inputs-only playback (other build, continued divergence, late events, damaged record), outcomes "
               "(refused, corrupt, diverged, incomplete, host failure), unavailable identities, "
               "architectural state digest, format 2 refusal, "
-              "default report directory, shutdown race and typed early stops");
+              "default report directory, shutdown race and typed early stops, decide/drawn outcomes, render profile");
     return 0;
 }

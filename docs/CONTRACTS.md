@@ -225,7 +225,7 @@ It is host-only observation: guest execution is identical with it on or off.
   sequence, field index and guest cycles, never host time.
 - `session.replay` is text: `GCNREPLAY 3`, header lines (`BUILD`, `ROM`,
   `BIOS`, `MODS`, `RECORDS`, `STATE`, `NETPLAY`, `TICK`, `EFB_SCALE`,
-  `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `SRAM`, `RTC`, `CARDA`,
+  `PIXEL_ASPECT_ADDRESS`, `DISPLAY`, `HOST`, `GPU`, `RPROFILE`, `SRAM`, `RTC`, `CARDA`,
   `CARDB`, `RSTART`, `DIGEST`), then records: `S` card image and renderer
   start-set blobs (zlib, in `session.replay.state`), `I` four-port input on
   change, `K` keyboard/mouse reads on change, `V` host output view on change,
@@ -247,17 +247,30 @@ It is host-only observation: guest execution is identical with it on or off.
   texture-copy bytes the guest reads back from GPU-resident copies follow from
   it (a Melee replay against a cache with 195 more recipes diverged in MEM1 at
   field 5351 while CPU and devices matched). The session owns the choice
-  (`render_path.hpp`, `gcn_session_render_path`): `RSTART <n> <xxh3>` stores
-  the pipelines usable when recording began, and `R <draw> <pipeline> <field>`
-  the first specialized use of every other pipeline. `<draw>` counts, from 1,
-  the draws that reach the choice (fallback possible, specialized-capable
-  material) in FIFO stream order; the stream is a pure function of guest
-  execution and each draw reaches the choice once, so the ordinal is the same
-  in every run whatever the translation thread's timing. `<field>` is
-  informational. A recording never changes the live choice. A replay draws the
-  fallback until the recorded draw, switches there (waiting for the compile
-  when needed) and never specializes a pipeline the recording did not; a
-  different pipeline at a recorded switch is a `render-path` divergence.
+  through the core's hook (`gcnllr/native_render_path.h`,
+  `gcnllr_native_gx_set_render_path`; the session's `decide` and `drawn`).
+  The renderer reports every retail draw that reaches pipeline selection,
+  decide first, then drawn with the requested and actual path. `RSTART <n>
+  <xxh3>` stores the pipelines usable when recording began, and `R <draw>
+  <pipeline> <field>` the first specialized use of every other pipeline.
+  `<draw>` counts, from 1, every decide call in FIFO stream order; the stream
+  is a pure function of guest execution and each draw reaches selection once,
+  independent of host capabilities, so the ordinal is the same in every run
+  whatever the translation thread's timing. `<field>` is informational. A
+  recording never changes the live choice (decide returns readiness). A replay
+  draws the general path until the recorded draw, switches there (waiting for
+  the compile when needed) and never specializes a pipeline the recording did
+  not; a different pipeline, or a draw without a choice, at a recorded switch
+  is a `render-path` divergence. `D <draw> <pipeline> <requested> <drawn>
+  <refusal> <host_refusal> <field>` records a draw whose actual path differed
+  from the requested one (the general path refused it, e.g. capacity); a
+  replay must repeat every `D` exactly and add none. `RPROFILE` (capability
+  bits, MSAA samples, internal scale, anisotropy, depth format, ubershader,
+  render path mode, backend) is required: strict playback refuses another,
+  inputs-only warns; vendor/device stay in the `GPU` warning. The hook is
+  installed after graphics start, the header and the start set, before the
+  first guest draw, and cleared before the session closes; a renderer that
+  refuses it stops the recording (`X ... renderer`) or refuses the replay.
   Replays use a new, empty `render-cache` directory beside their reports (the
   title's recipe seed is copied in as a compile speed-up only) and never open
   the player's cache; correctness does not depend on cache contents.
