@@ -42,6 +42,8 @@ inline void read(RecompLauncherCSettings& settings, const input::Profile& profil
         } else if (!port.device.empty()) {
             settings.player_src[i] = 2;
             auto& saved_guid = settings.player_gamepad_guid[i];
+            auto& saved_name = settings.player_gamepad_name[i];
+            SDL_snprintf(saved_name, sizeof(saved_name), "%s", port.name.c_str());
             const auto model = guid(port.device);
             SDL_snprintf(saved_guid, sizeof(saved_guid), "%.*s", static_cast<int>(model.size()), model.data());
             const auto pad = std::find_if(devices.begin(), devices.end(),

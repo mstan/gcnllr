@@ -84,7 +84,8 @@ REPLAY_CACHE_PREFIX = "render-cache"
 # Per-player files (controller profile, mouse sensitivity) are not replayed:
 # their effect is in the recorded inputs.
 REPLAY_ENVIRONMENT = ("GCNLLR_EFB_SCALE", "GCNLLR_DISPLAY_PIXEL_ASPECT", "GCNLLR_DISPLAY_FILL_WINDOW",
-                      "GCNLLR_DISPLAY_ASPECT", "GCNLLR_KEYBOARD_MOUSE", "GCNLLR_FRAME_INTERPOLATION",
+                      "GCNLLR_DISPLAY_ASPECT", "GBARECOMP_HANDHELD_ASPECT", "GCNLLR_KEYBOARD_MOUSE", "GCNLLR_FRAME_INTERPOLATION",
+                      "GCNLLR_HANDHELD_MASK", "GBARECOMP_HANDHELD_SCALE", "GBARECOMP_HANDHELD_INTERPOLATION",
                       "GCNLLR_NETPLAY_ASPECT", "GCN_WINDOW_TITLE", "GCNLLR_TITLE_MODS")
 
 
@@ -307,6 +308,12 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
         spec = PROFILE["build"]["gba_link"]
         if host["configuration"].get("gba_link") != spec:
             raise ValueError("The handheld runtime differs from the selected title")
+        if env.get("GCNLLR_HANDHELD_MASK") in ("0", "pad"):
+            if PROFILE['application'].get('controller_types') != 'gba-or-solo-pad':
+                raise ValueError("This title requires a linked handheld.")
+            env.pop("GCNLLR_HANDHELD_PROGRAM", None)
+            env.pop("GCNLLR_HANDHELD_LAYOUT", None)
+            return
         with disc.open("rb") as image:
             client = read_client(image, image.read(0x440), PROFILE["disc_size"], spec)
         source = profile / "handheld-program.bin"
@@ -327,8 +334,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
                     title_mods=(),
-                    interpolation_fps: int = 0, netplay: list[str] | None = None,
-                    widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
+                    interpolation_fps: int = 0, netplay: list[str] | None = None, netplay_handhelds: str | None = None,
+                    widescreen_aspect: str = "fit", handheld_aspect: str = "fit", handheld_mask: int | str | None = None, handheld_scale: int = 1, handheld_interpolation: bool = False, netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
                     netplay_input: Path | None = None, netplay_blank_card: bool = False,
                     recipe_seed: bool = True) -> int:
@@ -341,7 +348,19 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
            for key in enabled):
         raise ValueError("Unknown title mod for this game.")
     switches = ",".join(enabled)
-    widescreen = fit_to_screen and PROFILE['application'].get('widescreen',False) and not netplay
+    link = PROFILE.get('build', {}).get('gba_link')
+    if netplay_handhelds is not None and (not netplay or not link or netplay_handhelds not in ('mine', 'all')):
+        raise ValueError("Handheld visibility requires a linked match.")
+    local_port = None
+    if netplay and link:
+        seats = netplay[3]
+        slot = int(netplay[1])
+        if (not 0 <= slot < len(seats) or len(set(seats)) != len(seats)
+                or any(c not in '0123'[:link['ports']] for c in seats)):
+            raise ValueError("Invalid handheld seats.")
+        netplay_handhelds = netplay_handhelds or 'mine'
+        local_port = int(seats[slot])
+    widescreen = fit_to_screen and PROFILE['application'].get('widescreen',False) and (not netplay or bool(link))
     fixed_aspect = widescreen and widescreen_aspect != "fit"
     if interpolation_fps or netplay or fixed_aspect or keyboard_mouse:
         host_build = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
@@ -392,6 +411,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
         if "module" in inputs:
             hashes.append(inputs["module"]["sha256"])
+        if link:
+            # All peers must have the same linked simulation and host rule.
+            # The local seat and presentation aspect never enter this identity.
+            hashes.extend(digest for _, digest in sorted(host["runtime_libraries"].items()))
+            hashes.append("handhelds=" + netplay_handhelds)
         if switches:
             hashes.append("title-mods=" + switches)
         identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
@@ -434,7 +458,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         env["GCNLLR_PIPELINE_CACHE_SEED"] = str(seed)
     # Every build appends each newly interpreted guest address here once.
     env["GCNLLR_INTERPRETER_MANIFEST"] = str(out / "interpreter.jsonl")
-    # Exit records (hitches.json, frame-costs.json) name the session explicitly.
+    # Exit records (hitches.json, frame-costs.json; link-events.json for
+    # linked handhelds) name the session explicitly.
     env["GCNLLR_SESSION_DIRECTORY"] = str(out)
     prepare_title_media(profile, out, inputs, original, disc, device_cache, env, enabled)
     prefetch=PROFILE["application"].get("prefetch_plan")
@@ -450,6 +475,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
     env.pop("GCNLLR_CONTROLLER_PROFILE", None)
     env.pop("GCNLLR_FRAME_TIMES", None)
+    env.pop("GBARECOMP_HANDHELD_ASPECT", None)
+    if PROFILE["application"].get("handheld_widescreen"):
+        if handheld_aspect not in ("off", "fit", "16:9", "21:9", "32:9"):
+            raise ValueError("Unsupported handheld aspect ratio.")
+        env["GBARECOMP_HANDHELD_ASPECT"] = handheld_aspect
     env.pop("GCNLLR_DISPLAY_PIXEL_ASPECT", None)
     env.pop("GCNLLR_DISPLAY_FILL_WINDOW", None)
     env.pop("GCNLLR_DISPLAY_ASPECT", None)
@@ -465,7 +495,21 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if keyboard_mouse:
         env["GCNLLR_KEYBOARD_MOUSE"] = keyboard_mouse
         env["GCNLLR_MOUSE_SENSITIVITY_FILE"] = str(profile / "mouse-sensitivity.cfg")
+    env.pop("GCNLLR_HANDHELD_MASK", None)
+    if handheld_mask is not None:
+        if netplay or not link or (handheld_mask != 'pad' and not 0 <= handheld_mask < (1 << link['ports'])):
+            raise ValueError("Invalid local GBA mask for this session.")
+        env["GCNLLR_HANDHELD_MASK"] = str(handheld_mask)
+    if link:
+        if handheld_scale not in (1,2,3,4):
+            raise ValueError("Invalid GBA resolution scale")
+        env["GBARECOMP_HANDHELD_SCALE"] = str(handheld_scale)
+        env["GBARECOMP_HANDHELD_INTERPOLATION"] = "120" if handheld_interpolation else "0"
     prepare_handhelds(host, disc, profile, env)
+    env.pop("GBARECOMP_VISIBLE_PORT", None)
+    if netplay_handhelds == "mine":
+        env["GBARECOMP_VISIBLE_PORT"] = str(local_port)
+        env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / f"handheld-seat-{local_port+1}.cfg")
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
@@ -477,8 +521,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                                      "title_mods": enabled,
                                      "debug_port": port, "fit_to_screen": widescreen and not fixed_aspect,
                                      "widescreen_aspect": widescreen_aspect if widescreen else "off",
+                                     "handheld_aspect": env.get("GBARECOMP_HANDHELD_ASPECT", "off"),
                                      "keyboard_mouse": bool(keyboard_mouse),
                                      "netplay": netplay is not None,
+                                     "netplay_handhelds": netplay_handhelds,
                                      "netplay_blank_card_a": netplay_blank_card,
                                      "netplay_input_playback": str(netplay_input) if netplay_input else None,
                                      "netplay_aspect": netplay_aspect if netplay else None,
@@ -503,8 +549,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
          title_mods=(),
-         interpolation_fps: int | None = None, netplay: list[str] | None = None,
-         widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
+         interpolation_fps: int | None = None, netplay: list[str] | None = None, netplay_handhelds: str | None = None,
+         widescreen_aspect: str = "fit", handheld_aspect: str = "fit", handheld_mask: int | str | None = None, handheld_scale: int = 1, handheld_interpolation: bool = False, netplay_aspect: str = "16:9",
          keyboard_mouse: str | None = None, cards: list[str] | None = None,
          netplay_input: Path | None = None, netplay_blank_card: bool = False, recipe_seed: bool = True) -> int:
     profile.mkdir(parents=True, exist_ok=True)
@@ -545,8 +591,9 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
                                        background=background, diagnostics=diagnostics,
                                        fit_to_screen=fit_to_screen, efb_scale=efb_scale,
                                        title_mods=title_mods,
-                                       interpolation_fps=interpolation_fps, netplay=netplay,
-                                       widescreen_aspect=widescreen_aspect,
+                                       interpolation_fps=interpolation_fps, netplay=netplay, netplay_handhelds=netplay_handhelds,
+                                       widescreen_aspect=widescreen_aspect, handheld_aspect=handheld_aspect,
+                                       handheld_mask=handheld_mask, handheld_scale=handheld_scale, handheld_interpolation=handheld_interpolation,
                                        netplay_aspect=netplay_aspect,
                                        keyboard_mouse=keyboard_mouse, cards=cards,
                                        netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,

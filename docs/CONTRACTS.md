@@ -160,6 +160,35 @@ any scanout covered it. A title that shows each image for two fields records
 none, and neither does a frame assembled from overlapping strip copies (the IPL
 copies rows 0-225, then the next strip from row 224).
 
+Frame-cost buckets are exclusive host phases that sum to the field's wall
+time. Each sample's `split` shows the six sub-phases separately.
+`guest_ns` counts CPU work. Timed transactions are serviced by the device
+scheduler, so `device_ns` = `split.device_ns` + `link_ns` (SI/Joy Bus)
++ `link_advance_ns` (handheld catch-up inside a transaction).
+`present_ns` = `present_aurora_ns`
++ `field_service_ns` (retrace GX service, host status, pads) +
+`handheld_advance_ns` + `handheld_draw_ns` (submission and backpressure) + `handheld_audio_ns`. Each sample's `stage` holds
+per-field deltas of always-on counters (zero values omitted): Joy Bus
+transfers, failures and NOREP latch/read/clear per port; handheld
+`run_until` calls, slices, scheduler passes, cycles, yields by kind
+(returned, deadline, unsafe instruction, reference instruction, IRQ entry,
+IRQ return, halt), frames produced, native frames and presents, GL frames,
+bytes and draws; PowerPC native work cycles, services, generated services
+and detected idle spins (cycles and host ns, a lower bound: two consecutive
+services from one guest PC with identical register state and no other
+service between); retail texture-cache hits, misses by reason (no
+identity, new object, no handle, texture data version, TLUT object, TLUT
+data version), palette conversions and their time, texture upload bytes;
+texture copies by provider with their host sub-times; and every hitch span
+summed per cause (`span_<cause>_ns`/`_count`, all threads, before the 1 ms
+event threshold; nested spans overlap). Linked titles also write
+`link-events.json` (contract in `gcnllr/recompcore_link_events.h`): a
+bounded per-port Joy Bus record that keeps every failure, state transition
+and NOREP event in full, the last successes before each failure, run
+aggregates of the rest, and failure episodes that tell one missed response
+from a sustained removal. Development builds serve it through the
+`link_events` debug command.
+
 The build-selected batched submission provider may publish an immutable GPU
 resource handle before submitting its recording packet. It records each copy's
 encoding after that copy's resolved snapshot and before reuse/clear can affect
@@ -562,7 +591,9 @@ A title can declare `build.gba_link` to attach one to four independent
 Joy Bus devices starting at port 1. Omit the section for ordinary pad
 titles. Only linked builds fetch the GBArecomp revision pinned in
 `cmake/GbaLink.cmake`. Developers may supply a recursive checkout through
-`GCNLLR_GBA_ROOT`.
+`GCNLLR_GBA_ROOT`. The engine refuses a handheld library whose
+`gba_host_abi_version()` differs from the `GBA_HOST_ABI_VERSION` it was
+built against, and every out-structure carries its caller's size.
 
 The title supplies `ports`, the disc path `archive`, its `member`, the
 client's `sha256`, and `entries` mapping EWRAM addresses to `arm` or
@@ -571,8 +602,28 @@ byte offset, EWRAM address and expanded SHA-256. Developer builds
 compile the client into the handheld library. Play derives the matching
 program from the selected disc and validates it before native dispatch.
 
-The console owns time and input. Each handheld advances to the console
-timestamp before a serial command and at the field boundary. Port order
+Linked titles may set `application.controller_types` to
+`"gba-or-solo-pad"` to offer a local Player 1 Type selector. Omit it to
+keep the usual input controls. The default uses linked handhelds. Choosing
+a GameCube controller connects only port 1 and skips handheld startup
+(`--solo-pad`). In GBA mode Play uses one bit per connected input
+starting at bit 0 for port 1. An unused port stays disconnected even
+between two occupied ports. Replays retain this initial assignment.
+Local choices do not change the netplay topology.
+
+The console owns time and input. SI latches each command on TSTART.
+The handheld advances to the guest timestamps for request arrival,
+reply completion and the field boundary. Independent Joy Bus clients
+run to the earlier of the next device event and the console deadline.
+Within that interval a client can skip complete laps of a Thumb RAM poll
+after observing a read-only path return to the same registers and flags.
+Every new interval discards that observation. Link commands, memory writes,
+interrupts and device accesses stay on their normal paths.
+
+On Windows one video thread owns all handheld windows and consumes
+immutable snapshots in order. Other platforms retain main-thread video.
+`gba_presenter_ns` measures completed presentation work and may overlap
+simulation. Do not add it to the field's wall time. Port order
 determines controller ownership. Windows and audio are host resources.
 No separate GBA cable session is required. A linked checkpoint would
 need all handheld execution states, transfer state and clock origins

@@ -110,7 +110,7 @@ def main():
             client.close();client=None;status.set(str(error));return None
 
     def open_launcher():
-        nonlocal process,log
+        nonlocal process,log,profile
         if process is not None and process.poll() is None:
             status.set('The current launcher/game is still open.');return
         if port:
@@ -120,10 +120,14 @@ def main():
             except OSError:pass
         if digest(Path(manifest['launcher']))!=manifest['launcher_sha256']:
             messagebox.showerror('Build changed','Prepare a review manifest for the current build.');return
+        # Choose the save/controller profile at launch only. Browsing other
+        # checks cannot redirect captures or pause commands on a live run.
+        profile=Path(cases[selected].get('profile',manifest['profile']))
+        profile.mkdir(parents=True,exist_ok=True)
         if log:log.close()
         log=(profile/'review-launcher.log').open('ab')
         env=environment(profile,playback=True)
-        for name in ('LNG_SCRIPT','LNG_TEST_HIDDEN','SDL_AUDIODRIVER'):
+        for name in ('LNG_SCRIPT','LNG_TEST_HIDDEN','SDL_AUDIODRIVER','SDL_AUDIO_DRIVER'):
             env.pop(name,None)
         process=subprocess.Popen([manifest['launcher'],'--work-root',manifest['work_root'],
             '--disc',manifest['disc'],'--bios',manifest['bios'],'--profile',str(profile),
@@ -137,8 +141,16 @@ def main():
         if port and process is not None and process.poll() is None and client is None:
             try:
                 client=DebugClient(port,connect_timeout=0.1,read_timeout=2)
-                client.command('pause')
-                status.set('Game paused. Press Play / resume when ready.')
+                # Pausing a single peer blocks every other seat. Let the
+                # lobby own startup for a network match.
+                sessions=(profile/'sessions').glob('play-*/session.json')
+                latest=max(sessions,key=lambda p:p.stat().st_mtime_ns,default=None)
+                info=json.loads(latest.read_text(encoding='utf-8')) if latest else {}
+                if info.get('debug_port')==port and info.get('netplay'):
+                    status.set('Network match running. Record results here.')
+                else:
+                    client.command('pause')
+                    status.set('Game paused. Press Play / resume when ready.')
             except (OSError,RuntimeError):
                 if client:client.close()
                 client=None

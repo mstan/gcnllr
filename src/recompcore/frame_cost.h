@@ -203,20 +203,66 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     };
     for(unsigned event=0;event<GCN_RESUME_EVENT_COUNT;event++)
         sample->work.native_resume[event]=work.native_resume[event]-prev->native_resume[event];
+    {
+        _Static_assert(sizeof(GcnFrameStageCounters)%sizeof(uint64_t)==0,"stage counter layout");
+        const uint64_t* after=(const uint64_t*)&work.stage;
+        const uint64_t* before=(const uint64_t*)&prev->stage;
+        uint64_t* delta=(uint64_t*)&sample->work.stage;
+        for(size_t i=0;i<sizeof(GcnFrameStageCounters)/sizeof(uint64_t);++i)
+            delta[i]=after[i]>=before[i] ? after[i]-before[i] : 0;
+    }
     ring->work_cursor=work;
     ring->last_field=field;
+}
+/* Published names: the eleven top-level buckets (sub-phases folded into
+ * their parent, so these keep their meaning and sum to wall) and the split. */
+static const char* const gcn_frame_top_keys[GCN_FRAME_TOP_PHASE_COUNT]={"host_ns","guest_ns","device_ns",
+    "gx_ns","gx_drain_ns","copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
+static const char* const gcn_frame_split_keys[GCN_FRAME_PHASE_COUNT]={"host_ns","guest_cpu_ns","device_ns",
+    "gx_ns","gx_drain_ns","copy_ns","present_aurora_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns",
+    "link_ns","link_advance_ns","field_service_ns","handheld_advance_ns","handheld_draw_ns","handheld_audio_ns"};
+static const char* const gcn_frame_stage_names[]={
+#define GCN_FRAME_COUNTER_NAME(name) #name,
+    GCN_FRAME_STAGE_COUNTERS(GCN_FRAME_COUNTER_NAME)
+#undef GCN_FRAME_COUNTER_NAME
+};
+enum { GCN_FRAME_STAGE_NAMED=sizeof(gcn_frame_stage_names)/sizeof(*gcn_frame_stage_names) };
+_Static_assert(GCN_FRAME_STAGE_NAMED*sizeof(uint64_t)+2*GCN_HITCH_CAUSE_COUNT*sizeof(uint64_t)==
+               sizeof(GcnFrameStageCounters),"every stage counter is named");
+static inline void gcn_frame_top_phases(const GcnFrameCost* s,uint64_t out[GCN_FRAME_TOP_PHASE_COUNT]) {
+    for(unsigned phase=0;phase<GCN_FRAME_TOP_PHASE_COUNT;++phase)out[phase]=0;
+    for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
+        out[gcn_frame_parent((GcnFramePhase)phase)]+=s->phase_ns[phase];
+}
+static inline void gcn_frame_stage_dump(FILE* file,const GcnFrameStageCounters* stage) {
+    const uint64_t* values=(const uint64_t*)stage;
+    bool first=true;
+    fputs("{",file);
+    for(unsigned i=0;i<GCN_FRAME_STAGE_NAMED;++i) {
+        if(!values[i])continue;
+        fprintf(file,"%s\"%s\":%llu",first?"":",",gcn_frame_stage_names[i],(unsigned long long)values[i]);
+        first=false;
+    }
+    for(unsigned cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause) {
+        if(!stage->spans[cause])continue;
+        fprintf(file,"%s\"span_%s_ns\":%llu,\"span_%s_count\":%llu",first?"":",",
+            gcn_hitch_cause_name(cause),(unsigned long long)stage->span_ns[cause],
+            gcn_hitch_cause_name(cause),(unsigned long long)stage->spans[cause]);
+        first=false;
+    }
+    fputs("}",file);
 }
 static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) {
     if(!file || !ring)return;
     const uint64_t last=ring->last_field;
     const uint64_t oldest=last>=GCN_FRAME_COST_CAPACITY?last-GCN_FRAME_COST_CAPACITY+1:1;
-    static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
-        "copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
-    fprintf(file,"{\"version\":1,\"timeline_version\":%d,\"first_available\":%llu,\"last_available\":%llu,"
+    fprintf(file,"{\"version\":1,\"stage_version\":1,\"timeline_version\":%d,\"first_available\":%llu,\"last_available\":%llu,"
         "\"dropped_display_copies\":%llu,\"display_copies_completed\":%llu,"
         "\"definitions\":{\"display_copies\":\"display copies completed between two retrace boundaries; 0 then 2 is phase drift, not a dropped frame\","
         "\"timeline.scanout_display_copies\":\"display copies completed between two active-video scanouts\","
-        "\"timeline.dropped_display_copies\":\"display copies entirely overwritten in a scanned framebuffer before any scanout showed them (dropped frames), detected in this retrace interval\"},"
+        "\"timeline.dropped_display_copies\":\"display copies entirely overwritten in a scanned framebuffer before any scanout showed them (dropped frames), detected in this retrace interval\","
+        "\"split\":\"every host phase without folding; guest_ns = guest_cpu_ns, device_ns = split.device_ns + link_ns + link_advance_ns, present_ns = present_aurora_ns + field_service_ns + handheld_advance_ns + handheld_draw_ns + handheld_audio_ns\","
+        "\"stage\":\"per-field deltas of always-on work counters; zero values omitted\"},"
         "\"samples\":[",
         GCN_FRAME_TIMELINE_VERSION,(unsigned long long)oldest,(unsigned long long)last,
         (unsigned long long)ring->display.dropped,(unsigned long long)ring->display.completed);
@@ -229,8 +275,15 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
             (unsigned long long)s->xfb_generation,(unsigned long long)s->disc_io_ns,
             (unsigned long long)s->work.draws,(unsigned long long)s->work.display_copies,
             (unsigned long long)s->work.texture_copies,(unsigned long long)s->work.gx_readback_ns);
+        uint64_t top[GCN_FRAME_TOP_PHASE_COUNT];
+        gcn_frame_top_phases(s,top);
+        for(unsigned phase=0;phase<GCN_FRAME_TOP_PHASE_COUNT;++phase)
+            fprintf(file,",\"%s\":%llu",gcn_frame_top_keys[phase],(unsigned long long)top[phase]);
+        fputs(",\"split\":{",file);
         for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
-            fprintf(file,",\"%s\":%llu",keys[phase],(unsigned long long)s->phase_ns[phase]);
+            fprintf(file,"%s\"%s\":%llu",phase?",":"",gcn_frame_split_keys[phase],(unsigned long long)s->phase_ns[phase]);
+        fputs("},\"stage\":",file);
+        gcn_frame_stage_dump(file,&s->work.stage);
 #ifdef GCN_FRAME_TIMELINE_VERSION
         static const char* kinds[]={"display_copy","vi_irq","ai_irq","dsp_irq"};
         fprintf(file,",\"timeline\":{\"field_cycles\":%llu,\"field_time_ns\":%llu,\"field_xfb_address\":%u,\"field_xfb_generation\":%llu",

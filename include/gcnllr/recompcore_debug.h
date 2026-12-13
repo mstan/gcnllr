@@ -7,6 +7,7 @@
 #include "gcnllr/native_gx.h"
 #include "gcnllr/recompcore_frame_cost.h"
 #include "gcnllr/recompcore_dev_rings.h"
+#include "gcnllr/recompcore_link_events.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +38,7 @@ typedef struct GcnNativeDebugState {
     u32 connected_controllers, overridden_controllers;
     u32 handheld_count;
     struct {
+        u32 port;
         u64 frames, transfers;
         u32 phase, received, pc, buttons, command, failures;
     } handheld[4];
@@ -60,6 +62,8 @@ typedef struct GcnNativeDebugConfig {
     bool (*rollback_hold)(void*,u32 tick);
     bool (*keyboard_mouse)(void*,u32 port,const GcnllrKeyboardMouseInput* input);
     const GcnDevRings* dev_rings;
+    /* Always-on Joy Bus record; NULL without handheld ports. */
+    const GcnLinkEvents* link_events;
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

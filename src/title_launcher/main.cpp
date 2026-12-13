@@ -67,6 +67,7 @@ constexpr Choice multiplayer_aspect_choices[]{
 constexpr int default_multiplayer_aspect = 16;
 constexpr Choice supersampling_choices[]{{1, "1", "1× (native)"}, {2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
 constexpr Choice rate_choices[]{
+    {0, "display", "Display refresh"},
     {title_native_fps, title_native_fps_token, title_native_fps_label},
 #if GCNLLR_TITLE_NATIVE_FPS < 60
     {60, "60", "60 fps"},
@@ -93,6 +94,13 @@ struct Profile {
     std::string bios;
     bool diagnostics = true;
     bool widescreen = true;
+    bool handheld_widescreen = true;
+    int handheld_aspect = 0;
+    bool handheld_supersampling = true;
+    int handheld_scale = 2;
+    bool solo_pad = false;
+    unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
+    bool handheld_interpolation = true;
     bool supersampling = true;
     bool interpolation = true;
     int interpolation_rate = default_presentation_rate;
@@ -152,7 +160,34 @@ struct Profile {
                 card_paths[slot] = std::move(path);
             }
             std::string tag, id;
-            while (file >> tag >> id && tag == "title-mod") {
+            while (file >> tag >> id) {
+                if (tag == "handheld-aspect") {
+                    if (id == "0" || id == "1") {
+                        handheld_widescreen = id == "1";
+                        load_choice(file, handheld_aspect, std::begin(aspect_choices), std::end(aspect_choices));
+                    } else break;
+                    continue;
+                }
+                if (tag == "controller-type" && (id == "gba" || id == "gamecube")) {
+                    solo_pad = solo_pad_supported && id == "gamecube";
+                    continue;
+                }
+                if (tag == "handheld-count" && (id == "0" || id == "1")) {
+                    // Ignore legacy counts without losing the saved display options that follow.
+                    int ignored;
+                    file >> ignored;
+                    continue;
+                }
+                if (tag == "handheld-scale" && (id == "0" || id == "1")) {
+                    handheld_supersampling = id == "1";
+                    load_choice(file, handheld_scale, std::begin(supersampling_choices), std::end(supersampling_choices));
+                    continue;
+                }
+                if (tag == "handheld-interpolation" && (id == "0" || id == "1")) {
+                    handheld_interpolation = id == "1";
+                    continue;
+                }
+                if (tag != "title-mod") break;
                 for (const auto& spec : title_mods)
                     if (id == spec.id)
                         enabled_title_mods.insert(id);
@@ -177,6 +212,14 @@ struct Profile {
             file << card_enabled[slot] << ' ' << std::quoted(card_paths[slot]) << '\n';
         for (const auto& id : enabled_title_mods)
             file << "title-mod " << id << '\n';
+        if (solo_pad_supported)
+            file << "controller-type " << (solo_pad ? "gamecube" : "gba") << '\n';
+        if (handheld_widescreen_supported)
+            file << "handheld-aspect " << handheld_widescreen << ' ' << handheld_aspect << '\n';
+        if (handheld_ports) {
+            file << "handheld-scale " << handheld_supersampling << ' ' << handheld_scale << '\n';
+            file << "handheld-interpolation " << handheld_interpolation << '\n';
+        }
         file.close();
         if (file && SDL_RenamePath(pending.u8string().c_str(), current.u8string().c_str()))
             return true;
@@ -284,6 +327,9 @@ struct ModOption {
 constexpr ModOption widescreen_option{
     "aspect", "Aspect ratio", "Fit to screen follows the game window. Presets keep a fixed aspect ratio.",
     &Profile::widescreen_aspect, 0, aspect_choices, std::size(aspect_choices)};
+constexpr ModOption handheld_aspect_option{
+    "aspect", "Aspect ratio", "Fit to screen follows each handheld window separately. Presets apply to all handhelds.",
+    &Profile::handheld_aspect, 0, aspect_choices, std::size(aspect_choices)};
 constexpr ModOption multiplayer_aspect_option{
     "multiplayer-aspect", "Independent multiplayer aspect", "Choose the aspect of your own netplay view.",
     &Profile::multiplayer_aspect, default_multiplayer_aspect,
@@ -291,6 +337,9 @@ constexpr ModOption multiplayer_aspect_option{
 constexpr ModOption supersampling_option{
     "scale", "Resolution scale", "Choose native resolution or a higher internal rendering scale.",
     &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
+constexpr ModOption handheld_scale_option{
+    "scale", "GBA resolution scale", "Choose the internal rendering scale for all visible handhelds.",
+    &Profile::handheld_scale, 2, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
     "target-fps", "Presentation rate", "The native rate uses game frames. Higher rates add generated frames.",
     &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};
@@ -310,17 +359,30 @@ struct Mod {
 const auto mods_catalog = [] {
     std::vector<Mod> mods{{diagnostics_id, "Gameplay Diagnostics",
         "Record gameplay diagnostics and supported synchronized inputs.",&Profile::diagnostics}};
-    if(widescreen_supported)mods.insert(mods.begin(),{widescreen_id,"Widescreen",
+    if (handheld_widescreen_supported)
+        mods.insert(mods.begin(), {"gcn.handheld-widescreen", "Handheld widescreen",
+            "Extend the view in each Game Boy Advance window.",
+            &Profile::handheld_widescreen, &handheld_aspect_option});
+    if(widescreen_supported)mods.insert(mods.begin(),{widescreen_id,
+        handheld_widescreen_supported ? "Main screen widescreen" : "Widescreen",
         "Extend the game view horizontally. Choose Fit to screen or a fixed aspect ratio.",
         &Profile::widescreen,&widescreen_option});
     if (efb_supersampling)
-        mods.push_back({supersampling_id, "Internal resolution",
+        mods.push_back({supersampling_id, handheld_ports ? "Main screen supersampling" : "Internal resolution",
             "Render at a higher internal resolution for sharper geometry and smoother edges.",
             &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
-        mods.push_back({interpolation_id, "Frame interpolation",
+        mods.push_back({interpolation_id, handheld_ports ? "GC frame interpolation" : "Frame interpolation",
             "Choose the native frame rate or generate in-between frames at a higher presentation rate.",
             &Profile::interpolation, &interpolation_option});
+    if (handheld_ports) {
+        mods.push_back({"gcn.handheld-supersampling", "GBA supersampling",
+            "Render all GBA windows at a higher internal resolution before fitting the image to each window.",
+            &Profile::handheld_supersampling, &handheld_scale_option});
+        mods.push_back({"gcn.handheld-interpolation", "GBA frame interpolation",
+            "Smooth scrolling and sprite movement at up to 120 fps in all GBA windows. Game speed stays the same.",
+            &Profile::handheld_interpolation});
+    }
     if (keyboard_mouse_supported)
         mods.push_back({keyboard_mouse_id, "Mouse + Keyboard",
             "Click in gameplay to capture mouse aim. Press Escape for aim settings.",
@@ -337,7 +399,7 @@ bool is_mouse_mod(const char* package) {
 }
 
 int option_count(const Mod& mod) {
-    if (GCNLLR_TITLE_NETPLAY && mod.option == &widescreen_option)
+    if (GCNLLR_TITLE_NETPLAY && !handheld_ports && mod.option == &widescreen_option)
         return 2;
     return is_mouse_mod(mod.id) ? mk::ActionCount + 2 : mod.option ? 1 : 0;
 }
@@ -363,11 +425,18 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
     copy(out->package_id, mod.id);
     copy(out->package_version, "1");
     copy(out->package_name, mod.name);
+    const char* group = "General";
+    if (mod.enabled == &Profile::use_keyboard_mouse) group = "Controller";
+    else if (mod.enabled == &Profile::handheld_widescreen || mod.enabled == &Profile::handheld_supersampling ||
+             mod.enabled == &Profile::handheld_interpolation) group = "GBA Display";
+    else if (mod.enabled == &Profile::widescreen || mod.enabled == &Profile::supersampling ||
+             mod.enabled == &Profile::interpolation) group = "GameCube Display";
+    copy(out->group, group);
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = mod.active(*static_cast<Profile*>(context));
     out->option_count = option_count(mod);
-    if (std::strcmp(mod.id, interpolation_id) == 0)
+    if (!std::strcmp(mod.id, interpolation_id) || !std::strcmp(mod.id, "gcn.handheld-interpolation"))
         out->channel = RECOMP_MOD_CHANNEL_EXPERIMENTAL;
     return 1;
 }
@@ -375,7 +444,7 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
 const ModOption* option_for(const char* package, const char* option = nullptr) {
     if (!package)
         return nullptr;
-    if (GCNLLR_TITLE_NETPLAY && option && !std::strcmp(package, widescreen_id) &&
+    if (GCNLLR_TITLE_NETPLAY && !handheld_ports && option && !std::strcmp(package, widescreen_id) &&
         !std::strcmp(option, multiplayer_aspect_option.id))
         return &multiplayer_aspect_option;
     const auto found = std::find_if(mods_catalog.begin(), mods_catalog.end(), [=](const Mod& mod) {
@@ -418,7 +487,7 @@ int mod_option(void* context, const char* package, int index, RecompLauncherCMod
         return 1;
     }
     const auto* spec = option_for(package);
-    if (GCNLLR_TITLE_NETPLAY && index == 1 && spec == &widescreen_option)
+    if (GCNLLR_TITLE_NETPLAY && !handheld_ports && index == 1 && spec == &widescreen_option)
         spec = &multiplayer_aspect_option;
     else if (index != 0)
         return 0;
@@ -524,8 +593,20 @@ int set_feature(void* context, const char* package, const char* feature, int ena
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
     const std::string bios = firmware_only ? profile.disc : profile.bios;
-    const std::string interpolation_rate = std::to_string(profile.interpolation &&
-        profile.interpolation_rate > title_native_fps ? profile.interpolation_rate : 0);
+    int rate = profile.interpolation_rate;
+    if (profile.interpolation && !rate) {
+        // Resolve at Play so a saved display choice follows monitor changes.
+        // recomp-ui releases its video reference on window close.
+        rate = 60;
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            const auto* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+            if (mode && mode->refresh_rate > 0)
+                rate = std::min(360, int(mode->refresh_rate + 0.5f));
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        }
+    }
+    const std::string interpolation_rate = std::to_string(profile.interpolation && rate > title_native_fps ? rate : 0);
+    const auto local_ports = std::to_string(profile.local_handheld_mask);
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
@@ -559,7 +640,26 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back("--widescreen-aspect");
         arguments.push_back(widescreen_option.selected(profile.widescreen_aspect).token);
     }
+    if (handheld_widescreen_supported) {
+        arguments.push_back("--handheld-aspect");
+        arguments.push_back(profile.handheld_widescreen ?
+            handheld_aspect_option.selected(profile.handheld_aspect).token : "off");
+    }
     const auto scale = std::to_string(profile.supersampling ? profile.supersampling_scale : 1);
+    if (handheld_ports) {
+        if (!match && solo_pad_supported) {
+            if (profile.solo_pad) {
+                arguments.push_back("--solo-pad");
+            } else {
+                arguments.push_back("--handheld-mask");
+                arguments.push_back(local_ports.c_str());
+            }
+        }
+        arguments.push_back("--handheld-scale");
+        arguments.push_back(profile.handheld_supersampling ?
+            handheld_scale_option.selected(profile.handheld_scale).token : "1");
+        if (profile.handheld_interpolation) arguments.push_back("--handheld-interpolation");
+    }
     if (efb_supersampling) {
         arguments.push_back("--efb-scale");
         arguments.push_back(scale.c_str());
@@ -598,8 +698,15 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
             arguments.push_back(value.c_str());
         arguments.push_back(match->bind_hostport);
         arguments.push_back(match->peer_hostport);
-        arguments.push_back("--netplay-aspect");
-        arguments.push_back(multiplayer_aspect_option.selected(profile.multiplayer_aspect).token);
+        if (handheld_ports) {
+            if (match->session_variant != 0 && match->session_variant != 1)
+                throw std::runtime_error("Unknown handheld visibility setting.");
+            arguments.push_back("--netplay-handhelds");
+            arguments.push_back(match->session_variant ? "all" : "mine");
+        } else {
+            arguments.push_back("--netplay-aspect");
+            arguments.push_back(multiplayer_aspect_option.selected(profile.multiplayer_aspect).token);
+        }
     } else {
         arguments.push_back("--cards");
         for (size_t slot = 0; slot < profile.card_paths.size(); ++slot)
@@ -722,6 +829,16 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.num_players = title_players;
     game.lock_device = !controller_profiles;
     game.settings_bindings = controller_profiles;
+    if (solo_pad_supported) {
+        static constexpr RecompLauncherCControllerType types[] = {
+            {0, (1u << handheld_ports) - 1u, 0, "GBA",
+             "One GBA opens per connected input. Choose None on unused players.", "assets/img/pad_gba.tga"},
+            {1, 1u, 1, "Gamecube",
+             "Solo play only. No GBA windows open. Netplay always uses GBAs.", nullptr}
+        };
+        game.controller_types = types;
+        game.controller_type_count = static_cast<int>(std::size(types));
+    }
     game.mods = &mods;
     static const char* const card_patterns[]={"*.raw","*.gcp","*.gci"};
     static const RecompLauncherCCardPathSlot card_slots[]={
@@ -761,8 +878,15 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     netplay.default_lobby_name = title_name;
     netplay.platform = "gamecube";
     netplay.input_player = 0;
-    netplay.netplay_max_players = 4;
+    netplay.netplay_max_players = handheld_ports ? handheld_ports : 4;
     netplay.lan_max_players = netplay.netplay_max_players;
+    if (handheld_ports) {
+        static const RecompNetplaySessionVariant screens[] = {{0, "Only my GBA"}, {1, "All GBAs"}};
+        netplay.session_variant_title = "GBA screens";
+        netplay.session_variants = screens;
+        netplay.session_variant_count = std::size(screens);
+        netplay.default_session_variant = 0;
+    }
     netplay.netplay_delay_sync_from_players = 2;
     netplay.fill_match_caps = [](void*, const RecompLauncherCSettings*, RNetLobbyMatchCaps* caps) {
         caps->rollback = 0;
@@ -807,6 +931,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     fs::current_path(fs::u8path(profile.directory));
     auto pads = gcnllr::gamecube_input::defaults();
     RecompLauncherCSettings defaults = settings;
+    if (solo_pad_supported) settings.pad_mode[0] = profile.solo_pad ? 1 : 0;
     if (controller_profiles) {
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
             throw std::runtime_error(SDL_GetError());
@@ -828,7 +953,20 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
                                                        profile.disc.c_str(), chosen, sizeof(chosen));
         if (controller_profiles &&
             (result == RECOMP_LAUNCHER_RESULT_QUIT || result == RECOMP_LAUNCHER_RESULT_LAUNCH)) {
-            gcnllr::controllers::apply(pads, settings, gcnllr::gamecube_input::connected_devices());
+            if (solo_pad_supported) profile.solo_pad = settings.pad_mode[0] == 1;
+            const auto devices = gcnllr::gamecube_input::connected_devices();
+            gcnllr::controllers::apply(pads, settings, devices);
+            if (solo_pad_supported) {
+                // Freeze local cabling at launch. Reconnecting the same pad during
+                // play must not reset a handheld or change the recorded topology.
+                profile.local_handheld_mask = 0;
+                for (int i = 0; i < handheld_ports; ++i) {
+                    const auto& key = pads[i].device;
+                    if (key == "keyboard" || std::any_of(devices.begin(), devices.end(),
+                            [&](const auto& d) { return key == d.key; }))
+                        profile.local_handheld_mask |= 1u << i;
+                }
+            }
             if (!gcnllr::gamecube_input::save("controllers.cfg", pads))
                 throw std::runtime_error("The controller settings could not be saved.");
         }

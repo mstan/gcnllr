@@ -2,6 +2,7 @@
 #ifndef GCNLLR_RECOMPCORE_FRAME_COST_H
 #define GCNLLR_RECOMPCORE_FRAME_COST_H
 #include <stdint.h>
+#include "gcnllr/hitch_ring.h"
 #define GCN_FRAME_TIMELINE_VERSION 3
 
 typedef enum GcnFramePhase {
@@ -16,8 +17,26 @@ typedef enum GcnFramePhase {
     GCN_FRAME_DEBUG,
     GCN_FRAME_PACING,
     GCN_FRAME_NETPLAY,
+    /* Sub-phases. Each folds into one top-level bucket (gcn_frame_parent)
+     * so the eleven published buckets keep their meaning and still sum to
+     * wall; the split is published beside them. */
+    GCN_FRAME_LINK,              /* SI/JoyBus transaction service (DEVICE) */
+    GCN_FRAME_LINK_ADVANCE,      /* handheld catch-up inside a transaction (DEVICE) */
+    GCN_FRAME_FIELD_SERVICE,     /* retrace GX service, host status, pads (PRESENT) */
+    GCN_FRAME_HANDHELD_ADVANCE,  /* per-field handheld catch-up (PRESENT) */
+    GCN_FRAME_HANDHELD_DRAW,     /* simulation time submitting handheld frames (PRESENT) */
+    GCN_FRAME_HANDHELD_AUDIO,    /* handheld audio drain/mix/queue (PRESENT) */
     GCN_FRAME_PHASE_COUNT
 } GcnFramePhase;
+enum { GCN_FRAME_TOP_PHASE_COUNT = GCN_FRAME_LINK };
+static inline GcnFramePhase gcn_frame_parent(GcnFramePhase phase) {
+    switch(phase) {
+    case GCN_FRAME_LINK: case GCN_FRAME_LINK_ADVANCE: return GCN_FRAME_DEVICE;
+    case GCN_FRAME_FIELD_SERVICE: case GCN_FRAME_HANDHELD_ADVANCE:
+    case GCN_FRAME_HANDHELD_DRAW: case GCN_FRAME_HANDHELD_AUDIO: return GCN_FRAME_PRESENT;
+    default: return phase;
+    }
+}
 
 typedef enum GcnNativeResumeEvent {
     GCN_RESUME_THREAD_SAVE,
@@ -38,11 +57,50 @@ typedef enum GcnNativeResumeEvent {
  * - timeline.dropped_display_copies: copies the guest completed into a scanned
  *   framebuffer and then overwrote entirely before any scanout showed them.
  *   Only this counter (and the "dropped_frame" hitch event) records a lost frame. */
+/* Stage counters: cumulative uint64 values whose per-field deltas are
+ * published (X(name) order is the publication order). Ports are handheld
+ * Joy Bus ports 0-3. Every title publishes them; absent producers read 0. */
+#define GCN_FRAME_PORT_COUNTERS(X,p) \
+    X(link_transfers_##p) X(link_failures_##p) X(link_norep_latches_##p) \
+    X(link_norep_reads_##p) X(link_norep_clears_##p) \
+    X(gba_run_until_##p) X(gba_slices_##p) X(gba_passes_##p) X(gba_cycles_##p) \
+    X(gba_frames_##p) X(gba_native_frames_##p) X(gba_presents_##p)
+#define GCN_FRAME_STAGE_COUNTERS(X) \
+    GCN_FRAME_PORT_COUNTERS(X,0) GCN_FRAME_PORT_COUNTERS(X,1) \
+    GCN_FRAME_PORT_COUNTERS(X,2) GCN_FRAME_PORT_COUNTERS(X,3) \
+    X(gba_yield_returned) X(gba_yield_deadline) X(gba_yield_unsafe) X(gba_yield_instruction) \
+    X(gba_yield_irq_entry) X(gba_yield_irq_return) X(gba_yield_halt) \
+    X(gba_halted_skips) X(gba_halt_wakes) \
+    X(gba_presenter_ns) X(gba_gl_frames) X(gba_gl_vram_bytes) X(gba_gl_plane_bytes) X(gba_gl_draws) \
+    X(gba_instruction_ticks) X(gba_block_boundaries) X(gba_bus_calls) X(gba_device_runs) X(gba_scanlines) \
+    X(ppc_work_cycles) X(ppc_services) X(ppc_generated_services) \
+    X(ppc_skipped_cycles) X(ppc_idle_spins) X(ppc_idle_cycles) X(ppc_idle_ns) \
+    X(gx_palette_hits) X(gx_palette_conversions) X(gx_palette_convert_ns) X(gx_palette_create_ns) \
+    X(gx_palette_uncached) X(gx_palette_miss_no_identity) X(gx_palette_miss_new_object) \
+    X(gx_palette_miss_no_handle) X(gx_palette_miss_texture_data) X(gx_palette_miss_tlut_object) \
+    X(gx_palette_miss_tlut_data) \
+    X(gx_static_hits) X(gx_static_creates) X(gx_static_create_ns) X(gx_static_uncached) \
+    X(gx_static_miss_no_identity) X(gx_static_miss_new_object) X(gx_static_miss_no_handle) \
+    X(gx_static_miss_texture_data) X(gx_static_miss_tlut_attached) \
+    X(gx_dynamic_palette_conversions) X(gx_texture_upload_bytes) \
+    X(gx_eager_texture_copies) X(gx_owned_texture_copies) X(gx_copy_resolve_ns) X(gx_copy_segment_ns) \
+    X(gx_copy_wait_ns) X(gx_copy_encode_ns) X(gx_copy_write_ns) X(gx_owned_copy_capture_ns) \
+    X(gx_resident_texture_hits) X(gx_resident_texture_materializations) X(gx_resident_texture_incompatible)
+typedef struct GcnFrameStageCounters {
+#define GCN_FRAME_COUNTER_FIELD(name) uint64_t name;
+    GCN_FRAME_STAGE_COUNTERS(GCN_FRAME_COUNTER_FIELD)
+#undef GCN_FRAME_COUNTER_FIELD
+    /* Per hitch cause: summed span time and span count, every span, all
+     * threads (gcn_hitch_span_totals). Nested spans overlap. */
+    uint64_t span_ns[GCN_HITCH_CAUSE_COUNT], spans[GCN_HITCH_CAUSE_COUNT];
+} GcnFrameStageCounters;
+
 typedef struct GcnFrameWork {
     uint64_t fifo_bytes, draws, display_copies, texture_copies;
     uint64_t resident_materializations, gx_readback_ns, disc_io_ticks, audio_submit_ns;
     uint64_t native_resume[GCN_RESUME_EVENT_COUNT];
     uint64_t sampled_resumes, resume_sample_ns;
+    GcnFrameStageCounters stage;
 } GcnFrameWork;
 
 /* Guest ordering observations belong to the same field record as host costs.

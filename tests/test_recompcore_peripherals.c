@@ -5,6 +5,7 @@
 #endif
 #include <assert.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 static GcnNativePeripherals p;
 static CPUState cpu;
@@ -19,14 +20,24 @@ static void command(u32 op,u32 offset,u32 size,u32 target) {
     write_reg(0x10,size);write_reg(0x14,target);write_reg(0x18,size);
     write_reg(0x1C,size ? 3 : 1);
 }
-static void transfer(u32 channel,u8 op,u32 length) {
-    assert(gcn_native_peripherals_write(&p,&cpu,GCN_SI_BASE+GCN_SI_IOBUF,4,(u32)op<<24));
-    assert(gcn_native_peripherals_write(&p,&cpu,GCN_SI_BASE+GCN_SI_COMCSR,4,0x40000001u|(length<<8)|(channel<<1)));
-}
 static u32 si_read(u32 off) {
     u64 value;
     assert(gcn_native_peripherals_read(&p,GCN_SI_BASE+off,4,&value));
     return (u32)value;
+}
+/* A TSTART occupies the wire for its transfer time (si.h); the machine
+ * delivers that time through the SI deadline before the reply is read. */
+static u64 si_now;
+static void transfer(u32 channel,u8 op,u32 length) {
+    assert(gcn_native_peripherals_write(&p,&cpu,GCN_SI_BASE+GCN_SI_IOBUF,4,(u32)op<<24));
+    assert(gcn_native_peripherals_write(&p,&cpu,GCN_SI_BASE+GCN_SI_COMCSR,4,0x40000001u|(length<<8)|(channel<<1)));
+    const u64 wait=gcn_native_peripherals_si_deadline(&p,si_now);
+    if(wait!=UINT64_MAX) {
+        assert(si_read(GCN_SI_COMCSR)&GCN_SI_CSR_TSTART);
+        while((si_now=si_now+gcn_native_peripherals_si_deadline(&p,si_now)),gcn_native_peripherals_si_advance(&p,si_now),
+              gcn_native_peripherals_si_deadline(&p,si_now)!=UINT64_MAX) {}
+    }
+    assert(!(si_read(GCN_SI_COMCSR)&GCN_SI_CSR_TSTART));
 }
 int main(int argc,char** argv) {
     assert(argc==2 && cpu_init(&cpu));

@@ -623,6 +623,33 @@ static void function_ui_view(DrNativeCpu* native,float scale,float anchor) {
 #endif
 }
 
+void dr_native_handheld_begin(DrNativeCpu* cpu,u32 port) {
+#ifdef GCNLLR_GBA_LINK
+    GcnNativeMachine* m=cpu->host;
+    gba_host_begin_objects(m->handhelds,port);
+#else
+    (void)cpu;(void)port;
+#endif
+}
+
+void dr_native_handheld_object(DrNativeCpu* cpu,u32 port,int x,int y,u32 bank,u32 frame,u32 parts,u32 priority) {
+#ifdef GCNLLR_GBA_LINK
+    GcnNativeMachine* m=cpu->host;
+    gba_host_add_object(m->handhelds,port,x,y,bank,frame,parts,priority);
+#else
+    (void)cpu;(void)port;(void)x;(void)y;(void)bank;(void)frame;(void)parts;(void)priority;
+#endif
+}
+
+void dr_native_handheld_end(DrNativeCpu* cpu,u32 port) {
+#ifdef GCNLLR_GBA_LINK
+    GcnNativeMachine* m=cpu->host;
+    gba_host_end_objects(m->handhelds,port);
+#else
+    (void)cpu;(void)port;
+#endif
+}
+
 u32 dr_native_ui_view_begin(DrNativeCpu* native,float pixel_aspect,float anchor) {
     GcnNativeMachine* m=native->host;
     if(pixel_aspect==1.f && !m->ui_view_depth)return UINT32_MAX;
@@ -659,7 +686,7 @@ bool dr_native_netplay_view_framing(DrNativeCpu* native,float scale,float anchor
 #endif
 }
 
-#ifdef GCNLLR_RECOMP_NETPLAY
+#ifdef GCNLLR_NETPLAY_VIEW_ENTRY
 static u32 netplay_read_word(void* context,u32 address) {
     const GcnNativeMachine* m=context;
     const u32 offset=address-0x80000000u;
@@ -733,7 +760,7 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
         return;
     }
 #endif
-#ifdef GCNLLR_RECOMP_NETPLAY
+#ifdef GCNLLR_NETPLAY_VIEW_ENTRY
     if(pc==GCNLLR_NETPLAY_VIEW_ENTRY && gcn_netplay_active(&m->netplay)) {
         m->netplay_view=gcn_netplay_title_view(&m->netplay,netplay_read_word,m,
                                                native->gpr[3],native->gpr[4]);
@@ -756,7 +783,7 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
         session_title_tick(m);
         if(m->failed || m->quit)function_leave(m);
     }
-#ifdef GCNLLR_RECOMP_NETPLAY
+#if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_NETPLAY_FIELD_INPUT)
     if(gcn_netplay_active(&m->netplay)) {
         /* A title-side input boundary runs outside the nested VI/SI device
          * callbacks, so peer waits can service the window and debugger. */
@@ -781,6 +808,7 @@ static u64 function_deadline_after(DrNativeCpu* native,u64 remaining) {
 static void function_service(DrNativeCpu* native, u32 pc) {
     GcnNativeMachine* m=native->host;
     GCN_DEV(++m->dev_function_services);
+    ++m->function_services;++m->function_service_serial;
     m->cpu->pc=pc;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
     if((m->cpu->msr&PPC_MSR_EE) && (m->clock_registers.decrementer_pending ||
@@ -796,6 +824,61 @@ static void function_service(DrNativeCpu* native, u32 pc) {
     function_check_code(native,pc);
     const u64 next=machine_device_deadline(m);
     native->deadline=function_deadline_after(native,next);
+}
+
+/* Skip whole iterations only for a proven, read-only MEM1 poll:
+ * lwz rD,d(rA) / cmplwi or cmpwi rD,0 / beq -8. The branch already
+ * took the loop edge. Revalidate the instructions and live word after
+ * each service (including interrupts and mod writes). The generated body
+ * performs the final load, comparison and deadline-crossing branch. */
+static void function_poll_wait(DrNativeCpu* native,u32 pc) {
+    GcnNativeMachine* m=native->host;
+    if(native->resume || native->deadline<=native->work ||
+       native->deadline-native->work<=3 || (pc&3))return;
+    // A speculative poll must never materialize producer data or bypass
+    // an observed byte, an alias override or a device callback.
+    const u8* code=dr_native_mem1(native,pc,12);
+    if(!code)return;
+    const u32 load=dr_native_read_be(code,4),cmp=dr_native_read_be(code+4,4);
+    const u32 rd=(load>>21)&31u,ra=(load>>16)&31u;
+    if((load>>26)!=32 || !ra || ra==rd ||
+       (cmp&~0x04000000u)!=(0x28000000u|(rd<<16)) ||
+       dr_native_read_be(code+8,4)!=0x4182fff8u)return;
+    const u32 base=ra<14 ? native->gpr[ra] : native->nonvolatile_gpr[ra-14];
+    const u32 address=base+(u32)(int16_t)load;
+    if(address&3u)return;
+    const u8* word=dr_native_mem1(native,address,4);
+    if(!word || dr_native_read_be(word,4)!=0)return;
+    const u64 skip=(native->deadline-native->work-1)/3*3;
+    native->work+=skip;
+    m->function_idle.skipped+=skip;
+}
+
+/* Repeated register snapshots estimate idle time for diagnostics only.
+ * They are never sufficient to authorize skipping a guest instruction. */
+static void function_service_generated(DrNativeCpu* native,u32 pc) {
+    GcnNativeMachine* m=native->host;
+    ++m->function_generated_services;
+    GcnIdleSpin* idle=&m->function_idle;
+    u32 regs[36];
+    memcpy(regs,native->gpr,18u*sizeof(u32));
+    memcpy(regs+18,native->nonvolatile_gpr,18u*sizeof(u32));
+    _Static_assert(offsetof(DrNativeCpu,xer)==offsetof(DrNativeCpu,gpr)+17u*sizeof(u32),"gpr/cr/lr/ctr/xer layout");
+    if(idle->armed && idle->pc==pc && idle->exit_serial==m->function_service_serial &&
+       idle->msr==m->cpu->msr && native->work>=idle->exit_work && !memcmp(idle->regs,regs,sizeof(regs))) {
+        ++idle->spins;
+        idle->cycles+=native->work-idle->exit_work;
+        idle->ticks+=gcn_frame_now()-idle->exit_ticks;
+    }
+    idle->armed=false;
+    function_service(native,pc);
+    idle->armed=true;idle->pc=pc;idle->msr=m->cpu->msr;
+    idle->exit_serial=m->function_service_serial;
+    memcpy(idle->regs,native->gpr,18u*sizeof(u32));
+    memcpy(idle->regs+18,native->nonvolatile_gpr,18u*sizeof(u32));
+    function_poll_wait(native,pc);
+    idle->exit_work=native->work;
+    idle->exit_ticks=gcn_frame_now();
 }
 
 static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
@@ -1216,7 +1299,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     m->function_entries=linked;
     /* Producer-owned ranges stay live until the CPU exits. A sample outside
      * the ranges can use backing RAM without dispatching through GX. */
-    m->function_cpu=(DrNativeCpu){.linked=linked,.service=function_service,
+    m->function_cpu=(DrNativeCpu){.linked=linked,.service=function_service_generated,
         .mem1=m->cpu->ram,
         .mem1_size=g_ppc_guest_aliases_overlap_mem1 ? 0u : m->cpu->ram_size,
         .memory_pages=gcnllr_memory_pages,
@@ -1238,7 +1321,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 #ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
     if(m->pixel_aspect_address)m->function_cpu.observe_entry=function_observe_entry;
 #endif
-#ifdef GCNLLR_RECOMP_NETPLAY
+#if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_NETPLAY_FIELD_INPUT)
     if(gcn_netplay_active(&m->netplay))m->function_cpu.observe_entry=function_observe_entry;
 #endif
     if(m->session_tick_p)m->function_cpu.observe_entry=function_observe_entry;
@@ -1296,6 +1379,10 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 
 static void function_cpu_close(GcnNativeMachine* m) {
     const GcnNativeRelStats rel=gcn_native_rel_stats(m->function_rels);
+    fprintf(stderr,"[system-function-idle] services=%llu generated=%llu idle-spins=%llu idle-cycles=%llu work-cycles=%llu skipped-cycles=%llu idle-ms=%.3f\n",
+            (unsigned long long)m->function_services,(unsigned long long)m->function_generated_services,
+            (unsigned long long)m->function_idle.spins,(unsigned long long)m->function_idle.cycles,
+            (unsigned long long)m->function_cpu.work,(unsigned long long)m->function_idle.skipped,gcn_frame_ns(&m->frame_cost,m->function_idle.ticks)/1e6);
     fprintf(stderr,"[system-function-clock] service=%llu read=%llu write=%llu gather=%llu system=%llu replay=%llu shutdown=%llu\n",
             (unsigned long long)m->function_clock_commits[NATIVE_TIME_SERVICE],
             (unsigned long long)m->function_clock_commits[NATIVE_TIME_READ],

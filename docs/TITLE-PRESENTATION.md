@@ -6,8 +6,10 @@ The shared launcher reads optional `application` defaults from the title profile
 | --- | --- | --- |
 | `native_fps` | Game's native cadence and the native presentation choice | 30 |
 | `internal_scale` | Initial internal rendering scale, 1 through 4 | 2 |
-| `interpolation_fps` | Initial presentation choice: native, 60 or 120 | 60 |
+| `interpolation_fps` | Native cadence, 60, 120 or `"display"` | 60 |
 
+The **Display refresh** setting resolves the primary monitor's current
+refresh rate on Play, up to 360 Hz, with a 60 Hz fallback.
 Only rates above the declared native cadence request the existing shared
 interpolator. Native and Off both disable generated frames. The launcher omits
 duplicate or lower-rate interpolation choices. These are presentation settings;
@@ -28,6 +30,43 @@ For a 60 fps title starting at native resolution with 120 fps presentation:
 `widescreen: false` hides the widescreen mod and keeps the original aspect path.
 Declare widescreen support only when the title supplies its framing data/hooks.
 No launcher or presentation implementation belongs in the title repository.
+
+For titles with `build.gba_link`, set `application.handheld_widescreen` to
+`true` to expose an independent Handheld widescreen mod. When both are
+supported the console control is named Main screen widescreen. Each mod
+defaults to Fit to screen and remembers its own choice of Fit to screen,
+16:9, 21:9 or 32:9 even while disabled. Off uses the original framing.
+
+The single handheld setting applies to every linked display. Fit to screen
+uses each drawable's pixel dimensions independently and retains the full
+native 240 by 160 area in narrower windows. The handheld renderer consumes
+the frame's original raster inputs, including each row's registers and
+tile data, at the expanded width. These dimensions belong to presentation
+and do not change the client program or the console clock.
+
+An embedded client with a fixed status layer can declare
+`"hud": {"background": 0, "top_rows": 32}` under `build.gba_link`.
+The optional `build.gba_link.hud` describes a single background (0 through
+3). The upper strip (1 through 160 scanlines) splits at the native midpoint
+and anchors to the left and right edges. Remaining rows of this layer stay
+centered. The layer appears only once even when the window is wider than
+its tilemap. Other backgrounds retain their own scrolling coordinates.
+Off and native-width windows keep the original geometry.
+
+For contiguous 512-pixel text maps, list the scrolling world layers in
+`build.gba_link.camera_backgrounds`. The presentation camera keeps those
+layers and sprites together and anchors at map edges. The two hardware
+pages form one map. Empty columns can separate smaller interiors. A view
+wider than the full map continues the outer terrain tiles without duplicating
+sprites. Other layers, including prompts, stay on the native canvas.
+
+Linked titles can enable `application.netplay` without a split-screen draw
+hook. Recomp Net synchronizes the assigned seats at the same field boundary
+used for local handheld input. The host chooses **Only my GBA** (default)
+or **All GBAs** in the lobby. The match identity includes the rule and the
+linked runtime libraries. Every peer still runs all handhelds and shares
+the main screen. Local aspect preferences and window positions stay local.
+
 
 Function-native titles needing no custom hook bodies may omit `build.hooks`.
 The shared generator still consumes their symbols, native binding declarations

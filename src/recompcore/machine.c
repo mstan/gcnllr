@@ -44,6 +44,7 @@
 #include "session_replay.h"
 #ifdef GCNLLR_GBA_LINK
 #include "gba_host.h"
+#include "link_events.h"
 #endif
 /* Function-native builds define this from their generation selection. Other
  * native paths count every retired instruction. */
@@ -81,6 +82,16 @@ typedef enum {
 } GcnNativeTimeOrigin;
 #endif
 
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+/* Idle-spin observation at generated deadline services (function_cpu.inc). */
+typedef struct GcnIdleSpin {
+    u64 spins,cycles,ticks,skipped;
+    u64 exit_work,exit_serial,exit_ticks;
+    u32 pc,msr,regs[36];
+    bool armed;
+} GcnIdleSpin;
+#endif
+
 typedef struct GcnNativeMachine {
     /* Generated firmware/apploader bodies use this shared first-member
      * contract through CPUState.external_user_data, including DLL views. */
@@ -96,6 +107,10 @@ typedef struct GcnNativeMachine {
     GcnNativePeripherals peripherals;
 #ifdef GCNLLR_GBA_LINK
     GbaHost* handhelds;
+    u32 blocked_local_ports; /* Unused handheld ports must not turn into pads. */
+    /* Always-on Joy Bus record (recompcore_link_events.h). */
+    GcnLinkEvents link_events;
+    bool handheld_in_transfer;
 #endif
     GcnNativeGraphics graphics;
     GcnMemoryWatch* memory_watch;
@@ -143,6 +158,9 @@ typedef struct GcnNativeMachine {
     u64 function_debug_field;
     u64 function_waits;
     u64 function_clock_commits[NATIVE_TIME_COUNT];
+    /* Always-on service and idle-spin observation (function_service_generated). */
+    u64 function_services,function_generated_services,function_service_serial;
+    GcnIdleSpin function_idle;
     bool function_running;
     bool function_code_dirty,function_fallback_requested;
     bool function_replay;
@@ -323,6 +341,7 @@ static u64 device_deadline(void* user,u64 cursor) {
     u64 distance=gcn_vi_deadline_distance(&m->video,cursor);
     const u64 audio=gcn_native_audio_deadline(m->native_audio);if(audio<distance)distance=audio;
     const u64 disc=gcn_native_peripherals_deadline(&m->peripherals,cursor);if(disc<distance)distance=disc;
+    const u64 serial=gcn_native_peripherals_si_deadline(&m->peripherals,cursor);if(serial<distance)distance=serial;
     if(gcn_native_graphics_service_needed(&m->graphics)) {
         const u64 gpu=m->graphics.elapsed<12288u?12288u-m->graphics.elapsed:1u;
         if(gpu<distance)distance=gpu;
@@ -445,8 +464,12 @@ static bool firmware_service_fifo(void* user,CPUState* cpu,const u8* bytes,u32 s
     module_gather_bytes(bytes,size);return !m->failed;
 }
 #endif
+#ifdef GCNLLR_GBA_LINK
+static void handheld_report(GcnNativeMachine*);
+#endif
 static void machine_cpu_free(GcnNativeMachine* m) {
 #ifdef GCNLLR_GBA_LINK
+    handheld_report(m);
     gba_host_destroy(m->handhelds);
     m->handhelds=NULL;
 #endif
@@ -557,9 +580,19 @@ static void host_pads_into(GcnNativeMachine* m,GcnSessionInput* input) {
 #ifdef GCNLLR_GBA_LINK
 #include "../gba/link.inc"
 #endif
+#ifdef GCNLLR_NETPLAY_FIELD_INPUT
+static void netplay_pads(GcnNativeMachine* m);
+#endif
 static void apply_host_pads(GcnNativeMachine* m) {
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&m->netplay))return;
+    if(gcn_netplay_active(&m->netplay)) {
+#ifdef GCNLLR_NETPLAY_FIELD_INPUT
+        // Linked input is consumed by the handhelds every field, even
+        // while the title is not polling GameCube controllers.
+        if(m->title_entered && !m->failed && !m->quit)netplay_pads(m);
+#endif
+        return;
+    }
 #endif
     GcnSessionInput input=m->admitted;
     host_pads_into(m,&input);
@@ -572,7 +605,10 @@ static void netplay_pump_host(GcnNativeMachine* m) {
     m->failed|=m->host_graphics.failed;
     m->quit|=m->host_graphics.quit;
 #ifdef GCNLLR_NATIVE_DEBUG
-    if(m->debug) {
+    // A field-input wait runs inside device service. Debug state reads
+    // require a device barrier, so leave requests queued until the next
+    // outer debug pump. Keep servicing the renderer and network here.
+    if(m->debug && !m->scheduler.servicing && !m->domains.active) {
         gcn_native_debug_pump(m->debug);
         m->quit|=gcn_native_debug_quit(m->debug);
     }
@@ -623,11 +659,15 @@ static void netplay_pads(GcnNativeMachine* m) {
     if(admission==GCN_NETPLAY_PEER_LEFT)m->quit=true;
     else if(admission<0)m->failed=true;
     if(admission!=1)return;
-    /* Seats enter at the title tick (P). Session playback supplies them. */
+    /* Playback supplies all seats at this same admission boundary. */
     GcnSessionInput input=m->admitted;
     for(u32 slot=0;slot<net->count;slot++)
         session_set_port(&input,net->ports[slot],&net->pads[slot],false);
+#ifdef GCNLLR_NETPLAY_FIELD_INPUT
+    admit_pads(m,'F',&input);
+#else
     admit_pads(m,'P',&input);
+#endif
     gcn_netplay_advance(net);
 }
 #endif
@@ -835,6 +875,7 @@ static bool field_scanout_visible(const GcnNativeMachine* m) {
  * when the boundary also presented. Only XFB sampling and the host present
  * move to the active-video scanout below. */
 static void field_service(GcnNativeMachine* m) {
+    const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_FIELD_SERVICE);
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
         if(!gcn_native_graphics_service_display(&m->graphics))m->failed=true;
@@ -846,6 +887,42 @@ static void field_service(GcnNativeMachine* m) {
          * hidden firmware fields. Only the host scanout is skipped. */
         if(!gcn_native_graphics_drain(&m->graphics))m->failed=true;
     }
+    gcn_frame_phase(&m->frame_cost,previous);
+}
+
+/* Cumulative stage counters for the frame ring (published per field). */
+static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
+    const GcnllrNativeGxStatus* gx=&m->host_graphics;
+    s->gx_palette_hits=gx->palette_hits;s->gx_palette_conversions=gx->palette_conversions;
+    s->gx_palette_convert_ns=gx->palette_convert_ns;s->gx_palette_create_ns=gx->palette_create_ns;
+    s->gx_palette_uncached=gx->palette_uncached;
+    s->gx_palette_miss_no_identity=gx->palette_misses[0];s->gx_palette_miss_new_object=gx->palette_misses[1];
+    s->gx_palette_miss_no_handle=gx->palette_misses[2];s->gx_palette_miss_texture_data=gx->palette_misses[3];
+    s->gx_palette_miss_tlut_object=gx->palette_misses[4];s->gx_palette_miss_tlut_data=gx->palette_misses[5];
+    s->gx_static_hits=gx->static_texture_hits;s->gx_static_creates=gx->static_texture_creates;
+    s->gx_static_create_ns=gx->static_texture_create_ns;s->gx_static_uncached=gx->static_texture_uncached;
+    s->gx_static_miss_no_identity=gx->static_texture_misses[0];s->gx_static_miss_new_object=gx->static_texture_misses[1];
+    s->gx_static_miss_no_handle=gx->static_texture_misses[2];s->gx_static_miss_texture_data=gx->static_texture_misses[3];
+    s->gx_static_miss_tlut_attached=gx->static_texture_misses[4];
+    s->gx_dynamic_palette_conversions=gx->dynamic_palette_conversions;s->gx_texture_upload_bytes=gx->texture_upload_bytes;
+    s->gx_eager_texture_copies=gx->eager_texture_copies;s->gx_owned_texture_copies=gx->owned_texture_copies;
+    s->gx_copy_resolve_ns=gx->copy_resolve_ns;s->gx_copy_segment_ns=gx->copy_segment_ns;
+    s->gx_copy_wait_ns=gx->copy_wait_ns;s->gx_copy_encode_ns=gx->copy_encode_ns;
+    s->gx_copy_write_ns=gx->copy_write_ns;s->gx_owned_copy_capture_ns=gx->owned_copy_capture_ns;
+    s->gx_resident_texture_hits=gx->resident_texture_hits;
+    s->gx_resident_texture_materializations=gx->resident_texture_materializations;
+    s->gx_resident_texture_incompatible=gx->resident_texture_incompatible;
+#ifdef GCNLLR_GBA_LINK
+    handheld_counters(m,s);
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    s->ppc_work_cycles=m->function_cpu.work;
+    s->ppc_services=m->function_services;s->ppc_generated_services=m->function_generated_services;
+    s->ppc_skipped_cycles=m->function_idle.skipped;
+    s->ppc_idle_spins=m->function_idle.spins;s->ppc_idle_cycles=m->function_idle.cycles;
+    s->ppc_idle_ns=gcn_frame_ns(&m->frame_cost,m->function_idle.ticks);
+#endif
+    (void)gcn_hitch_span_totals(s->span_ns,s->spans,GCN_HITCH_CAUSE_COUNT);
 }
 
 /* retrace: also perform the boundary service first (a checkpoint load
@@ -863,7 +940,7 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
     }
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
-#ifdef GCNLLR_RECOMP_NETPLAY
+#if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_NETPLAY_FIELD_INPUT)
         if(gcn_netplay_active(&m->netplay)) {
             const GcnNetplayView view=gcn_vi_get_field_count()-m->netplay_view_field<=3u
                 ? m->netplay_view:(GcnNetplayView){0,0,1,1,0};
@@ -959,11 +1036,13 @@ static void field_present(void* user,double seconds) {
     /* Preserve the established input sampling boundary. Only framebuffer
      * observation moves past the register-defined vertical blanking region. */
     if(m->graphics.renderer) {
+        const GcnFramePhase service_previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_FIELD_SERVICE);
         field_service(m);
         m->graphics.renderer->status(&m->host_graphics);
         m->failed|=m->host_graphics.failed;
         m->quit|=m->host_graphics.quit;
         if(!m->skip_bios || m->title_entered)apply_host_pads(m);
+        gcn_frame_phase(&m->frame_cost,service_previous);
 #ifdef GCNLLR_GBA_LINK
         if(m->handhelds && !m->failed && !m->quit)handheld_field(m);
 #endif
@@ -988,6 +1067,7 @@ static void field_present(void* user,double seconds) {
     work.sampled_resumes=m->function_resume_samples;
     work.resume_sample_ns=gcn_frame_ns(&m->frame_cost,m->function_resume_ticks);
 #endif
+    stage_counters(m,&work.stage);
     gcn_frame_publish(&m->frame_cost,gcn_vi_get_field_count(),m->graphics.xfb_generation,work);
     // Dropped frames are classified where copies complete and VI scans out
     // (gcn_frame_display_copy/_scanout), not from per-field copy counts.
@@ -1015,16 +1095,21 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
     s->dispatches=m->native_dispatches;s->cycles=m->clock.absolute_cycles;s->fields=gcn_vi_get_field_count();
 #ifdef GCNLLR_GBA_LINK
     GbaHostStatus status;
-    for(unsigned i=0;i<4 && gba_host_status(m->handhelds,i,&status);++i) {
-        s->handheld_count=i+1;
-        s->handheld[i].frames=status.frames;
-        s->handheld[i].transfers=status.transfers;
-        s->handheld[i].phase=status.phase;
-        s->handheld[i].received=status.received;
-        s->handheld[i].pc=status.pc;
-        s->handheld[i].buttons=status.buttons;
-        s->handheld[i].command=status.command;
-        s->handheld[i].failures=status.failures;
+    memset(&status,0,sizeof(status));
+    status.size=sizeof(status);
+    s->handheld_count=0;
+    for(unsigned i=0;m->handhelds && i<4;++i) {
+        if(!gba_host_status(m->handhelds,i,&status))continue;
+        const unsigned j=s->handheld_count++;
+        s->handheld[j].port=i;
+        s->handheld[j].frames=status.frames;
+        s->handheld[j].transfers=status.transfers;
+        s->handheld[j].phase=status.phase;
+        s->handheld[j].received=status.received;
+        s->handheld[j].pc=status.pc;
+        s->handheld[j].buttons=status.buttons;
+        s->handheld[j].command=status.command;
+        s->handheld[j].failures=status.failures;
     }
 #endif
     s->misses=m->native_misses;s->cpu_interpreter_instructions=m->fallback.instructions;
@@ -1236,6 +1321,7 @@ static bool advance_devices(void* user,u64 cycles) {
     if(!gcn_native_graphics_advance(&m->graphics,cycles))m->failed=true;
     if(!gcn_native_peripherals_advance(&m->peripherals,m->cpu,m->clock.absolute_cycles) ||
        !gcn_recompcore_firmware_flush(m->firmware,m->clock.absolute_cycles,false))m->failed=true;
+    gcn_native_peripherals_si_advance(&m->peripherals,m->clock.absolute_cycles);
     peripheral_irqs(m);
     gcn_vi_tick(m->clock.absolute_cycles);
     return !m->failed;
@@ -1256,7 +1342,10 @@ static bool domain_advance(void* user,u32 domain,u64 elapsed,u64 now) {
            gcn_recompcore_firmware_flush(m->firmware,now,false);
         peripheral_irqs(m);break;
     case GCN_DOMAIN_VIDEO:
-        /* Field presentation brings its own audio and GX dependencies. */
+        /* SI registers live in this domain: transfer points first, at their
+         * own wire-time cycles, then the beam (polls, field callbacks). Field
+         * presentation brings its own audio and GX dependencies. */
+        gcn_native_peripherals_si_advance(&m->peripherals,now);peripheral_irqs(m);
         gcn_vi_tick(now);ok=!m->failed;break;
     }
     gcn_frame_phase(&m->frame_cost,previous);
@@ -1279,7 +1368,11 @@ static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
         const u64 disc=gcn_native_peripherals_deadline(&m->peripherals,cursor);
         return disc<firmware ? disc:firmware;
     }
-    case GCN_DOMAIN_VIDEO:return gcn_vi_deadline_distance(&m->video,cursor);
+    case GCN_DOMAIN_VIDEO: {
+        const u64 beam=gcn_vi_deadline_distance(&m->video,cursor);
+        const u64 serial=gcn_native_peripherals_si_deadline(&m->peripherals,cursor);
+        return serial<beam ? serial:beam;
+    }
     default:return 1;
     }
 }
@@ -1720,9 +1813,17 @@ static void write_session_record(const GcnNativeMachine* m,const char* name,Sess
 #endif
     if(!replaced) {remove(pending);fprintf(stderr,"[system-records] cannot publish %s\n",path);}
 }
+#ifdef GCNLLR_GBA_LINK
+static int write_link_record(FILE* file,const GcnNativeMachine* m) {
+    return gcn_link_dump(file,&m->link_events);
+}
+#endif
 static void write_session_records(const GcnNativeMachine* m) {
     write_session_record(m,"hitches.json",write_hitch_record);
     write_session_record(m,"frame-costs.json",write_frame_cost_record);
+#ifdef GCNLLR_GBA_LINK
+    if(m->link_events.ports)write_session_record(m,"link-events.json",write_link_record);
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -2104,8 +2205,30 @@ int main(int argc, char** argv) {
 #endif
     }
 #ifdef GCNLLR_GBA_LINK
-    if(disc) {
-        machine.handhelds=gba_host_create(GCNLLR_GBA_PORTS,GCNLLR_GBA_ID,hidden,muted);
+    const unsigned all_ports=(1u<<GCNLLR_GBA_PORTS)-1u;
+    unsigned port_mask=all_ports;
+    const char* local_ports=getenv("GCNLLR_HANDHELD_MASK");
+    if(disc && !session_netplay && local_ports && *local_ports) {
+        if(!strcmp(local_ports,"pad")) {
+            port_mask=0;
+            machine.blocked_local_ports=~1u;
+        } else {
+            char* end=NULL;
+            unsigned long selected=strtoul(local_ports,&end,10);
+            if(!*end && selected<=all_ports) {
+                port_mask=(unsigned)selected;
+                machine.blocked_local_ports=~port_mask;
+            }
+        }
+    }
+    if(disc && port_mask) {
+        /* A handheld library built from other declarations is refused before use. */
+        if(gba_host_abi_version()!=GBA_HOST_ABI_VERSION) {
+            fprintf(stderr,"[handheld] library ABI %u does not match this build (%u)\n",
+                    (unsigned)gba_host_abi_version(),(unsigned)GBA_HOST_ABI_VERSION);
+            machine.handhelds=NULL;
+        } else
+            machine.handhelds=gba_host_create_ports(port_mask,GCNLLR_GBA_ID,hidden,muted);
         if(!machine.handhelds) {
             audio_stop(&machine);
             gcn_native_graphics_stop(&machine.graphics);
@@ -2114,7 +2237,11 @@ int main(int argc, char** argv) {
             machine_cpu_free(&machine);
             return 2;
         }
-        machine.peripherals.devices=(GcnSiDevices){handheld_transfer,&machine,(1u<<GCNLLR_GBA_PORTS)-1};
+        machine.peripherals.devices=(GcnSiDevices){handheld_transfer,handheld_finish,&machine,port_mask};
+        machine.peripherals.link_observer=handheld_norep;machine.peripherals.link_observer_user=&machine;
+        for(unsigned i=0;i<GCN_LINK_PORTS;++i)
+            if(port_mask&(1u<<i))machine.link_events.ports=i+1;
+        gba_host_set_stage_observer(machine.handhelds,handheld_stage,&machine);
     }
 #endif
     gcn_mi_init(&machine.mi);
@@ -2220,6 +2347,9 @@ int main(int argc, char** argv) {
         dev_rings=(GcnDevRings){&machine.dev_counters,&machine.dev_exceptions,&machine.dev_misses,
             .native_instructions_collected=GCNLLR_NATIVE_INSTRUCTION_STATE};
         dc.dev_rings=&dev_rings;
+#ifdef GCNLLR_GBA_LINK
+        if(machine.link_events.ports)dc.link_events=&machine.link_events;
+#endif
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         gcn_native_debug_set_paused(machine.debug,start_paused);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
@@ -2480,6 +2610,7 @@ int main(int argc, char** argv) {
         (unsigned long long)machine.scheduler.deferred,(unsigned long long)machine.scheduler.failures,
         (unsigned long long)machine.scheduler.cursor,(unsigned long long)machine.clock.absolute_cycles);
 #endif
+    gcn_native_peripherals_si_report(&machine.peripherals,stderr);
     if(!gcn_recompcore_firmware_flush(machine.firmware,machine.clock.absolute_cycles,true))machine.failed=true;
     /* Retire earned DSP work before reporting terminal counters/success. */
     u64 audio_control=0;(void)gcn_native_audio_read(machine.native_audio,0xCC00500Au,2,&audio_control);

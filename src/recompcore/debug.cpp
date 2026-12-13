@@ -20,6 +20,7 @@
 #include "gcnllr/recompcore_debug.h"
 #include <gcnllr/hitch_ring.h>
 #include "gcnllr/native_ui_view.h"
+#include "link_events.h"
 #include <picojson.h>
 #include <algorithm>
 #include <array>
@@ -68,6 +69,55 @@ Value field_timeline(const GcnFieldTimeline& timeline) {
         result[names[kind]]=Value(Object{{"count",number(group.count)},{"events",Value(events)}});
     }
     return Value(result);
+}
+// Nonzero per-field stage counters, named as in frame-costs.json "stage".
+Value stage_counters(const GcnFrameStageCounters& stage) {
+    static constexpr const char* names[]={
+#define GCN_FRAME_COUNTER_NAME(name) #name,
+        GCN_FRAME_STAGE_COUNTERS(GCN_FRAME_COUNTER_NAME)
+#undef GCN_FRAME_COUNTER_NAME
+    };
+    static_assert(sizeof(names)/sizeof(*names)*sizeof(uint64_t)+2*GCN_HITCH_CAUSE_COUNT*sizeof(uint64_t)==
+                  sizeof(GcnFrameStageCounters),"every stage counter is named");
+    uint64_t values[sizeof(names)/sizeof(*names)];
+    std::memcpy(values,&stage,sizeof(values));
+    Object result;
+    for(size_t i=0;i<std::size(names);++i)if(values[i])result[names[i]]=number(values[i]);
+    for(u32 cause=0;cause<GCN_HITCH_CAUSE_COUNT;++cause) {
+        if(!stage.spans[cause])continue;
+        const std::string name=gcn_hitch_cause_name(cause);
+        result["span_"+name+"_ns"]=number(stage.span_ns[cause]);
+        result["span_"+name+"_count"]=number(stage.spans[cause]);
+    }
+    return Value(result);
+}
+Value link_event(const GcnLinkEvent& e) {
+    Object row{{"sequence",number(e.sequence)},
+        {"kind",Value(std::string(e.kind<GCN_LINK_EVENT_KIND_COUNT ? gcn_link_kind_names[e.kind] : "unknown"))},
+        {"field",number(e.field)},{"guest_cycle",number(e.guest_cycle)}};
+    if(e.kind==GCN_LINK_EVENT_TRANSFER || e.kind==GCN_LINK_EVENT_RUN) {
+        row["gba_cycle"]=number(e.gba_cycle);row["gap_cycles"]=number(e.gap_cycles);
+        row["command"]=number(e.command);row["tx"]=number(e.tx);row["rx"]=number(e.rx);
+        row["phase_before"]=number(e.phase_before);row["phase_after"]=number(e.phase_after);
+        row["rcnt_before"]=number(e.rcnt_before);row["rcnt_after"]=number(e.rcnt_after);
+        row["joycnt_before"]=number(e.joycnt_before);row["joycnt_after"]=number(e.joycnt_after);
+        row["joystat_before"]=number(e.joystat_before);row["joystat_after"]=number(e.joystat_after);
+        row["ie"]=number(e.ie);row["if"]=number(e.if_reg);row["gba_pc"]=number(e.pc);
+        row["gba_cpsr"]=number(e.cpsr);row["gba_halted"]=number(e.halted);
+    }
+    if(e.kind==GCN_LINK_EVENT_TRANSFER) {
+        row["result"]=number(e.result);row["reason"]=Value(std::string(gcn_link_reason_name(e.reason)));
+        row["kept"]=number(e.kept);
+        picojson::array out,in;
+        for(unsigned i=0;i<5;++i){out.push_back(number(e.out[i]));in.push_back(number(e.in[i]));}
+        row["out"]=Value(out);row["in"]=Value(in);
+    } else if(e.kind==GCN_LINK_EVENT_RUN) {
+        row["run_count"]=number(e.run_count);row["run_last_field"]=number(e.run_last_field);
+        row["run_last_cycle"]=number(e.run_last_cycle);row["run_max_gap"]=number(e.run_max_gap);
+        row["run_commands"]=Value(Object{{"00",number(e.run_commands[0])},{"ff",number(e.run_commands[1])},
+            {"14",number(e.run_commands[2])},{"15",number(e.run_commands[3])},{"other",number(e.run_commands[4])}});
+    }
+    return Value(row);
 }
 Value native_resume_counts(const uint64_t (&counts)[GCN_RESUME_EVENT_COUNT]) {
     static constexpr const char* keys[]={"thread_saves","rfi_interrupt","self_saved",
@@ -264,7 +314,12 @@ struct GcnNativeDebug {
             if(begin<oldest)begin=oldest;
             static const char* keys[]={"host_ns","guest_ns","device_ns","gx_ns","gx_drain_ns",
                 "copy_ns","present_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns"};
-            static_assert(sizeof(keys)/sizeof(*keys)==GCN_FRAME_PHASE_COUNT);
+            static_assert(sizeof(keys)/sizeof(*keys)==GCN_FRAME_TOP_PHASE_COUNT);
+            static const char* split_keys[]={"host_ns","guest_cpu_ns","device_ns","gx_ns","gx_drain_ns",
+                "copy_ns","present_aurora_ns","audio_present_ns","debug_ns","pacing_ns","netplay_ns",
+                "link_ns","link_advance_ns","field_service_ns","handheld_advance_ns","handheld_draw_ns",
+                "handheld_audio_ns"};
+            static_assert(sizeof(split_keys)/sizeof(*split_keys)==GCN_FRAME_PHASE_COUNT);
             picojson::array samples;
             for(u64 field=begin;field && field<=last && field-begin<limit;field++) {
                 const auto& sample=ring->samples[field%GCN_FRAME_COST_CAPACITY];
@@ -282,8 +337,17 @@ struct GcnNativeDebug {
                     {"sampled_resumes",number(sample.work.sampled_resumes)},
                     {"resume_sample_ns",number(sample.work.resume_sample_ns)},
                     {"native_resume",native_resume_counts(sample.work.native_resume)}};
-                for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++)
-                    row[keys[phase]]=number(sample.phase_ns[phase]);
+                // Sub-phases fold into their parent so the eleven buckets
+                // keep their meaning; "split" lists every phase unfolded.
+                uint64_t top[GCN_FRAME_TOP_PHASE_COUNT]{};
+                Object split;
+                for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
+                    top[gcn_frame_parent(GcnFramePhase(phase))]+=sample.phase_ns[phase];
+                    split[split_keys[phase]]=number(sample.phase_ns[phase]);
+                }
+                for(unsigned phase=0;phase<GCN_FRAME_TOP_PHASE_COUNT;phase++)row[keys[phase]]=number(top[phase]);
+                row["split"]=Value(split);
+                row["stage"]=stage_counters(sample.work.stage);
                 if(config.dev_rings && config.dev_rings->counters) {
                     const auto& counted=config.dev_rings->counters->samples[field%GCN_FRAME_COST_CAPACITY];
                     if(counted.field==field)row["counters"]=dev_counters(counted.delta,
@@ -294,6 +358,47 @@ struct GcnNativeDebug {
             // gx_readback_ns is renderer telemetry. It may overlap machine phases.
             return {{"ok",Value(true)},{"first_available",number(oldest)},
                     {"last_available",number(last)},{"samples",Value(samples)}};
+        }
+        if(*cmd=="link_events") {
+            // Query the always-on Joy Bus record: one port, events after a
+            // sequence, plus its totals, failure episodes and pending window.
+            const auto* links=config.link_events;
+            if(!links)return error("link events unavailable");
+            u32 port=0,after=0,limit=128;
+            if(!uint_field(r,"port",GCN_LINK_PORTS-1,port,false) || !uint_field(r,"after",UINT32_MAX,after,false) ||
+               !uint_field(r,"limit",1024,limit,false) || !limit || port>=links->ports)
+                return error("invalid link event window");
+            const auto& p=links->port[port];
+            const u64 oldest=p.written>GCN_LINK_EVENT_CAPACITY ? p.written-GCN_LINK_EVENT_CAPACITY+1 : 1;
+            picojson::array events,episodes,pending,reasons;
+            for(u64 s=std::max<u64>(oldest,u64(after)+1);s<=p.written && events.size()<limit;++s)
+                events.push_back(link_event(p.events[(s-1)%GCN_LINK_EVENT_CAPACITY]));
+            const u64 first_episode=p.episode_count>GCN_LINK_EPISODE_CAPACITY ? p.episode_count-GCN_LINK_EPISODE_CAPACITY : 0;
+            for(u64 i=first_episode;i<p.episode_count;++i) {
+                const auto& ep=p.episodes[i%GCN_LINK_EPISODE_CAPACITY];
+                episodes.push_back(Value(Object{{"first_sequence",number(ep.first_sequence)},
+                    {"first_field",number(ep.first_field)},{"first_cycle",number(ep.first_cycle)},
+                    {"last_field",number(ep.last_field)},{"last_cycle",number(ep.last_cycle)},
+                    {"end_field",number(ep.end_field)},{"end_cycle",number(ep.end_cycle)},
+                    {"failures",number(ep.failures)},{"norep_reads",number(ep.norep_reads)},
+                    {"norep_clears",number(ep.norep_clears)},{"reasons",number(ep.reasons)},
+                    {"first_reason",Value(std::string(gcn_link_reason_name(ep.first_reason)))},
+                    {"first_command",number(ep.first_command)},{"phase",number(ep.phase)},
+                    {"open",Value(ep.open!=0)}}));
+            }
+            if(p.run_open)pending.push_back(link_event(p.run));
+            for(u32 i=0;i<p.recent_count;++i)
+                pending.push_back(link_event(p.recent[(p.recent_next+GCN_LINK_RECENT-p.recent_count+i)%GCN_LINK_RECENT]));
+            Object failure_reasons;
+            for(u32 reason=0;reason<GCN_LINK_REASON_SLOTS;++reason)
+                if(p.failure_reasons[reason])failure_reasons[gcn_link_reason_name(reason)]=number(p.failure_reasons[reason]);
+            return {{"ok",Value(true)},{"port",number(port)},{"written",number(p.written)},
+                {"first_available",number(p.written ? oldest : 0)},{"transfers",number(p.transfers)},
+                {"failures",number(p.failures)},{"norep_latches",number(p.norep_latches)},
+                {"norep_reads",number(p.norep_reads)},{"norep_clears",number(p.norep_clears)},
+                {"longest_failure_run",number(p.longest_failure_run)},{"episode_count",number(p.episode_count)},
+                {"failure_reasons",Value(failure_reasons)},{"episodes",Value(episodes)},
+                {"events",Value(events)},{"pending",Value(pending)}};
         }
         if(*cmd=="exception_events") {
             const auto* rings=config.dev_rings;
@@ -405,7 +510,7 @@ struct GcnNativeDebug {
                 picojson::array devices;
                 for(unsigned i=0;i<s.handheld_count;++i) {
                     const auto& h=s.handheld[i];
-                    devices.emplace_back(Object{{"phase",number(h.phase)},{"received",number(h.received)},
+                    devices.emplace_back(Object{{"port",number(h.port)},{"phase",number(h.phase)},{"received",number(h.received)},
                         {"frames",number(h.frames)},{"transfers",number(h.transfers)},{"pc",number(h.pc)},
                         {"buttons",number(h.buttons)},{"command",number(h.command)},{"failures",number(h.failures)}});
                 }

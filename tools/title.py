@@ -41,11 +41,18 @@ def main(argv=None):
     play.add_argument('--no-fit-to-screen',action='store_true')
     play.add_argument('--title-mod', action='append', default=[], help='Enable a declared title mod by ID')
     play.add_argument('--widescreen-aspect',choices=('fit','16:9','21:9','32:9'),default='fit')
+    ports=play.add_mutually_exclusive_group()
+    ports.add_argument('--handheld-mask',type=int,choices=range(16),help='Local GBA ports (bit 0 = Player 1)')
+    ports.add_argument('--solo-pad',action='store_const',dest='handheld_mask',const='pad',help='Standard controller on port 1 only')
+    play.add_argument('--handheld-scale',type=int,choices=(1,2,3,4),default=1)
+    play.add_argument('--handheld-interpolation',action='store_true')
+    play.add_argument('--handheld-aspect',choices=('off','fit','16:9','21:9','32:9'),default='fit')
     play.add_argument('--efb-scale',type=int)
     play.add_argument('--interpolation-fps',type=int,default=0)
     play.add_argument('--keyboard-mouse')
     play.add_argument('--cards',nargs=2)
     play.add_argument('--netplay',nargs=6)
+    play.add_argument('--netplay-handhelds',choices=('mine','all'))
     play.add_argument('--netplay-aspect',choices=('4:3','16:9','21:9','32:9'),default='16:9')
     play.add_argument('--no-recipe-seed',action='store_true',
         help='Start without the title graphics recipe seed (cold renderer cache checks)')
@@ -110,8 +117,9 @@ def main(argv=None):
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         title_mods=args.title_mod,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
-        keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,
-        widescreen_aspect=args.widescreen_aspect,netplay_aspect=args.netplay_aspect,
+        keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,netplay_handhelds=args.netplay_handhelds,
+        widescreen_aspect=args.widescreen_aspect,handheld_aspect=args.handheld_aspect,
+        handheld_mask=args.handheld_mask,handheld_scale=args.handheld_scale,handheld_interpolation=args.handheld_interpolation,netplay_aspect=args.netplay_aspect,
         recipe_seed=not args.no_recipe_seed)
 
 if __name__=='__main__':raise SystemExit(main())

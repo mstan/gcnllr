@@ -16,16 +16,31 @@ typedef struct GcnNativeDiscRead {
     u8 pending;
 } GcnNativeDiscRead;
 
+/* Host-only TSTART start-to-start spacing per SI channel, by the command of
+ * the previous transfer (0x14, 0x15, other): 1 us bins, last bin overflow.
+ * Observation only; never part of guest state. */
+enum {GCN_SI_SPACING_KINDS=3,GCN_SI_SPACING_BINS=2048};
+typedef struct GcnSiSpacing {
+    u64 last,starts,min[GCN_SI_SPACING_KINDS],count[GCN_SI_SPACING_KINDS];
+    u8 last_command,started;
+    u32 bins[GCN_SI_SPACING_KINDS][GCN_SI_SPACING_BINS];
+} GcnSiSpacing;
+
 typedef struct GcnNativePeripherals {
     DolDi di;
     GcnSi si;
 #ifdef GCNLLR_GBA_LINK
     GcnSiDevices devices;
+    /* Optional observer of NOREP latch transitions on device ports: kind is
+     * GcnLinkEventKind (latch, guest SISR read that saw it, W1C clear). */
+    void (*link_observer)(void* user,u32 port,u32 kind);
+    void* link_observer_user;
 #endif
     FILE* disc;
     struct GcnDiscPreparation* disc_preparation;
     u64 disc_size;
     u64 disc_reads, disc_bytes, disc_io_ticks, pad_transfers, pad_polls;
+    GcnSiSpacing si_spacing[GCN_SI_CHANNELS];
     u64 last_disc_offset;
     u32 last_disc_size;
     u32 drive_error;
@@ -59,6 +74,11 @@ bool gcn_native_peripherals_read(GcnNativePeripherals*, u32 address, u8 size, u6
 bool gcn_native_peripherals_write(GcnNativePeripherals*, CPUState*, u32 address, u8 size, u64 value);
 void gcn_native_peripherals_beam_poll(GcnNativePeripherals*,u32 halfline,int field);
 bool gcn_native_peripherals_si_pending(const GcnNativePeripherals*);
+/* SI transfer wire time (si.h): deliver the core clock, and the cycles to the
+ * next transfer point for the domain owning the SI registers. */
+void gcn_native_peripherals_si_advance(GcnNativePeripherals*,u64 now);
+u64 gcn_native_peripherals_si_deadline(const GcnNativePeripherals*,u64 now);
+void gcn_native_peripherals_si_report(const GcnNativePeripherals*,FILE*);
 #ifdef __cplusplus
 }
 #endif

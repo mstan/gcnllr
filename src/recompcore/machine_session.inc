@@ -95,6 +95,12 @@ static void session_stop_machine(GcnNativeMachine* m) {
 /* THE pad admission. Callers start from m->admitted, change the ports they
  * own and pass the complete four-port state. */
 static bool admit_pads(GcnNativeMachine* m,char tick,GcnSessionInput* input) {
+#ifdef GCNLLR_GBA_LINK
+    if(m->blocked_local_ports) {
+        for(u32 port=0;port<GCN_SI_CHANNELS;port++)
+            if(m->blocked_local_ports&(1u<<port))session_set_port(input,port,NULL,false);
+    }
+#endif
     if(gcn_session_active() &&
        !gcn_session_admit(tick,gcn_vi_get_field_count(),m->clock.absolute_cycles,input))
         session_stop_machine(m);
@@ -494,6 +500,14 @@ static u64 session_device_digest(const GcnNativeMachine* m) {
     const u32 control[]={si->poll,si->comcsr,si->sisr,si->exilk,(u32)si->irq_level,si->next_poll_halfline};
     gcn_session_digest_u32s(&b,control,sizeof(control)/sizeof(control[0]));
     gcn_session_digest_u8s(&b,si->iobuf,sizeof(si->iobuf));
+    /* The in-flight TSTART transfer is guest state (si.h wire time). */
+    const u64 transfer_time[]={si->now_cycles,si->xfer_start,si->xfer_turn,si->xfer_due};
+    gcn_session_digest_u64s(&b,transfer_time,sizeof(transfer_time)/sizeof(transfer_time[0]));
+    const u32 transfer[]={si->xfer_finish,si->xfer_tx,si->xfer_rx};
+    gcn_session_digest_u32s(&b,transfer,sizeof(transfer)/sizeof(transfer[0]));
+    const u8 transfer_state[]={si->xfer_stage,si->xfer_chan,si->xfer_device,si->xfer_result};
+    gcn_session_digest_u8s(&b,transfer_state,sizeof(transfer_state));
+    gcn_session_digest_u8s(&b,si->xfer_buf,sizeof(si->xfer_buf));
     for(u32 i=0;i<GCN_SI_CHANNELS;i++) {
         const GcnSiPadInput* in=i==0 ? &si->input : &si->other_inputs[i-1];
         const u8 pad[]={in->stick_x,in->stick_y,in->substick_x,in->substick_y,in->trigger_l,in->trigger_r};
@@ -776,7 +790,11 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
             netplay_args[6],netplay_blank ? 1u : 0u);
     lines[n++]=(GcnSessionHeaderLine){"NETPLAY",a->netplay,GCN_SESSION_REQUIRED,
         "different netplay seats, build identity or cold-start card"};
+#ifdef GCNLLR_NETPLAY_FIELD_INPUT
+    if(netplay_args && netplay_args[0])snprintf(a->tick,sizeof a->tick,"S F netplay");
+#else
     if(netplay_args && netplay_args[0])snprintf(a->tick,sizeof a->tick,"S P netplay");
+#endif
     else if(replay_pad_read)snprintf(a->tick,sizeof a->tick,"F P 0x%08X",replay_pad_read);
     else snprintf(a->tick,sizeof a->tick,"F");
     lines[n++]=(GcnSessionHeaderLine){"TICK",a->tick,GCN_SESSION_INFO,NULL};

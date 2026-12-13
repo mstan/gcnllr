@@ -21,6 +21,12 @@ void gcn_ui_view_latch(uint32_t mode,uint32_t width,uint32_t height);
  * Every returned token must be ended, including identity UINT32_MAX. */
 uint32_t dr_native_ui_view_begin(DrNativeCpu*,float pixel_aspect,float anchor);
 void dr_native_ui_view_end(DrNativeCpu*,uint32_t token);
+/* Optional presentation-only handheld objects. The EWRAM bank starts
+ * with a byte length and relative 16-bit offsets to packed OBJ triples. */
+void dr_native_handheld_begin(DrNativeCpu*,uint32_t port);
+void dr_native_handheld_object(DrNativeCpu*,uint32_t port,int x,int y,
+                               uint32_t bank,uint32_t frame,uint32_t parts,uint32_t priority);
+void dr_native_handheld_end(DrNativeCpu*,uint32_t port);
 #ifdef __cplusplus
 }
 #endif

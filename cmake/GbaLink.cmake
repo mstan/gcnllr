@@ -7,7 +7,7 @@ if(NOT GCNLLR_GBA_ROOT)
     include(FetchContent)
     FetchContent_Declare(gcnllr_gba
         GIT_REPOSITORY https://github.com/mstan/gbarecomp.git
-        GIT_TAG 744f78e208e994a10028643a38cec91f015c8382
+        GIT_TAG 9c1e8fb8f9ef8465ae458c6c108691f305a17471
         GIT_SUBMODULES external/arm-recomp-core
             external/shared-cores/recomp-audio-core external/shared-cores/recomp-input-core
             external/shared-cores/recomp-persistence-core external/shared-cores/recomp-mod-core
@@ -26,6 +26,14 @@ function(gcnllr_add_handhelds)
     add_subdirectory("${GCNLLR_GBA_ROOT}" "${CMAKE_BINARY_DIR}/handheld" EXCLUDE_FROM_ALL)
 endfunction()
 gcnllr_add_handhelds()
+if(GCNLLR_GBA_CAMERA_MASK)
+    target_compile_definitions(gbarecomp_host PRIVATE GBARECOMP_CAMERA_MASK=${GCNLLR_GBA_CAMERA_MASK})
+endif()
+if(GCNLLR_GBA_HUD_ROWS)
+    target_compile_definitions(gbarecomp_host PRIVATE
+        GBARECOMP_HUD_BACKGROUND=${GCNLLR_GBA_HUD_BACKGROUND}
+        GBARECOMP_HUD_ROWS=${GCNLLR_GBA_HUD_ROWS})
+endif()
 
 set(_licenses "${CMAKE_BINARY_DIR}/handheld-notices")
 foreach(_name IN ITEMS LICENSE THIRD_PARTY_ATTRIBUTION.md)

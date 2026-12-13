@@ -360,10 +360,77 @@ void gcn_native_peripherals_beam_poll(GcnNativePeripherals* p,u32 halfline,int f
 bool gcn_native_peripherals_si_pending(const GcnNativePeripherals* p) {
     return p->si.irq_level!=0;
 }
+#ifdef GCNLLR_GBA_LINK
+#include "gcnllr/recompcore_link_events.h"
+/* NOREP latch observation on device ports. Reads the latches only; the SI
+ * register file and its side effects are untouched. */
+static u32 device_norep(const GcnNativePeripherals* p) {
+    u32 latched=0;
+    for(u32 port=0;port<GCN_SI_CHANNELS && port<GCN_LINK_PORTS;++port)
+        if((p->devices.ports&(1u<<port)) && p->si.ch[port].norep)latched|=1u<<port;
+    return latched;
+}
+static void device_norep_changed(GcnNativePeripherals* p,u32 before,u32 after) {
+    if(!p->link_observer || before==after)return;
+    for(u32 port=0;port<GCN_LINK_PORTS;++port) {
+        const u32 bit=1u<<port;
+        if((after&bit) && !(before&bit))p->link_observer(p->link_observer_user,port,GCN_LINK_EVENT_NOREP_LATCH);
+        else if((before&bit) && !(after&bit))p->link_observer(p->link_observer_user,port,GCN_LINK_EVENT_NOREP_CLEAR);
+    }
+}
+#endif
+void gcn_native_peripherals_si_advance(GcnNativePeripherals* p,u64 now) {
+#ifdef GCNLLR_GBA_LINK
+    const u32 before=device_norep(p);
+    gcn_si_advance(&p->si,now,&p->devices);
+    device_norep_changed(p,before,device_norep(p));
+#else
+    gcn_si_advance(&p->si,now,NULL);
+#endif
+}
+u64 gcn_native_peripherals_si_deadline(const GcnNativePeripherals* p,u64 now) {
+    return gcn_si_deadline(&p->si,now);
+}
+static void si_spacing_start(GcnNativePeripherals* p) {
+    GcnSiSpacing* s=&p->si_spacing[p->si.xfer_chan];
+    const u64 start=p->si.xfer_start;
+    if(s->started && start>=s->last) {
+        const unsigned kind=s->last_command==0x14 ? 0:s->last_command==0x15 ? 1:2;
+        const u64 us=(start-s->last)/486u;
+        if(!s->count[kind] || us<s->min[kind])s->min[kind]=us;
+        s->count[kind]++;s->bins[kind][us<GCN_SI_SPACING_BINS-1 ? us:GCN_SI_SPACING_BINS-1]++;
+    }
+    s->started=1;s->last=start;s->last_command=p->si.xfer_buf[0];s->starts++;
+}
+void gcn_native_peripherals_si_report(const GcnNativePeripherals* p,FILE* out) {
+    static const char* const kinds[GCN_SI_SPACING_KINDS]={"after-0x14","after-0x15","after-other"};
+    for(u32 port=0;port<GCN_SI_CHANNELS;port++) {
+        const GcnSiSpacing* s=&p->si_spacing[port];
+        if(!s->starts)continue;
+        fprintf(out,"[system-si-spacing] port=%u starts=%llu",port,(unsigned long long)s->starts);
+        for(u32 k=0;k<GCN_SI_SPACING_KINDS;k++) {
+            if(!s->count[k])continue;
+            u64 seen=0;u32 median=0;
+            for(u32 b=0;b<GCN_SI_SPACING_BINS;b++)if((seen+=s->bins[k][b])*2>=s->count[k]){median=b;break;}
+            fprintf(out," %s(n=%llu min_us=%llu median_us=%u)",kinds[k],(unsigned long long)s->count[k],
+                    (unsigned long long)s->min[k],median);
+        }
+        fputc('\n',out);
+    }
+}
 bool gcn_native_peripherals_read(GcnNativePeripherals* p, u32 address, u8 size, u64* value) {
     if (dol_di_mmio_contains(address)) {*value=dol_di_mmio_read(&p->di,address,size);return true;}
     if (address>=GCN_SI_BASE && address<GCN_SI_BASE+GCN_SI_SIZE) {
-        *value=gcn_si_read(&p->si,NULL,address,size);return true;
+        *value=gcn_si_read(&p->si,NULL,address,size);
+#ifdef GCNLLR_GBA_LINK
+        /* A guest SISR read that observed NOREP on a device port. */
+        if(p->link_observer && address-GCN_SI_BASE==GCN_SI_SISR) {
+            const u32 latched=device_norep(p);
+            for(u32 port=0;port<GCN_LINK_PORTS;++port)
+                if(latched&(1u<<port))p->link_observer(p->link_observer_user,port,GCN_LINK_EVENT_NOREP_READ);
+        }
+#endif
+        return true;
     }
     return false;
 }
@@ -375,12 +442,16 @@ bool gcn_native_peripherals_write(GcnNativePeripherals* p, CPUState* cpu, u32 ad
     }
     if (address<GCN_SI_BASE || address>=GCN_SI_BASE+GCN_SI_SIZE) return false;
 #ifdef GCNLLR_GBA_LINK
+    const u32 norep_before=device_norep(p);
     gcn_si_write_devices(&p->si,address,(u32)value,size,&p->devices);
+    device_norep_changed(p,norep_before,device_norep(p));
 #else
     gcn_si_write(&p->si,cpu,address,(u32)value,size);
 #endif
-    if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART))
+    if(size==4 && address==GCN_SI_BASE+GCN_SI_COMCSR && (value&GCN_SI_CSR_TSTART)) {
         p->pad_transfers++;
+        if(p->si.xfer_stage==GCN_SI_XFER_REQUEST)si_spacing_start(p);
+    }
     return true;
 }
 
@@ -411,6 +482,14 @@ bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePerip
     GcnSi serial={0};
     memcpy(&serial,state->si,sizeof(state->si));
     if(serial.irq_level<0 || serial.irq_level>1)return false;
+    /* An in-flight transfer is guest state: TSTART is set exactly while one
+     * is pending, its points are ordered and its lengths are real. */
+    if(serial.xfer_stage>GCN_SI_XFER_REPLY || serial.xfer_chan>=GCN_SI_CHANNELS ||
+       serial.xfer_device>1u || serial.xfer_result>1u ||
+       (serial.xfer_stage!=GCN_SI_XFER_IDLE)!=((serial.comcsr&GCN_SI_CSR_TSTART)!=0))return false;
+    if(serial.xfer_stage!=GCN_SI_XFER_IDLE &&
+       (!serial.xfer_tx || serial.xfer_tx>128u || !serial.xfer_rx || serial.xfer_rx>128u ||
+        serial.xfer_start>serial.xfer_turn || serial.xfer_turn>serial.xfer_due))return false;
     for(unsigned port=0;port<GCN_SI_CHANNELS;port++) {
         const GcnSiChannel* channel=&serial.ch[port];
         if(channel->connected>1u || channel->rdst>1u || channel->norep>1u)return false;

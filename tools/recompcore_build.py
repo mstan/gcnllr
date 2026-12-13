@@ -501,7 +501,20 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
     configure.append('-DGCNLLR_GBA_LINK='+('ON' if gba_link else 'OFF'))
     if gba_link:
-        configure.extend(['-DGCNLLR_GBA_PROGRAM='+str(work/'gba'),
+        camera = gba_link.get("camera_backgrounds", [])
+        if not isinstance(camera, list) or any(type(bg) is not int or not 0 <= bg <= 3 for bg in camera):
+            raise ValueError("Invalid handheld camera backgrounds")
+        configure.append('-DGCNLLR_GBA_CAMERA_MASK='+str(sum(1 << bg for bg in set(camera))))
+        hud=gba_link.get("hud")
+        layer,rows=4,0
+        if hud is not None:
+            layer,rows=hud["background"],hud["top_rows"]
+            if (type(layer) is not int or not 0<=layer<=3 or
+                    type(rows) is not int or not 1<=rows<=160):
+                raise ValueError("Handheld HUD requires a background from 0 to 3 and 1 to 160 top rows")
+        configure.extend(['-DGCNLLR_GBA_HUD_BACKGROUND='+str(layer),
+            '-DGCNLLR_GBA_HUD_ROWS='+str(rows),
+            '-DGCNLLR_GBA_PROGRAM='+str(work/'gba'),
             '-DGCNLLR_GBA_ROOT='+os.environ.get('GCNLLR_GBA_ROOT',''),
             '-DGCNLLR_GBA_PORTS='+str(gba_link['ports']),
             '-DGCNLLR_GBA_ID='+gba_link['sha256']])
