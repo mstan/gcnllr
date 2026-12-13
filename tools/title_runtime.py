@@ -455,8 +455,9 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             source.write_bytes(program)
         env["GCNLLR_HANDHELD_PROGRAM"] = str(source)
         env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / "handheld-windows.cfg")
-        if not background:
-            env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+        # Aurora enables background controller input itself. An environment
+        # override makes its SDL_SetHint fail during visible window creation.
+        env.pop("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", None)
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
