@@ -16,7 +16,7 @@ function(gcnllr_add_recomp_net)
     include(FetchContent)
     FetchContent_Declare(gcnllr_recomp_net
       GIT_REPOSITORY https://github.com/TechnicallyComputers/recomp-net.git
-      GIT_TAG 194dafb380a7bcfa392e1ce0cc17ff161f099f67)
+      GIT_TAG 1982ad0a085c9373d738f7e5d756e1ff2197f00c)
     FetchContent_MakeAvailable(gcnllr_recomp_net)
   endif()
 endfunction()

@@ -751,6 +751,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     netplay.platform = "gamecube";
     netplay.input_player = 0;
     netplay.netplay_max_players = 4;
+    netplay.lan_max_players = netplay.netplay_max_players;
     netplay.netplay_delay_sync_from_players = 2;
     netplay.fill_match_caps = [](void*, const RecompLauncherCSettings*, RNetLobbyMatchCaps* caps) {
         caps->rollback = 0;
