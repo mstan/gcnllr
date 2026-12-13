@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# Only titles with a declared client enter this file. Build the handheld
+# as its own DLL so its SDL2 renderer never shares symbols with SDL3.
+include_guard(GLOBAL)
+set(GCNLLR_GBA_ROOT "" CACHE PATH "Local gbarecomp checkout for embedded builds")
+if(NOT GCNLLR_GBA_ROOT)
+    include(FetchContent)
+    FetchContent_Declare(gcnllr_gba
+        GIT_REPOSITORY https://github.com/mstan/gbarecomp.git
+        GIT_TAG 320236b377fa9eae72c4bc27a7eb0ae91946e4e4
+        GIT_SUBMODULES external/arm-recomp-core
+            external/shared-cores/recomp-audio-core external/shared-cores/recomp-input-core
+            external/shared-cores/recomp-persistence-core external/shared-cores/recomp-mod-core
+            external/shared-cores/recomp-diagnostics-core external/shared-cores/recomp-presentation-core
+        SOURCE_SUBDIR do-not-add-automatically)
+    FetchContent_MakeAvailable(gcnllr_gba)
+    set(GCNLLR_GBA_ROOT "${gcnllr_gba_SOURCE_DIR}")
+endif()
+if(NOT EXISTS "${GCNLLR_GBA_ROOT}/cmake/GbaMultiboot.cmake")
+    message(FATAL_ERROR "The selected gbarecomp revision lacks multiboot. Set GCNLLR_GBA_ROOT to a checkout with embedded support.")
+endif()
+function(gcnllr_add_handhelds)
+    set(GBARECOMP_EMBEDDED ON CACHE BOOL "Embed the handheld runtime" FORCE)
+    set(GBARECOMP_BUILD_PROFILE release CACHE STRING "Optimized linked handhelds" FORCE)
+    set(GBARECOMP_MULTIBOOT_DIR "${GCNLLR_GBA_PROGRAM}")
+    add_subdirectory("${GCNLLR_GBA_ROOT}" "${CMAKE_BINARY_DIR}/handheld" EXCLUDE_FROM_ALL)
+endfunction()
+gcnllr_add_handhelds()
+
+set(_licenses "${CMAKE_BINARY_DIR}/handheld-notices")
+foreach(_name IN ITEMS LICENSE THIRD_PARTY_ATTRIBUTION.md)
+    configure_file("${GCNLLR_GBA_ROOT}/${_name}" "${_licenses}/gbarecomp-${_name}" COPYONLY)
+endforeach()
+foreach(_provider IN ITEMS arm-recomp-core shared-cores/recomp-mod-core shared-cores/recomp-input-core
+                           shared-cores/recomp-audio-core shared-cores/recomp-persistence-core
+                           shared-cores/recomp-diagnostics-core shared-cores/recomp-presentation-core)
+    get_filename_component(_label "${_provider}" NAME)
+    foreach(_name IN ITEMS LICENSE LICENSE-SCOPE.md)
+        configure_file("${GCNLLR_GBA_ROOT}/external/${_provider}/${_name}"
+                       "${_licenses}/${_label}-${_name}" COPYONLY)
+    endforeach()
+endforeach()
+if(WIN32)
+    get_filename_component(_sdl_prefix "${SDL2_INCLUDE_DIR}/../.." ABSOLUTE)
+    find_file(GCNLLR_SDL2_NOTICE NAMES LICENSE.txt PATHS "${_sdl_prefix}/share/licenses/SDL2" REQUIRED)
+    configure_file("${GCNLLR_SDL2_NOTICE}" "${_licenses}/SDL2-LICENSE.txt" COPYONLY)
+endif()

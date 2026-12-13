@@ -541,3 +541,26 @@ at an adaptive display pixel aspect. Anchors use full-EFB coordinates; raster
 clipping follows the same transform. End every scope in reverse order, including
 early returns. Native fallback discards the abandoned scopes and restores the
 full view. Titles supply layout data and hook bodies; the renderer owns mapping.
+
+## Linked Game Boy Advance clients
+
+A title can declare `build.gba_link` to attach one to four independent
+Joy Bus devices starting at port 1. Omit the section for ordinary pad
+titles. Only linked builds fetch the GBArecomp revision pinned in
+`cmake/GbaLink.cmake`. Developers may supply a recursive checkout through
+`GCNLLR_GBA_ROOT`.
+
+The title supplies `ports`, the disc path `archive`, its `member`, the
+client's `sha256`, and `entries` mapping EWRAM addresses to `arm` or
+`thumb`. An optional `expand` object describes a BIOS LZ77 stream by
+byte offset, EWRAM address and expanded SHA-256. Developer builds
+compile the client into the handheld library. Play derives the matching
+program from the selected disc and validates it before native dispatch.
+
+The console owns time and input. Each handheld advances to the console
+timestamp before a serial command and at the field boundary. Port order
+determines controller ownership. Windows and audio are host resources.
+No separate GBA cable session is required. A linked checkpoint would
+need all handheld execution states, transfer state and clock origins
+alongside the console and renderer. The current function-native host
+does not offer linked save states.

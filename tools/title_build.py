@@ -235,6 +235,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
             build_type='Release' if quality=='release' else 'Debug',development=development,
+            gba_link=profile['build'].get('gba_link'),
             netplay=bool(profile['application'].get('netplay',False)),
             native_thp_video=generation['native_thp_video'],**cache_keywords(objects),**keywords)
         host=work/'recompcore-system/native-build.json'

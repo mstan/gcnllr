@@ -182,10 +182,13 @@ function(gcnllr_add_title title_directory)
     "${title_directory}/title.json"
     "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/title_runtime.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/gba_client.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/rel_format.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/pipeline_cache.py")
   add_custom_command(TARGET gcnllr-title-app POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
       --engine "${_GCNLLR_TITLE_ENGINE}" --core "${GCNLLR_CORE_SOURCE_DIR}"
+      --title "${title_directory}/title.json"
       --destination "$<TARGET_FILE_DIR:gcnllr-title-app>/engine"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${title_directory}/title.json" "$<TARGET_FILE_DIR:gcnllr-title-app>/title.json"
     VERBATIM)

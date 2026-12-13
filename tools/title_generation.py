@@ -77,10 +77,39 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
     return modules
 
 
+def prepare_handheld(image, header, total, spec, work):
+    from gba_client import read_client, program_image
+    client = read_client(image, header, total, spec)
+    path = work / "gba" / "client.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if digest(path) != spec["sha256"]:
+            raise ValueError("Existing handheld program differs from the declared disc")
+    else:
+        with path.open("xb") as out:
+            out.write(client)
+    image = program_image(client, spec)
+    rows = []
+    for address, mode in spec.get('entries', {}).items():
+        pc = int(address, 0)
+        if (mode not in ('arm', 'thumb') or pc % (4 if mode == 'arm' else 2)
+                or not 0x02000000 <= pc < 0x02000000+len(image)):
+            raise ValueError("Invalid multiboot execution entry")
+        rows.append(f"0x{pc:08x}\t{mode}\tentry_{pc:08x}\n")
+    for name, content in (('program.bin', image), ('entries.tsv', ''.join(rows).encode())):
+        target = path.with_name(name)
+        if not target.exists() or target.read_bytes() != content:
+            target.write_bytes(content)
+    return path
+
+
 def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     prepared = workflow.read_original_disc(disc, PROFILE)
     with disc.open('rb') as image:
         modules = retail_rels(image, prepared['header'],prepared['disc']['size']) if include_rels else {}
+        spec = PROFILE.get("build", {}).get("gba_link")
+        if spec is not None:
+            prepare_handheld(image, prepared["header"], prepared["disc"]["size"], spec, work)
     work.mkdir(parents=True, exist_ok=True)
     rel_root = work / 'retail-rels'
     if include_rels:
