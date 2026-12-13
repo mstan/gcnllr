@@ -9,7 +9,7 @@
 	url = https://github.com/mstan/powerpc-recomp-core.git
 [submodule "third_party/lle/runtime"]
 	path = third_party/lle/runtime
-	url = https://github.com/mstan/gc-wii-core.git
+	url = https://github.com/RetroPortingToolKit/gc-wii-core.git
 [submodule "external/shared-cores/recomp-persistence-core"]
 	path = external/shared-cores/recomp-persistence-core
 	url = https://github.com/mstan/recomp-persistence-core.git

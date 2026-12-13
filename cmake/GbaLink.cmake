@@ -7,7 +7,7 @@ if(NOT GCNLLR_GBA_ROOT)
     include(FetchContent)
     FetchContent_Declare(gcnllr_gba
         GIT_REPOSITORY https://github.com/mstan/gbarecomp.git
-        GIT_TAG 776b0faf70c25cebd52680525084a0691df82a84
+        GIT_TAG 320236b377fa9eae72c4bc27a7eb0ae91946e4e4
         GIT_SUBMODULES external/arm-recomp-core
             external/shared-cores/recomp-audio-core external/shared-cores/recomp-input-core
             external/shared-cores/recomp-persistence-core external/shared-cores/recomp-mod-core
