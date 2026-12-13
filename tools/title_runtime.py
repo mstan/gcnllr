@@ -300,6 +300,29 @@ def prepare_title_media(profile, session, inputs, original, disc, device_cache, 
                 shutil.copyfile(cache / f, session / f)
 
 
+def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
+    """Boot embedded clients from the validated disc for both Play and replay."""
+    if PROFILE.get("build", {}).get("gba_link"):
+        from gba_client import read_client, program_image
+        spec = PROFILE["build"]["gba_link"]
+        if host["configuration"].get("gba_link") != spec:
+            raise ValueError("The handheld runtime differs from the selected title")
+        with disc.open("rb") as image:
+            client = read_client(image, image.read(0x440), PROFILE["disc_size"], spec)
+        source = profile / "handheld-program.bin"
+        program = program_image(client, spec)
+        if not source.is_file() or source.stat().st_size != len(program) or source.read_bytes() != program:
+            source.write_bytes(program)
+        env["GCNLLR_HANDHELD_PROGRAM"] = str(source)
+        env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / "handheld-windows.cfg")
+        # Aurora enables background controller input itself. An environment
+        # override makes its SDL_SetHint fail during visible window creation.
+        env.pop("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", None)
+        # A visible, muted diagnostics run needs the SDL2 audio sink too.
+        if env.get("SDL_AUDIO_DRIVER") == "dummy":
+            env["SDL_AUDIODRIVER"] = "dummy"
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
@@ -442,25 +465,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if keyboard_mouse:
         env["GCNLLR_KEYBOARD_MOUSE"] = keyboard_mouse
         env["GCNLLR_MOUSE_SENSITIVITY_FILE"] = str(profile / "mouse-sensitivity.cfg")
-    if PROFILE.get("build", {}).get("gba_link"):
-        from gba_client import read_client, program_image
-        spec = PROFILE["build"]["gba_link"]
-        if host["configuration"].get("gba_link") != spec:
-            raise ValueError("The handheld runtime differs from the selected title")
-        with disc.open("rb") as image:
-            client = read_client(image, image.read(0x440), PROFILE["disc_size"], spec)
-        source = profile / "handheld-program.bin"
-        program = program_image(client, spec)
-        if not source.is_file() or source.stat().st_size != len(program) or source.read_bytes() != program:
-            source.write_bytes(program)
-        env["GCNLLR_HANDHELD_PROGRAM"] = str(source)
-        env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / "handheld-windows.cfg")
-        # Aurora enables background controller input itself. An environment
-        # override makes its SDL_SetHint fail during visible window creation.
-        env.pop("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", None)
-        # A visible, muted diagnostics run needs the SDL2 audio sink too.
-        if env.get("SDL_AUDIO_DRIVER") == "dummy":
-            env["SDL_AUDIODRIVER"] = "dummy"
+    prepare_handhelds(host, disc, profile, env)
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
@@ -690,6 +695,7 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
                          "GCNLLR_DISC_PREFETCH_PLAN"):
             env.pop(variable, None)
         env.update(recorded_environment(meta))
+        prepare_handhelds(host, disc, profile, env)
         env.setdefault("GCN_WINDOW_TITLE", PROFILE["name"])
         if seed is not None:
             env["GCNLLR_PIPELINE_CACHE_SEED"] = str(seed)
