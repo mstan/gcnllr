@@ -35,9 +35,12 @@ use `package --purpose review`. Release packaging rejects development builds
 and listener-bearing executables. Review packaging also rejects a legacy TCP
 review binary that was not compiled as a development build.
 
-Aurora builds default to the existing GPU-owned display path, independent of
-netplay. Explicit eager/reference builds remain available. A function-native
-title's declared THP video and frame-wait bindings reach both code generation
+Aurora builds default to GPU-owned display and texture copies (`gx_copies:
+"gpu-owned"`), independent of netplay, unless another selection requires eager
+copies (software graphics, direct display copies, game checkpoints). Explicit
+`gpu-owned-display`, eager and other copy providers remain available, and the
+receipts record the effective copy mode and whether it was the default. A
+function-native title's declared THP video and frame-wait bindings reach both code generation
 and the host build; the title still supplies the checked original call data.
 Function-native builds admit generated stack spans once per span by default.
 
@@ -47,9 +50,10 @@ underscores, for example `{"service_stack": "native-memory", "gx_copies":
 "gpu-owned", "gx_frame_packets": true}`. Every recipe forwards all of them;
 block-native titles use the options of `tools/native_title.py`. The build
 fails on an unknown name, an invalid value or a selection the receipt does not
-show as built, and records `selections` (declared and honoured) in the title
-receipt. Packaging refuses a runtime whose receipt differs from the current
-declaration. Selections never change generated guest code.
+show as built, and records `selections` (declared and honoured, plus
+`resolved.gx_copies`: the effective copy mode and whether it was declared,
+overridden or the engine default) in the title receipt. Packaging refuses a
+runtime whose receipt differs from the current declaration. Selections never change generated guest code.
 
 `firmware_cpu: "module"` also builds the BIOS CPU module
 (`tools/firmware_cpu_build.py`) with the same native toolchain as the host,

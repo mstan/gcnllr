@@ -46,7 +46,7 @@ def declared_selections(profile,work,host):
     for name,wanted in generation.items():
         if recorded.get('honoured',{}).get(name,False)!=wanted:
             raise ValueError('The packaged runtime was not built with the declared '+name)
-    return title_selections.receipt(declared,recorded['honoured'],generation)
+    return title_selections.receipt(declared,recorded['honoured'],generation,host=host)
 
 def stage_pipeline_cache(title_root,profile,binary,*,runtime_abi=None):
     """Ship the title's declared initial pipeline cache where Aurora and the

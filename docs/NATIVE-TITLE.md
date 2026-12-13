@@ -7,8 +7,10 @@ title, mount a substitute machine, or invoke a donor executable. Actual
 reset/IPL, disc detection, retail apploader, DOL loading and REL binding remain
 owned by this runtime.
 
-The first consumer is the fresh Wind Waker repository. Its preparation tool
-adapts the pinned BlueWake/RecompCore/DolRecomp sources, including direct calls,
+The first consumer was the fresh Wind Waker repository; this page records
+that block-native experiment. Wind Waker now builds only through the shared
+function-native recipe of `tools/title.py build`. Its former preparation tool
+adapted the pinned BlueWake/RecompCore/DolRecomp sources, including direct calls,
 prepaid blocks, inline FP, register save/restore and native SDK/J3D/search
 services. The per-instruction numeric helpers are compiled C operations;
 linking them does not introduce an opcode interpreter or JIT. Runtime CPU/DSP

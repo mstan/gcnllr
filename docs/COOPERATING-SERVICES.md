@@ -30,8 +30,11 @@ work root. That broader execution/context adoption remains available.
 ## Build choices and floor
 
 The candidate is selected at build time, with no live switching. For a fresh
-title build, add `--service-stack independent --gx-copies streamed` to the
-normal `native_title.py`/`ww.py build` arguments, using `--memory-mode guarded`.
+title build, declare `"service_stack": "independent"` and `"gx_copies":
+"streamed"` in the title's `build.selections` (block-native titles also declare
+`"memory_mode": "guarded"`), or pass each as `tools/title.py build --selection
+NAME=VALUE` for one recorded, unreleasable build. There is no title-specific
+build entry.
 The title framework pin must first identify the reviewed new implementation;
 the current old pin has not been advanced to unqualified code.
 

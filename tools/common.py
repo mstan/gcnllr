@@ -10,9 +10,30 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def default_gx_copy_mode(graphics, choice='auto'):
-    """One native display default, independent of a title's netplay data."""
-    return ('gpu-owned-display' if graphics=='aurora' else 'eager') if choice=='auto' else choice
+GX_COPY_MODES=('eager','resident','streamed','composed','gpu-owned-display','gpu-owned')
+
+
+def resolve_gx_copies(graphics, choice='auto', *, direct_display_copy=False, game_state=False,
+                      cpu_memory='guarded'):
+    """The one EFB copy ownership default for every build path.
+
+    Returns (mode, source). An explicit choice is returned as selected and the
+    build validates it, failing loudly on a conflict. `auto` selects GPU-owned
+    display and texture copies for Aurora, unless another selection of the same
+    build requires eager copies: the software renderer, direct display copies,
+    block-native checkpoints (game_state) and eager block-native CPU memory.
+    Copy ownership is not netplay data; peers already agree on the exact
+    executable, which carries this build-time choice."""
+    if choice!='auto':
+        if choice not in GX_COPY_MODES:raise ValueError('Unknown GX copy provider: %r'%(choice,))
+        return choice,'selected'
+    eager=graphics!='aurora' or direct_display_copy or game_state or cpu_memory!='guarded'
+    return ('eager' if eager else 'gpu-owned'),'default'
+
+
+def default_gx_copy_mode(graphics, choice='auto', **context):
+    """The effective copy mode only; see resolve_gx_copies."""
+    return resolve_gx_copies(graphics, choice, **context)[0]
 
 
 def work_root(value: str | Path) -> Path:

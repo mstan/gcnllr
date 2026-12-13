@@ -142,11 +142,14 @@ class Boundary:
 
 
 def provider_selection(a):
-    from common import default_gx_copy_mode
-    a.gx_copies=default_gx_copy_mode(a.graphics,a.gx_copies)
-    gpu_display=a.gx_copies=='gpu-owned-display'
+    from common import resolve_gx_copies
+    # The host build resolves the same auto from the same inputs, except eager
+    # block CPU memory, which only this entry knows; complete_native_build
+    # forwards the effective mode in that case.
+    copies,source=resolve_gx_copies(a.graphics,a.gx_copies,cpu_memory=a.memory_mode)
+    gpu_display=copies in ('gpu-owned-display','gpu-owned')
     selection = dict(cpu_memory=a.memory_mode, graphics=a.graphics,
-                     gpu_copies=a.gx_copies, scheduler=a.scheduler, dsp=a.dsp,
+                     gpu_copies=copies, gx_copies_source=source, scheduler=a.scheduler, dsp=a.dsp,
                      memory_cache=a.memory_cache, sdk=a.sdk, title_math=a.title_math,
                      native_rel=getattr(a,'native_rel','checked'))
     selection['service_stack']=getattr(a,'service_stack','coupled')
@@ -176,17 +179,17 @@ def provider_selection(a):
     owner=getattr(a,'copy_owner','auto')
     submission=getattr(a,'gx_submission','segmented')
     if submission not in ('segmented','batched','queued'):raise ValueError('Unknown graphics submission provider')
-    if submission!='segmented' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Batched/queued submission requires composed or GPU-owned graphics')
+    if submission!='segmented' and copies!='composed' and not gpu_display:raise ValueError('Batched/queued submission requires composed or GPU-owned graphics')
     selection['gx_submission']='queued' if gpu_display else submission
     selection['gx_completion']=getattr(a,'gx_completion','physical')
     if selection['gx_completion'] not in ('physical','owned'):raise ValueError('Unknown graphics completion provider')
-    if selection['gx_completion']=='owned' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Owned completion requires GPU-owned graphics')
+    if selection['gx_completion']=='owned' and copies!='composed' and not gpu_display:raise ValueError('Owned completion requires GPU-owned graphics')
     if owner not in ('auto','whole','sliced'):raise ValueError('Unknown copy ownership provider')
-    selection['copy_owner']=('sliced' if a.gx_copies=='composed' or gpu_display else 'whole') if owner=='auto' else owner
-    if selection['copy_owner']=='sliced' and a.gx_copies!='composed' and not gpu_display:raise ValueError('Sliced ownership requires GPU-owned graphics')
-    if a.gx_copies=='composed' or gpu_display:selection['gx_worker']='synchronous'
+    selection['copy_owner']=('sliced' if copies=='composed' or gpu_display else 'whole') if owner=='auto' else owner
+    if selection['copy_owner']=='sliced' and copies!='composed' and not gpu_display:raise ValueError('Sliced ownership requires GPU-owned graphics')
+    if copies=='composed' or gpu_display:selection['gx_worker']='synchronous'
     if a.graphics=='software':selection['gx_worker']='synchronous'
-    if a.memory_mode not in ('guarded', 'eager') or a.gx_copies not in ('eager', 'resident','streamed','composed','gpu-owned-display') or \
+    if a.memory_mode not in ('guarded', 'eager') or copies not in ('eager', 'resident','streamed','composed','gpu-owned-display','gpu-owned') or \
             a.scheduler not in ('immediate', 'lagged') or a.memory_cache not in ('hash', 'visible') or \
             a.sdk not in ('hle', 'lle') or type(a.title_math) is not bool or \
             selection['native_rel'] not in ('checked','observed') or selection['service_stack'] not in ('coupled','independent','native-video','native-memory') or \
@@ -195,13 +198,22 @@ def provider_selection(a):
         raise ValueError('Unknown build-time provider selection')
     if selection['firmware_blocks'] in ('lean','lean-memory','behaviour','behaviour-memory') and selection['firmware_cpu']!='module':
         raise ValueError('Lean blocks require the native CPU module')
-    if a.gx_copies in ('resident','streamed','composed','gpu-owned-display') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
+    if copies in ('resident','streamed','composed','gpu-owned-display','gpu-owned') and (a.memory_mode != 'guarded' or a.graphics != 'aurora'):
         raise ValueError('Resident graphics requires guarded CPU memory and Aurora; no unobserved deferred copies')
     return selection
 
 
+def forwarded_gx_copies(a,providers):
+    """The --gx-copies value for the host build: auto when the host resolves the
+    same mode itself (its receipt then records the engine default), otherwise
+    the mode this entry resolved from its block CPU memory."""
+    from common import resolve_gx_copies
+    if a.gx_copies=='auto' and providers['gpu_copies']==resolve_gx_copies(a.graphics)[0]:return 'auto'
+    return providers['gpu_copies']
+
+
 def host_configuration(providers):
-    selection = {key: value for key, value in providers.items() if key != 'cpu_memory'}
+    selection = {key: value for key, value in providers.items() if key not in ('cpu_memory','gx_copies_source')}
     selection['firmware_gx_group'] = 'entries'
     selection['firmware_preparation'] = ('owned-layout' if providers['firmware_timing'] == 'bounded'
                                         else 'repeated-layout')
@@ -215,7 +227,7 @@ def complete_native_build(a,b,providers,firmware,module_path,compiler,image,resu
     from recompcore_apploader import prepare
     app=prepare(work,compiler,image,a.jobs)
     argv = ['--work-root', work, '--firmware-native', firmware, '--apploader-native', app,
-            '--jobs', a.jobs, '--graphics', a.graphics, '--gx-copies', a.gx_copies,
+            '--jobs', a.jobs, '--graphics', a.graphics, '--gx-copies', forwarded_gx_copies(a,providers),
             '--scheduler', a.scheduler, '--dsp', a.dsp, '--bios', bios,
             '--memory-cache', a.memory_cache, '--sdk', a.sdk,
             '--native-rel', providers['native_rel']]
@@ -378,7 +390,8 @@ def parser():
     p.add_argument('--vertex-preparation',choices=('planned','reference'),default='planned')
     p.add_argument('--render-pipeline', choices=('auto','retail','packet'), default='auto')
     p.add_argument('--memory-mode', choices=('guarded', 'eager'), default='guarded')
-    p.add_argument('--gx-copies', choices=('auto','eager', 'resident','streamed','composed','gpu-owned-display'), default='auto')
+    p.add_argument('--gx-copies', choices=('auto','eager', 'resident','streamed','composed','gpu-owned-display','gpu-owned'), default='auto',
+                   help='EFB copy ownership; auto is gpu-owned on Aurora with guarded memory, otherwise eager')
     p.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto')
     p.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented')
     p.add_argument('--gx-completion',choices=('physical','owned'),default='physical')

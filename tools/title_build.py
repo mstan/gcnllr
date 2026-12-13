@@ -285,7 +285,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     elif any(generation.values()):
         raise ValueError('Native frame-wait and THP bindings require the function-native recipe')
     receipt['selections']=title_selections.receipt(declared,
-        title_selections.verify(selections,host_receipt,generated),generation,overridden)
+        title_selections.verify(selections,host_receipt,generated),generation,overridden,host_receipt)
     if module_options:
         receipt['selections']['firmware_module']=verify_firmware_module(receipt['native_module'],module_options,host_receipt,firmware)
         if capture:receipt['firmware_capture']=capture

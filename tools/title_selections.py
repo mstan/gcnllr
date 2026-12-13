@@ -218,7 +218,27 @@ def verify(selections,host,generated=None):
     return honoured
 
 
-def receipt(selections,honoured,generation_declared,overridden=None):
+# Engine-resolved selections whose effective value and origin every title
+# receipt records, whether or not the title declares them.
+RESOLVED=('gx_copies',)
+
+
+def resolved(selections,host,overridden=None):
+    """Each RESOLVED selection as built, and where its value came from:
+    the build entry (override), title.json (declared) or the engine default."""
+    result={}
+    for key in RESOLVED:
+        built=RULES[key](host,'auto')[0]
+        value=selections.get(key,'auto')
+        source=('override' if overridden and key in overridden else
+                'declared' if value!='auto' else 'default')
+        result[key]={'value':built,'source':source}
+        if key=='gx_copies':result[key]['host_source']=host['configuration'].get('gx_copies_source')
+    return result
+
+
+def receipt(selections,honoured,generation_declared,overridden=None,host=None):
     result={'declared':dict(selections),'generation':dict(generation_declared),'honoured':dict(honoured)}
     if overridden:result['overrides']=dict(overridden)
+    if host is not None:result['resolved']=resolved({**selections,**(overridden or {})},host,overridden)
     return result

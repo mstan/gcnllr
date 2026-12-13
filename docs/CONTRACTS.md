@@ -449,12 +449,26 @@ the GPU packet queue. The display applies the copy filter and scale to the
 retained source. A CPU, DMA or debug observer requests the canonical YUY2
 bytes through the same owner, using that immutable source and its captured
 filter state. The eager reference publishes those bytes before completion.
-The display-only group keeps texture copies eager. The `--gx-copies gpu-owned`
-build also retains immutable EFB texture copies at the render resolution.
-Matching consumers bind that image directly. Dense I4 and IA8 views use their
-tiled byte layout to sample the retained source in a GPU pass before the draw.
-CPU and device reads and overwrites continue through the memory owner. Strided
-or unsupported view layouts use ordered guest bytes.
+The display-only group (`--gx-copies gpu-owned-display`) keeps texture copies
+eager. The `--gx-copies gpu-owned` build also retains immutable EFB texture
+copies at the render resolution. Matching consumers bind that image directly.
+Dense I4 and IA8 views use their tiled byte layout to sample the retained
+source in a GPU pass before the draw. CPU and device reads and overwrites
+continue through the memory owner. Strided or unsupported view layouts use
+ordered guest bytes.
+
+`gpu-owned` is the Aurora default on every build path (function-, firmware-
+and block-native, and direct `recompcore_build.py` use); `tools/common.py`
+`resolve_gx_copies` is the single resolution. `auto` resolves to `eager` when
+another selection of the same build requires eager copies: software graphics,
+`--direct-display-copy`, `--game-state` checkpoints and eager block-native CPU
+memory. An explicit copy mode is never replaced; a conflicting one fails the
+build. `eager`, `resident`, `streamed`, `composed` and `gpu-owned-display`
+remain explicit selections. The host receipt records the effective mode
+(`gpu_copies`) and `gx_copies_source` (`default` or `selected`); the title
+receipt records `selections.resolved.gx_copies` with its origin (`default`,
+`declared` or `override`). Copy ownership is not netplay data: peers already
+agree on the exact executable, which carries this build-time choice.
 
 `--gx-frame-packets` keeps the display and texture resolves in the same
 recording as their consumers. An actual CPU or device byte observation can

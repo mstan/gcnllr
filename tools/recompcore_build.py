@@ -13,7 +13,7 @@ import sys
 from aurora_build import compiler_environment
 from object_cache import (cleared_arguments as cleared_object_cache_arguments, prepare as prepare_object_cache,
     resolve as resolve_object_cache, summary as object_cache_summary)
-from common import ROOT, digest, run, work_root, write_json, default_gx_copy_mode
+from common import ROOT, digest, run, work_root, write_json, GX_COPY_MODES, resolve_gx_copies
 from native_services_build import copy_runtime
 from native_memory_ownership import prepare as prepare_memory_ownership
 from title_providers import inputs as provider_inputs,source as provider_source,root as provider_root
@@ -301,18 +301,33 @@ def renderer_recipe_contract(*, graphics='aurora', render_pipeline='auto', game_
     return selected_runtime_recipe_abi(render_pipeline, gpu_frame_packets, core_source=core_source)
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,resident_xfb:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",streamed_copies:bool=False,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",composed_scanout:bool=False,copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gpu_owned_display:bool|None=None,protected_xfb_memory:bool=False,gpu_owned_textures:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
+def copy_ownership(graphics='aurora', gx_copies='auto', *, direct_display_copy=False, game_state=False) -> dict:
+    """Resolve --gx-copies once and spell it as the build's provider switches."""
+    mode,source=resolve_gx_copies(graphics,gx_copies,direct_display_copy=direct_display_copy,game_state=game_state)
+    if game_state and mode!='eager':
+        raise ValueError('Game checkpoints require eager copies; --gx-copies %s retains GPU-owned or resident copies'%mode)
+    return {'mode':mode,'source':source,
+            'resident_xfb':mode in ('resident','streamed','composed'),
+            'streamed_copies':mode in ('streamed','composed'),
+            'composed_scanout':mode=='composed',
+            'gpu_owned_display':mode in ('gpu-owned-display','gpu-owned'),
+            'gpu_owned_textures':mode=='gpu-owned'}
+
+
+def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
     shared_objects=resolve_object_cache(object_cache,object_cache_size)
     function_manifest = function_native_sources.resolve(strict=True) if function_native_sources else None
     if netplay and (not (function_manifest or game_state) or graphics!='aurora'):
         raise ValueError('Netplay requires a native title or checkpoint build with Aurora graphics')
-    # Select the existing native display owner for every Aurora caller. Named
-    # explicit copy/reference providers remain build selections.
-    if gpu_owned_display is None:
-        gpu_owned_display=default_gx_copy_mode(graphics)=='gpu-owned-display' and not (
-            resident_xfb or streamed_copies or composed_scanout or direct_display_copy)
+    # One copy-ownership resolution for every caller (common.resolve_gx_copies):
+    # auto is GPU-owned display and texture copies wherever the rest of this
+    # selection allows them. Explicit choices are validated below, never replaced.
+    copies=copy_ownership(graphics,gx_copies,direct_display_copy=direct_display_copy,game_state=game_state)
+    gx_copies,gx_copies_source=copies['mode'],copies['source']
+    resident_xfb,streamed_copies,composed_scanout=copies['resident_xfb'],copies['streamed_copies'],copies['composed_scanout']
+    gpu_owned_display,gpu_owned_textures=copies['gpu_owned_display'],copies['gpu_owned_textures']
     net_root = recomp_net_root.resolve(strict=True) if recomp_net_root else None
     # One RAM admission per generated stack span is a pure engine optimization:
     # every span falls back to the checked access path when admission fails.
@@ -328,7 +343,6 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
     if gpu_frame_packets and not gpu_owned_textures:
         raise ValueError('Single frame packets require GPU ownership of display and texture copies')
-    gpu_owned_display=gpu_owned_display or gpu_owned_textures
     if gpu_owned_display:
         if graphics!='aurora' or direct_display_copy or streamed_copies or composed_scanout:
             raise ValueError('GPU-owned display requires the Aurora display-only ownership provider')
@@ -566,7 +580,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         'audio':audio,
         'audio_derived_inputs':{'files':derived_audio,'verified_after_build':True},
         'scheduler':scheduler_before,
-        'configuration':{'graphics':graphics,'gpu_copies':'gpu-owned' if gpu_owned_textures else 'gpu-owned-display' if gpu_owned_display else 'composed' if composed_scanout else 'streamed' if streamed_copies else 'resident' if resident_xfb else 'eager',
+        'configuration':{'graphics':graphics,'gpu_copies':gx_copies,'gx_copies_source':gx_copies_source,
             'copy_owner':copy_owner,'protected_xfb_memory':protected_xfb_memory,'gpu_frame_packets':gpu_frame_packets,'gx_one_copy':gx_one_copy,
             'title_cpu':'function-native' if function_manifest else 'chassis',
             'function_native_sources':function_identity,
@@ -626,7 +640,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
                 'ordered immutable generation; physical wait on observation' if gx_completion=='owned' else 'physical host GPU completion'),
             'graphics_submission':('ordered copy encoding and queued in-packet VI' if gx_submission=='queued' else
                 'ordered in-packet GPU encoding with observation submission' if gx_submission=='batched' else 'segmented copy submission floor'),
-            'texture_copy_memory':('immutable GPU tile rows; exact I4/I8/RGB565/RGBA8 and Z16-to-IA8 views before RAM observation'
+            'texture_copy_memory':('retained GPU textures bound or viewed by matching draws; MEM1 bytes on actual observation'
+                if gpu_owned_textures else 'immutable GPU tile rows; exact I4/I8/RGB565/RGBA8 and Z16-to-IA8 views before RAM observation'
                 if resident_xfb and not gpu_owned_display else 'eager MEM1 materialization'),
             'sdk':'native matrix/vector/J3D' if sdk_hle else 'original native guest bodies',
             'title_math':'optional title-native geometry/math' if title_math else 'original native guest bodies',
@@ -660,7 +675,8 @@ def add_selection_arguments(parser):
         help='Feed gather writes directly into guarded host-native command storage')
     parser.add_argument('--gx-frame-packets',action=argparse.BooleanOptionalAction,default=False,
         help='Queue GPU-owned display and texture copies together until the consuming frame or a real byte observer')
-    parser.add_argument('--gx-copies',choices=('auto','eager','resident','streamed','composed','gpu-owned-display','gpu-owned'),default='auto')
+    parser.add_argument('--gx-copies',choices=('auto',*GX_COPY_MODES),default='auto',
+        help='EFB copy ownership; auto is gpu-owned on Aurora unless another selection requires eager copies')
     parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
     parser.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented',help='Build-time graphics packet and resource publication provider')
     parser.add_argument('--gx-completion',choices=('physical','owned'),default='physical',help='Build-time PE completion provider; owned retains physical waits on actual observations')
@@ -690,21 +706,20 @@ def add_selection_arguments(parser):
 
 def selection_keywords(args) -> dict:
     """Map parsed selections onto build() keywords; one mapping for CLI and titles."""
-    copies=default_gx_copy_mode(args.graphics,args.gx_copies)
     return dict(cycle_cap=args.cycle_cap,sdk_hle=args.sdk=='hle',title_math=args.title_math,
         memory_watch=args.memory_cache=='watch',fifo_worker=args.gx_worker=='threaded',
         gpu_visible_cache=args.memory_cache=='visible',cooperative_vi=args.gx_sync=='cooperative',
-        resident_xfb=copies in ('resident','streamed','composed'),graphics=args.graphics,dsp=args.dsp,
+        graphics=args.graphics,dsp=args.dsp,
         scheduler=args.scheduler,native_rel=args.native_rel,service_stack=args.service_stack,
-        streamed_copies=copies in ('streamed','composed'),firmware_blocks=args.firmware_blocks,
+        firmware_blocks=args.firmware_blocks,
         firmware_services=args.firmware_services,firmware_cpu=args.firmware_cpu,
-        composed_scanout=copies=='composed',copy_owner=args.copy_owner,gx_submission=args.gx_submission,
+        copy_owner=args.copy_owner,gx_submission=args.gx_submission,
         firmware_access=args.firmware_access,gx_completion=args.gx_completion,native_pipeline=args.native_pipeline,
         firmware_gx_group=args.firmware_gx_group,firmware_timing=args.firmware_timing,
         render_pipeline=args.render_pipeline,vertex_preparation=args.vertex_preparation,
         firmware_sampler=args.firmware_sampler,compiled_surfaces=args.compiled_surfaces,
-        direct_display_copy=args.direct_display_copy,gpu_owned_display=copies=='gpu-owned-display',
-        protected_xfb_memory=args.xfb_memory=='protected',gpu_owned_textures=copies=='gpu-owned',
+        direct_display_copy=args.direct_display_copy,gx_copies=args.gx_copies,
+        protected_xfb_memory=args.xfb_memory=='protected',
         gpu_frame_packets=args.gx_frame_packets,gx_one_copy=args.gx_one_copy,
         persistent_geometry=args.persistent_geometry,function_stack_spans=args.function_stack_spans,
         game_state=args.game_state)
