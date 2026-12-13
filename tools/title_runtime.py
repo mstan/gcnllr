@@ -458,6 +458,9 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         # Aurora enables background controller input itself. An environment
         # override makes its SDL_SetHint fail during visible window creation.
         env.pop("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", None)
+        # A visible, muted diagnostics run needs the SDL2 audio sink too.
+        if env.get("SDL_AUDIO_DRIVER") == "dummy":
+            env["SDL_AUDIODRIVER"] = "dummy"
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
