@@ -225,7 +225,7 @@ int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
         return 1;
     }
     std::ifstream file(fs::u8path(path), std::ios::binary | std::ios::ate);
-    std::array<unsigned char, 32> header{};
+    std::array<unsigned char, 0x440> header{};
     if (!file || file.tellg() != static_cast<std::streamoff>(disc_size) ||
         !file.seekg(0) || !file.read(reinterpret_cast<char*>(header.data()), header.size()) ||
         std::memcmp(header.data(), disc_id, 6) || header[6] != disc_number ||
@@ -233,6 +233,17 @@ int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
         out->verdict = 3;
         return 1;
     }
+    // The room checks the mounted disc's table fingerprint before
+    // allowing Host or Join. Include the DOL and FST directory fields.
+    // Play still verifies the complete original against the title SHA-256.
+    std::array<uint8_t, 32> digest{};
+    recompui_sha256_compute(header.data(), header.size(), digest.data());
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i=0; i<digest.size(); ++i) {
+        out->disc_fp[2*i]=hex[digest[i]>>4];
+        out->disc_fp[2*i+1]=hex[digest[i]&15];
+    }
+    out->disc_fp[2*digest.size()]='\0';
     out->iso_ok = 1;
     out->netplay_ok = 1;
     out->verdict = 1;
