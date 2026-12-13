@@ -620,7 +620,8 @@ static void netplay_pads(GcnNativeMachine* m) {
         admission=gcn_netplay_admit(net);
     }
     gcn_frame_phase(&m->frame_cost,previous);
-    if(admission<0)m->failed=true;
+    if(admission==GCN_NETPLAY_PEER_LEFT)m->quit=true;
+    else if(admission<0)m->failed=true;
     if(admission!=1)return;
     /* Seats enter at the title tick (P). Session playback supplies them. */
     GcnSessionInput input=m->admitted;

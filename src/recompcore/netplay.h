@@ -42,7 +42,9 @@ GcnNetplayView gcn_netplay_title_view(const GcnNetplay*, GcnNetplayReadWord,
 
 bool gcn_netplay_open(GcnNetplay*, const char* const arguments[7],bool blank_card,bool session_playback);
 void gcn_netplay_close(GcnNetplay*);
-/* -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
+/* During play distinguish an intentional peer exit from a transport error.
+ * -1 means disconnected or incompatible, 0 means wait, 1 means ready. */
+enum { GCN_NETPLAY_PEER_LEFT = -2 };
 int gcn_netplay_ready(GcnNetplay*);
 int gcn_netplay_admit(GcnNetplay*);
 void gcn_netplay_advance(GcnNetplay*);

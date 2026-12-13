@@ -194,22 +194,27 @@ void gcn_netplay_close(GcnNetplay* net) {
     net->session=NULL;
 }
 
-static bool failed(GcnNetplay* net) {
+static int session_error(GcnNetplay* net) {
     RNetSession* session=net->session;
     rnet_u32 tick,local,remote;
     if(rnet_session_input_desync(session,&tick,&local,&remote)) {
         fprintf(stderr,"[netplay] input disagreement tick=%u local=%08x remote=%08x\n",tick,local,remote);
-        return true;
+        return -1;
     }
     if(rnet_session_peer_wire_version_mismatch(session)) {
         fprintf(stderr,"[netplay] incompatible Recomp Net protocol\n");
-        return true;
+        return -1;
+    }
+    // Zero selects explicit BYE packets only. A silent peer still fails.
+    if(rnet_session_peer_disconnected(session,0)) {
+        fprintf(stderr,"[netplay] peer left the match\n");
+        return GCN_NETPLAY_PEER_LEFT;
     }
     if(rnet_session_peer_disconnected(session,15000)) {
         fprintf(stderr,"[netplay] peer disconnected\n");
-        return true;
+        return -1;
     }
-    return false;
+    return 0;
 }
 
 int gcn_netplay_ready(GcnNetplay* net) {
@@ -218,7 +223,7 @@ int gcn_netplay_ready(GcnNetplay* net) {
     rnet_u32 profile,transcript;
     const int status=rnet_session_profiles_status(net->session,&profile,&transcript);
     if(status<0)fprintf(stderr,"[netplay] incompatible execution profiles or game build\n");
-    if(status<0 || failed(net))return -1;
+    if(status<0 || session_error(net))return -1;
     if(!status || !rnet_session_is_running(net->session))return 0;
     fprintf(stderr,"[netplay] startup agreed profile=%u transcript=%08x\n",profile,transcript);
     return 1;
@@ -227,7 +232,8 @@ int gcn_netplay_ready(GcnNetplay* net) {
 int gcn_netplay_admit(GcnNetplay* net) {
     if(net->input_playback)return 1;
     rnet_session_pump(net->session);
-    if(failed(net))return -1;
+    const int error=session_error(net);
+    if(error)return error;
     return rnet_session_try_admit(net->session,rnet_session_sim_tick(net->session));
 }
 
@@ -242,6 +248,6 @@ void gcn_netplay_wait(GcnNetplay* net) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
 bool gcn_netplay_pump(GcnNetplay* net) {
     rnet_session_pump(net->session);
-    return !failed(net) && rnet_session_is_running(net->session);
+    return !session_error(net) && rnet_session_is_running(net->session);
 }
 #endif
