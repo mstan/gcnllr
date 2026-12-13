@@ -13,6 +13,46 @@ from common import digest, environment, write_json
 from workflow_support import DebugClient
 
 
+def apply_setup(client, profile, manifest):
+    """Apply a local review fixture at a paused, build-specific scene boundary."""
+    setup = manifest['setup']
+    session = max((profile/'sessions').glob('play-*/session.json'), key=lambda p:p.stat().st_mtime_ns)
+    info = json.loads(session.read_text(encoding='utf-8'))
+    if (info['debug_port'] != manifest['port'] or info.get('netplay', True) or
+            info['build']['executable']['sha256'] != manifest['build'] or
+            info['build']['disc']['sha256'] != setup['disc_sha256']):
+        raise ValueError('This session does not match the offline review build.')
+    if not client.command('replay_state')['paused']:
+        raise ValueError('Pause the game here first.')
+    # Check every expected byte before making any change. A missing replacement
+    # makes a row a guard only. Submit the transition request last.
+    writes = []
+    for row in setup['memory']:
+        addr = int(row['address'], 0)
+        old = bytes.fromhex(row['expected'])
+        new = bytes.fromhex(row.get('replace', row['expected']))
+        if not 0 < len(old) == len(new) <= 2048 or not 0x80000000 <= addr <= 0x81800000-len(old):
+            raise ValueError('Invalid scene setup data.')
+        if client.command('read_ram', addr=addr, len=len(old))['data'] != old.hex():
+            raise ValueError(setup['hint'])
+        if new != old:
+            writes.append((addr, old.hex(), new.hex()))
+    if not writes:
+        raise ValueError('No scene changes were specified.')
+    undo = []
+    try:
+        for addr, old, new in writes:
+            undo.append((addr, old))
+            client.command('write_ram', addr=addr, hex=new)
+    except (OSError, RuntimeError):
+        try:
+            for addr, old in reversed(undo):
+                client.command('write_ram', addr=addr, hex=old)
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError('Setup interrupted. Restart this review before continuing.') from error
+        raise
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest',type=Path,required=True)
@@ -121,6 +161,17 @@ def main():
         capture=profile/('capture-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.ppm')
         if command('screenshot',path=str(capture)) is not None:status.set('Captured '+capture.name)
 
+    def setup_scene():
+        if client is None:
+            status.set('Open the launcher and press Play first.')
+            return
+        try:
+            apply_setup(client, profile, manifest)
+        except (OSError, RuntimeError, KeyError, ValueError, TypeError) as error:
+            status.set(str(error))
+            return
+        status.set('Scene requested. Press Play / resume to continue.')
+
     buttons=ttk.Frame(root);buttons.pack(fill='x',padx=12,pady=10)
     ttk.Button(buttons,text='Open launcher',command=open_launcher).pack(side='left',padx=2)
     for text,callback in [('Play / resume',resume),('Pause',pause),('Restart',restart),('Capture',capture)]:
@@ -128,6 +179,8 @@ def main():
         # These drive the debug transport, which a production build lacks.
         if not port:control.state(['disabled'])
         control.pack(side='left',padx=2)
+    if port and manifest.get('setup'):
+        ttk.Button(root, text=manifest['setup']['label'], command=setup_scene).pack(fill='x', padx=14, pady=(0,8))
     if not port:
         ttk.Label(buttons,text='(debug controls need a development build)').pack(side='left',padx=4)
     results=ttk.Frame(root);results.pack(fill='x',padx=12,pady=(0,12))
