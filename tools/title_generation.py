@@ -13,9 +13,7 @@ def configure(title):
     path=Path(title).resolve(strict=True);ROOT=path.parent
     PROFILE=json.loads(path.read_text(encoding='utf-8'))
 
-def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
-    from rel_format import archive_files, decompress, executable_sections
-
+def file_table(image, header, disc_size):
     fst_start, fst_size = struct.unpack_from(">II", header, 0x424)
     if not (0 < fst_size <= 1 << 20 and 0x440 <= fst_start <= disc_size - fst_size):
         raise ValueError("Invalid GameCube file table")
@@ -26,6 +24,38 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
     count = struct.unpack_from(">I", table, 8)[0]
     if not 1 <= count <= len(table) // 12:
         raise ValueError("Invalid GameCube file count")
+    return fst_start, table, count
+
+
+def disc_content(image, prepared):
+    """Derive the trusted layout only from the SHA-256 verified build input."""
+    from disc_import import content_digest
+    total = prepared["disc"]["size"]
+    header = prepared["header"]
+    dol = struct.unpack_from(">I", header, 0x420)[0]
+    fst, table, count = file_table(image, header, total)
+    spans = [(0, 0x2440 + len(prepared["apploader"])),
+             (dol, dol + len(prepared["dol"])), (fst, fst + len(table))]
+    for index in range(1, count):
+        flags, offset, size = struct.unpack_from(">III", table, 12 * index)
+        if not flags >> 24 and size:
+            if offset + size > total:
+                raise ValueError("GameCube file outside the disc")
+            spans.append((offset, offset + size))
+    ranges = []
+    for start, end in sorted(spans):
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1][1] = max(ranges[-1][1], end)
+        else:
+            ranges.append([start, end])
+    return {"original": prepared["disc"]["sha256"], "ranges": ranges,
+            "sha256": content_digest(image, ranges)}
+
+
+def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
+    from rel_format import archive_files, decompress, executable_sections
+
+    _, table, count = file_table(image, header, disc_size)
     names = table[12 * count:]
     modules = {}
     ids = set()
@@ -107,6 +137,8 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     prepared = workflow.read_original_disc(disc, PROFILE)
     with disc.open('rb') as image:
         modules = retail_rels(image, prepared['header'],prepared['disc']['size']) if include_rels else {}
+        if include_rels:
+            content = disc_content(image, prepared)
         spec = PROFILE.get("build", {}).get("gba_link")
         if spec is not None:
             prepare_handheld(image, prepared["header"], prepared["disc"]["size"], spec, work)
@@ -129,6 +161,7 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
         from common import write_json
         write_json(rel_root / "identity.json", {
             "disc_sha256": PROFILE["disc_sha256"],
+            "disc_content": content,
             "modules": {name: hashlib.sha256(data).hexdigest() for name, data in modules.items()},
         })
     return work / "main.dol"

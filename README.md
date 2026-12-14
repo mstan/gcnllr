@@ -25,6 +25,18 @@ the IPL-specific provider hooks and development routes. It uses the same
 launcher/build/package entry with original IPL input only; see
 [firmware ownership and platform delivery](docs/FIRMWARE.md).
 
+Choose a GameCube ISO, GCM, sparse CISO or Dolphin GCZ in the launcher.
+Play reads full-size raw images in place. It expands compressed images locally
+into the profile's `disc-cache` folder, using about 1.46 GB per image. The
+original stays unchanged. You can remove cached ISOs with the game closed.
+
+The build still requires the verified original disc. It records a second
+SHA-256 over the boot area, apploader, executable, file table and every file.
+This lets Play accept scrubbed images and converted ISOs with different padding
+when the layout and all game data still match. A different revision, missing
+file or repacked file table fails validation. Netplay and recordings retain
+the exact mounted image hash.
+
 Use `tools/title.py --title PATH/title.json build --disc ORIGINAL.iso --bios
 FIRMWARE --work-root WORK --cache SHARED_CACHE`. The engine owns preparation,
 source fetching and compilation. Add `--quality release` for optimized output;

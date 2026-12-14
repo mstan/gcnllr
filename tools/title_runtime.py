@@ -5,8 +5,14 @@ import hashlib,json,os,re,shutil,subprocess,sys
 from pathlib import Path
 from uuid import uuid4
 import workflow_support as workflow
+from disc_import import import_disc
 ROOT=None
 PROFILE=None
+
+class DiscImportError(ValueError):
+    """A player-facing disc error, reported separately from runtime failures."""
+
+
 def configure(title):
     global ROOT,PROFILE
     path=Path(title).resolve(strict=True);ROOT=path.parent
@@ -20,6 +26,7 @@ def load_receipt(work):
             row=value.get(key)
             if row and workflow.digest(row['path'])!=row['sha256']:raise ValueError('Native build receipt changed.')
         value={'runtime':'recompcore','native_host':value['host_receipt']['path'],
+               'disc_content':value.get('disc_content'),
                'native_module':value.get('module_receipt',{}).get('path'),
                'build_cache':value.get('build_cache')}
     for key in ('native_host','native_module'):
@@ -393,7 +400,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         if disc is not None:raise ValueError('This title accepts the original IPL only')
     else:
         if disc is None:raise ValueError('Choose your original disc image')
-        inputs['disc']=workflow.validate_original_identity(disc,PROFILE)
+        try:
+            disc, inputs['disc'] = import_disc(disc, PROFILE, receipt.get('disc_content'), profile)
+        except ValueError as error:
+            raise DiscImportError(str(error)) from error
 
     out = workflow.prepare_session(profile, session, fresh=True)["session"]
     retain_replays(profile, keep=session)
@@ -615,7 +625,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
         return 0
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         (profile / "play-error.log").write_text(f"{error}\n", encoding="utf-8")
-        return 1
+        return 6 if isinstance(error, DiscImportError) else 1
 
 
 def replay_command(executable: Path, ipl: Path, disc: Path | None, profile: Path, device_cache: Path,
@@ -727,7 +737,7 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
             raise ValueError("Firmware-only sessions are not recorded.")
         if disc is None:
             raise ValueError("Choose your original disc image")
-        inputs["disc"] = workflow.validate_original_identity(disc, PROFILE)
+        disc, inputs["disc"] = import_disc(disc, PROFILE, receipt.get('disc_content'), profile)
         out = workflow.prepare_session(profile, name, fresh=True)["session"]
         # Replays create a new render cache each; keep this profile bounded.
         retain_replays(profile, keep=name)

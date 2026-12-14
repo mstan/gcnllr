@@ -3,7 +3,7 @@
 import argparse,json,shutil
 from pathlib import Path
 
-ENGINE_TOOLS=('title.py','title_runtime.py','common.py','shared_tools.py','workflow_support.py','device_cache.py','pipeline_cache.py','player_python.py')
+ENGINE_TOOLS=('title.py','title_runtime.py','disc_import.py','common.py','shared_tools.py','workflow_support.py','device_cache.py','pipeline_cache.py','player_python.py')
 CORE_TOOLS=('workflow_support.py','debug_transport.py')
 
 def stage(engine,core,destination,*,handheld=False):

@@ -10,6 +10,8 @@ __pycache__/
 *.rvz
 *.wbfs
 *.ciso
+*.gcz
+*.cgz
 *.raw
 *.gci
 *.gcnsnap

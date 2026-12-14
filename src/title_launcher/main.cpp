@@ -295,6 +295,42 @@ int verify_bios(const char* path, RecompLauncherCBiosVerify* out) {
     return 1;
 }
 
+std::string player_python(const fs::path& base) {
+#ifdef _WIN32
+    return (base/"engine/python/pythonw.exe").u8string();
+#else
+    const auto local = base/"engine/python/bin/python3";
+    return fs::is_regular_file(local) ? local.u8string() : "python3";
+#endif
+}
+
+using DiscHeader = std::array<unsigned char, 0x440>;
+
+bool read_disc_header(const char* path, DiscHeader& header) {
+    if (!path || !*path) return false;
+    std::ifstream file(fs::u8path(path), std::ios::binary);
+    if (!file.read(reinterpret_cast<char*>(header.data()), header.size())) return false;
+    if (std::memcmp(header.data(), "CISO", 4) && std::memcmp(header.data(), "\x01\xc0\x0b\xb1", 4))
+        return true;
+
+    // Share the Play decoder. Only read the first logical block in the picker.
+    const auto base = fs::u8path(SDL_GetBasePath());
+    const auto python = player_python(base);
+    const auto probe = (base/"engine/tools/disc_import.py").u8string();
+    const auto size = std::to_string(disc_size);
+    const char* args[]{python.c_str(), "-I", "-B", probe.c_str(), path, size.c_str(), nullptr};
+    SDL_Process* process = SDL_CreateProcess(args, true);
+    if (!process) return false;
+    size_t length = 0;
+    int code = 1;
+    void* data = SDL_ReadProcess(process, &length, &code);
+    const bool ok = data && !code && length == header.size();
+    if (ok) std::memcpy(header.data(), data, length);
+    SDL_free(data);
+    SDL_DestroyProcess(process);
+    return ok;
+}
+
 int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
     if (firmware_only) {
         const bool valid=path && input_hash(fs::u8path(path),ipl_sha256,2097152);
@@ -302,10 +338,8 @@ int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
         copy(out->serial,"GameCube IPL");copy(out->region,"USA");
         return 1;
     }
-    std::ifstream file(fs::u8path(path), std::ios::binary | std::ios::ate);
-    std::array<unsigned char, 0x440> header{};
-    if (!file || file.tellg() != static_cast<std::streamoff>(disc_size) ||
-        !file.seekg(0) || !file.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+    DiscHeader header{};
+    if (!read_disc_header(path, header) ||
         std::memcmp(header.data(), disc_id, 6) || header[6] != disc_number ||
         header[7] != disc_revision || std::memcmp(header.data() + 28, "\xc2\x33\x9f\x3d", 4)) {
         out->verdict = 3;
@@ -313,7 +347,7 @@ int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
     }
     // The room checks the mounted disc's table fingerprint before
     // allowing Host or Join. Include the DOL and FST directory fields.
-    // Play still verifies the complete original against the title SHA-256.
+    // Play verifies the original image or all original game content.
     std::array<uint8_t, 32> digest{};
     recompui_sha256_compute(header.data(), header.size(), digest.data());
     constexpr char hex[] = "0123456789abcdef";
@@ -648,16 +682,9 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
-#ifdef _WIN32
-    const auto python_path=(base/"engine/python/pythonw.exe").u8string();
+    const auto python_path=player_python(base);
     const char* python=python_path.c_str();
-#else
-    // No application-local interpreter is staged on this platform yet, and
-    // packaging refuses it. An unpackaged tree keeps the host interpreter.
-    const auto python_path=(base/"engine/python/bin/python3").u8string();
-    const char* python=fs::is_regular_file(fs::u8path(python_path)) ? python_path.c_str() : "python3";
-#endif
-    if (python==python_path.c_str() && !fs::is_regular_file(fs::u8path(python_path)))
+    if (python_path!="python3" && !fs::is_regular_file(fs::u8path(python_path)))
         throw std::runtime_error("The application is incomplete. Extract a fresh copy before playing.");
     const auto bootstrap=(base/"engine/tools/player_python.py").u8string();
     std::vector<const char*> arguments{python, "-I", "-B", bootstrap.c_str(), runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
@@ -772,6 +799,12 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     std::ofstream(fs::u8path(profile.directory) / "process-result.log")
         << "waited=" << exited << " exit=" << code << " detail=" << SDL_GetError() << '\n';
     SDL_DestroyProcess(process);
+    if (exited && code == 6) {
+        std::ifstream log(fs::u8path(profile.directory) / "play-error.log");
+        std::string reason;
+        if (std::getline(log, reason) && !reason.empty())
+            throw std::runtime_error(reason);
+    }
     if (!exited || code != 0)
         throw std::runtime_error("The game could not start or exited with an error. See play-error.log in the profile directory.");
     return 0;
@@ -854,6 +887,11 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     if (firmware_only) {
         game.rom_patterns=ipl_patterns;game.num_rom_patterns=2;
         game.rom_filter_desc="Original GameCube IPL";
+    } else {
+        static const char* const discs[]{"*.iso", "*.gcm", "*.ciso", "*.gcz", "*.cgz"};
+        game.rom_patterns=discs;
+        game.num_rom_patterns=std::size(discs);
+        game.rom_filter_desc="GameCube disc (ISO, GCM, CISO, GCZ)";
     }
     game.bios_name = "GameCube IPL";
     const char* const bios_patterns[]{"*.bin"};

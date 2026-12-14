@@ -268,6 +268,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt_path=work/profile['application']['receipt']
     receipt=json.loads(receipt_path.read_text(encoding='utf-8'))
     receipt['build_cache']=str(cache)
+    if recipe!='firmware-native':
+        receipt['disc_content']=json.loads((work/'retail-rels/identity.json').read_text(encoding='utf-8'))['disc_content']
     # Every declared selection must be what the host build actually used.
     host_receipt=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8'))
     if manifest:

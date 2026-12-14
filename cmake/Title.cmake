@@ -261,6 +261,7 @@ function(gcnllr_add_title title_directory)
     "${title_directory}/title.json"
     "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/title_runtime.py"
+    "${_GCNLLR_TITLE_ENGINE}/tools/disc_import.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/gba_client.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/rel_format.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/pipeline_cache.py")

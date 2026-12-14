@@ -131,6 +131,8 @@ def package(title,work,output,*,purpose='release'):
     write_json(runtime/'host.json',portable)
     flat={'runtime':'recompcore','native_host':'host.json','native_module':None,
           'controller_profiles':receipt.get('controller_profiles',True),'efb_supersampling':receipt.get('efb_supersampling',False)}
+    if receipt.get('disc_content'):
+        flat['disc_content']=receipt['disc_content']
     if module:
         source=Path(closure['module']['path']);shutil.copy2(source,binary/source.name)
         write_json(runtime/'module.json',{'module':'bin/'+source.name,'sha256':closure['module']['sha256']})
