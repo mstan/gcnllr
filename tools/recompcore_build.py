@@ -516,6 +516,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             '-DGCNLLR_GBA_HUD_ROWS='+str(rows),
             '-DGCNLLR_GBA_PROGRAM='+str(work/'gba'),
             '-DGCNLLR_GBA_ROOT='+os.environ.get('GCNLLR_GBA_ROOT',''),
+            '-DGCNLLR_GBA_ACCESSORY_PORT='+str(gba_link.get('accessory_port',0)),
             '-DGCNLLR_GBA_PORTS='+str(gba_link['ports']),
             '-DGCNLLR_GBA_ID='+gba_link['sha256']])
     configure.append('-DGCNLLR_FUNCTION_NATIVE_SOURCES='+(str(function_manifest) if function_manifest else ''))

@@ -585,6 +585,15 @@ clipping follows the same transform. End every scope in reverse order, including
 early returns. Native fallback discards the abandoned scopes and restores the
 full view. Titles supply layout data and hook bodies; the renderer owns mapping.
 
+## Desktop review
+
+Run an optimized development build from recomp-qa-panel with a nonzero
+`--port` and `endpoint: review` for offline cases. Pass the launcher
+`--profile {profile_dir}` and supply a separate `seed_dir` for review saves.
+The panel discovers the endpoint after Play and resumes the game unless
+Pause on Start is selected. Restart relaunches through Play. Check linked
+handheld windows separately from the console capture.
+
 ## Linked Game Boy Advance clients
 
 A title can declare `build.gba_link` to attach one to four independent
@@ -601,6 +610,19 @@ client's `sha256`, and `entries` mapping EWRAM addresses to `arm` or
 byte offset, EWRAM address and expanded SHA-256. Developer builds
 compile the client into the handheld library. Play derives the matching
 program from the selected disc and validates it before native dispatch.
+
+For a standalone multiboot file use `file` instead of `archive` and
+`member`. Set `reserved_word` when the title excludes the last four bytes
+from its upload. The hash covers the uploaded bytes. A loader that moves
+its tail before decompression may expand over that tail in the compiled
+view. The actual transfer and relocation still use the original disc.
+
+Set `accessory_port` to the last player number (also `ports`) for a local
+optional GBA alongside GameCube pads. Earlier ports stay controllers.
+The accessory defaults to None. A selected GBA answers probes, but its
+window and audio only start after JoyBoot hands off to the client.
+Closing this window unplugs the accessory for this session. The game
+continues and the saved choice applies on the next launch.
 
 Linked titles may set `application.controller_types` to
 `"gba-or-solo-pad"` to offer a local Player 1 Type selector. Omit it to

@@ -308,14 +308,19 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
         spec = PROFILE["build"]["gba_link"]
         if host["configuration"].get("gba_link") != spec:
             raise ValueError("The handheld runtime differs from the selected title")
+        accessory = spec.get("accessory_port")
+        if accessory:
+            mask = env.setdefault("GCNLLR_HANDHELD_MASK", "pad")
+            if mask not in ("pad", "0", str(1 << (accessory-1))):
+                raise ValueError("Invalid accessory port selection")
         if env.get("GCNLLR_HANDHELD_MASK") in ("0", "pad"):
-            if PROFILE['application'].get('controller_types') != 'gba-or-solo-pad':
+            if not accessory and PROFILE['application'].get('controller_types') != 'gba-or-solo-pad':
                 raise ValueError("This title requires a linked handheld.")
             env.pop("GCNLLR_HANDHELD_PROGRAM", None)
             env.pop("GCNLLR_HANDHELD_LAYOUT", None)
             return
         with disc.open("rb") as image:
-            client = read_client(image, image.read(0x440), PROFILE["disc_size"], spec)
+            client = read_client(image, image.read(0x440), disc.stat().st_size, spec)
         source = profile / "handheld-program.bin"
         program = program_image(client, spec)
         if not source.is_file() or source.stat().st_size != len(program) or source.read_bytes() != program:
@@ -446,6 +451,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         command.extend(("--session-record", str(out / "replay")))
     if port:
         command.extend(("--debug-port", str(port)))
+        if os.environ.get("RECOMP_REVIEW_ENDPOINT_FILE"):
+            if netplay:
+                raise ValueError("Desktop review controls require an offline session.")
+            # The panel resumes after it connects unless Pause on Start was selected.
+            command.append("--start-paused")
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)

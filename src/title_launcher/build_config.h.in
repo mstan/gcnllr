@@ -22,6 +22,7 @@ inline constexpr bool firmware_only=@GCN_TITLE_firmware_only@;
 inline constexpr int title_players=@GCN_TITLE_players@;
 inline constexpr bool widescreen_supported=@GCN_TITLE_widescreen@;
 inline constexpr bool solo_pad_supported=@GCN_TITLE_solo_pad@;
+inline constexpr bool optional_handheld=@GCN_TITLE_accessory@;
 inline constexpr int handheld_ports=@GCN_TITLE_handheld_ports@;
 inline constexpr bool handheld_widescreen_supported=@GCN_TITLE_handheld_widescreen@;
 inline constexpr int title_native_fps=@GCN_TITLE_native_fps@;

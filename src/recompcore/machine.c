@@ -2205,9 +2205,15 @@ int main(int argc, char** argv) {
 #endif
     }
 #ifdef GCNLLR_GBA_LINK
+    const char* local_ports=getenv("GCNLLR_HANDHELD_MASK");
+#ifdef GCNLLR_GBA_ACCESSORY_PORT
+    const unsigned accessory=GCNLLR_GBA_ACCESSORY_PORT-1;
+    const unsigned bit=1u<<accessory;
+    const unsigned port_mask=local_ports && strtoul(local_ports,NULL,10)==bit ? bit : 0;
+    machine.blocked_local_ports=~((bit-1u)|port_mask);
+#else
     const unsigned all_ports=(1u<<GCNLLR_GBA_PORTS)-1u;
     unsigned port_mask=all_ports;
-    const char* local_ports=getenv("GCNLLR_HANDHELD_MASK");
     if(disc && !session_netplay && local_ports && *local_ports) {
         if(!strcmp(local_ports,"pad")) {
             port_mask=0;
@@ -2221,14 +2227,20 @@ int main(int argc, char** argv) {
             }
         }
     }
+#endif
     if(disc && port_mask) {
         /* A handheld library built from other declarations is refused before use. */
         if(gba_host_abi_version()!=GBA_HOST_ABI_VERSION) {
             fprintf(stderr,"[handheld] library ABI %u does not match this build (%u)\n",
                     (unsigned)gba_host_abi_version(),(unsigned)GBA_HOST_ABI_VERSION);
             machine.handhelds=NULL;
-        } else
+        } else {
+#ifdef GCNLLR_GBA_ACCESSORY_PORT
+            machine.handhelds=gba_host_create_accessory(accessory,GCNLLR_GBA_ID,hidden,muted);
+#else
             machine.handhelds=gba_host_create_ports(port_mask,GCNLLR_GBA_ID,hidden,muted);
+#endif
+        }
         if(!machine.handhelds) {
             audio_stop(&machine);
             gcn_native_graphics_stop(&machine.graphics);

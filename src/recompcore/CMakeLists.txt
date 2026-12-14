@@ -305,6 +305,10 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR)
     target_link_libraries(gcnllr-native-reset PRIVATE gbarecomp_host)
     set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS
         GCNLLR_GBA_LINK=1 GCNLLR_GBA_ID="${GCNLLR_GBA_ID}" GCNLLR_GBA_PORTS=${GCNLLR_GBA_PORTS})
+    if(GCNLLR_GBA_ACCESSORY_PORT)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS
+          GCNLLR_GBA_ACCESSORY_PORT=${GCNLLR_GBA_ACCESSORY_PORT})
+    endif()
     target_compile_definitions(gcnllr_recompcore_peripherals PRIVATE GCNLLR_GBA_LINK=1)
     add_custom_command(TARGET gcnllr-native-reset POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:gbarecomp_host>"

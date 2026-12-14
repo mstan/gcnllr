@@ -124,6 +124,7 @@ struct Profile {
     bool handheld_supersampling = true;
     int handheld_scale = 2;
     bool solo_pad = false;
+    bool accessory_enabled = false;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = true;
     bool supersampling = true;
@@ -196,6 +197,10 @@ struct Profile {
                     } else break;
                     continue;
                 }
+                if (tag == "accessory" && (id == "0" || id == "1")) {
+                    accessory_enabled = id == "1";
+                    continue;
+                }
                 if (tag == "controller-type" && (id == "gba" || id == "gamecube")) {
                     solo_pad = solo_pad_supported && id == "gamecube";
                     continue;
@@ -240,6 +245,8 @@ struct Profile {
             file << card_enabled[slot] << ' ' << std::quoted(card_paths[slot]) << '\n';
         for (const auto& id : enabled_title_mods)
             file << "title-mod " << id << '\n';
+        if (optional_handheld)
+            file << "accessory " << accessory_enabled << '\n';
         if (solo_pad_supported)
             file << "controller-type " << (solo_pad ? "gamecube" : "gba") << '\n';
         if (handheld_widescreen_supported)
@@ -396,16 +403,16 @@ const auto mods_catalog = [] {
         "Extend the game view horizontally. Choose Fit to screen or a fixed aspect ratio.",
         &Profile::widescreen,&widescreen_option});
     if (efb_supersampling)
-        mods.push_back({supersampling_id, handheld_ports ? "Main screen supersampling" : "Internal resolution",
+        mods.push_back({supersampling_id, handheld_ports ? "GameCube internal resolution" : "Internal resolution",
             "Render at a higher internal resolution for sharper geometry and smoother edges.",
             &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
-        mods.push_back({interpolation_id, handheld_ports ? "GC frame interpolation" : "Frame interpolation",
+        mods.push_back({interpolation_id, handheld_ports ? "GameCube frame interpolation" : "Frame interpolation",
             "Choose the native frame rate or generate in-between frames at a higher presentation rate.",
             &Profile::interpolation, &interpolation_option});
     if (handheld_ports) {
-        mods.push_back({"gcn.handheld-supersampling", "GBA supersampling",
-            "Render all GBA windows at a higher internal resolution before fitting the image to each window.",
+        mods.push_back({"gcn.handheld-supersampling", "GBA internal resolution",
+            "Render the Game Boy Advance picture at a higher resolution without changing the GameCube picture.",
             &Profile::handheld_supersampling, &handheld_scale_option});
         mods.push_back({"gcn.handheld-interpolation", "GBA frame interpolation",
             "Smooth scrolling and sprite movement at up to 120 fps in all GBA windows. Game speed stays the same.",
@@ -636,7 +643,8 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         }
     }
     const std::string interpolation_rate = std::to_string(profile.interpolation && rate > title_native_fps ? rate : 0);
-    const auto local_ports = std::to_string(profile.local_handheld_mask);
+    const auto local_ports = std::to_string(optional_handheld
+        ? (profile.accessory_enabled ? 1u << (title_players - 1) : 0u) : profile.local_handheld_mask);
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
@@ -677,7 +685,10 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     }
     const auto scale = std::to_string(profile.supersampling ? profile.supersampling_scale : 1);
     if (handheld_ports) {
-        if (!match && solo_pad_supported) {
+        if (optional_handheld) {
+            arguments.push_back("--handheld-mask");
+            arguments.push_back(local_ports.c_str());
+        } else if (!match && solo_pad_supported) {
             if (profile.solo_pad) {
                 arguments.push_back("--solo-pad");
             } else {
@@ -859,7 +870,18 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.num_players = title_players;
     game.lock_device = !controller_profiles;
     game.settings_bindings = controller_profiles;
-    if (solo_pad_supported) {
+    if (optional_handheld) {
+        static constexpr unsigned bit = 1u << (title_players - 1);
+        static constexpr RecompLauncherCControllerType types[] = {
+            {0, bit - 1, 0, "GameCube", nullptr, nullptr},
+            {0, bit, 0, "None", "Leave this port disconnected.", nullptr},
+            {1, bit, 0, "Game Boy Advance",
+             "Choose a keyboard or controller under Input. The screen opens when the game starts the link. Close it to disconnect.",
+             "assets/img/pad_gba.tga"}
+        };
+        game.controller_types = types;
+        game.controller_type_count = static_cast<int>(std::size(types));
+    } else if (solo_pad_supported) {
         static constexpr RecompLauncherCControllerType types[] = {
             {0, (1u << handheld_ports) - 1u, 0, "GBA",
              "One GBA opens per connected input. Choose None on unused players.", "assets/img/pad_gba.tga"},
@@ -961,6 +983,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     fs::current_path(fs::u8path(profile.directory));
     auto pads = gcnllr::gamecube_input::defaults();
     RecompLauncherCSettings defaults = settings;
+    if (optional_handheld) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
     if (solo_pad_supported) settings.pad_mode[0] = profile.solo_pad ? 1 : 0;
     if (controller_profiles) {
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
@@ -983,6 +1006,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
                                                        profile.disc.c_str(), chosen, sizeof(chosen));
         if (controller_profiles &&
             (result == RECOMP_LAUNCHER_RESULT_QUIT || result == RECOMP_LAUNCHER_RESULT_LAUNCH)) {
+            if (optional_handheld) profile.accessory_enabled = settings.pad_mode[title_players - 1] == 1;
             if (solo_pad_supported) profile.solo_pad = settings.pad_mode[0] == 1;
             const auto devices = gcnllr::gamecube_input::connected_devices();
             gcnllr::controllers::apply(pads, settings, devices);

@@ -87,7 +87,20 @@ static void handheld_field(GcnNativeMachine* m) {
     int outcome=gba_host_update(m->handhelds,handheld_cycle(m),keys);
     gcn_frame_phase(&m->frame_cost,previous);
     if(outcome<0)m->failed=true;
-    if(!outcome)m->quit=true;
+    if(!outcome) {
+#ifdef GCNLLR_GBA_ACCESSORY_PORT
+        // Unplug at the field boundary. Never expose the handheld input as a pad.
+        session_intervention("handheld disconnected");
+        const unsigned port=GCNLLR_GBA_ACCESSORY_PORT-1;
+        m->blocked_local_ports|=1u<<port;
+        m->peripherals.devices=(GcnSiDevices){0};
+        gcn_si_set_port(&m->peripherals.si,port,NULL);
+        gba_host_destroy(m->handhelds);
+        m->handhelds=NULL;
+#else
+        m->quit=true;
+#endif
+    }
 }
 
 /* Cumulative handheld counters for the frame ring (published as deltas). */
