@@ -558,9 +558,9 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     native->resume=NULL;
     if(native->resume_landed)native->resume_landed(native);
     m->function_interrupt=frame.previous;
-    memcpy(native->fpr,floating,sizeof(floating));
-    memcpy(native->nonvolatile_fpr,nonvolatile_floating,sizeof nonvolatile_floating);
-    native->fpscr=fpscr;
+    const u8* owner=function_ram(m,0xd8u,4u);
+    function_floating_interrupt_return(native,floating,nonvolatile_floating,fpscr,
+        owner ? dr_native_read_be(owner,4) : 0u,context_address);
     native->frame=interrupted_frame;
 }
 

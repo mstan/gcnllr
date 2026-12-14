@@ -21,3 +21,19 @@ static void function_floating_restore(const GcnNativeFloatingState* state,DrNati
     memcpy(native->nonvolatile_fpr,state->nonvolatile,sizeof(state->nonvolatile));
     native->fpscr=state->fpscr;
 }
+
+/* Return the bank captured when an interrupt was delivered. The handler can
+ * switch threads before it returns here; another context may then own the
+ * physical bank through the SDK's lazy FPU (__OSFPUContext). Writing the
+ * snapshot over it would make that owner's next save store these values in
+ * its OSContext. The interrupted context runs with FP disabled in that case
+ * and reloads its own saved bank on its next FP-unavailable trap. */
+static bool function_floating_interrupt_return(DrNativeCpu* native,const DrNativeFloat* fpr,
+                                               const DrNativeFloat* nonvolatile,u32 fpscr,
+                                               u32 owner,u32 context) {
+    if(owner && owner!=context)return false;
+    memcpy(native->fpr,fpr,sizeof(native->fpr));
+    memcpy(native->nonvolatile_fpr,nonvolatile,sizeof(native->nonvolatile_fpr));
+    native->fpscr=fpscr;
+    return true;
+}

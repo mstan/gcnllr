@@ -113,7 +113,32 @@ static void child_continue(DrNativeCpu* native,u8* memory) {
     abort();
 }
 
+/* An interrupt return restores its captured bank unless another context
+ * owns the physical bank through the SDK's lazy FPU. */
+static bool interrupt_return_keeps_foreign_owner(void) {
+    static DrNativeCpu native;
+    DrNativeFloat fpr[14],nonvolatile[18];
+    for(unsigned i=0;i<14;++i)fpr[i].lane[0]=fpr[i].lane[1]=1.0+i;
+    for(unsigned i=0;i<18;++i)nonvolatile[i].lane[0]=nonvolatile[i].lane[1]=100.0+i;
+    const u32 owners[]={0u,CHILD_CONTEXT,ROOT_CONTEXT};
+    for(unsigned k=0;k<3;++k) {
+        memset(&native,0,sizeof native);
+        native.nonvolatile_fpr[17].lane[0]=4503599627370496.0;
+        native.fpscr=7u;
+        const bool restored=function_floating_interrupt_return(&native,fpr,nonvolatile,3u,owners[k],CHILD_CONTEXT);
+        const bool expect=k<2u;
+        if(restored!=expect)return false;
+        if(expect && (native.fpr[13].lane[0]!=14.0 || native.nonvolatile_fpr[17].lane[0]!=117.0 || native.fpscr!=3u))
+            return false;
+        if(!expect && (native.fpr[13].lane[0]!=0.0 ||
+                       native.nonvolatile_fpr[17].lane[0]!=4503599627370496.0 || native.fpscr!=7u))
+            return false;
+    }
+    return true;
+}
+
 int main(void) {
+    if(!interrupt_return_keeps_foreign_owner())return 6;
     static GcnNativeMachine m;
     static FixtureCpu cpu;
     static u8 ram[0x1000];
