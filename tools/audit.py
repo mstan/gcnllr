@@ -9,7 +9,7 @@ from common import ROOT
 
 def main():
     files = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=ROOT).decode().split("\0")
-    forbidden = {".iso", ".gcm", ".rvz", ".wbfs", ".ciso", ".bin", ".raw", ".gci",
+    forbidden = {".iso", ".gcm", ".rvz", ".wbfs", ".ciso", ".gcz", ".cgz", ".bin", ".raw", ".gci",
                  ".gcnsnap", ".gpr", ".exe", ".dll", ".obj", ".o", ".pdb", ".profraw"}
     failures = [path for path in files if path and
                 (Path(path).suffix.lower() in forbidden or ".rep/" in path or "/generated/" in path)]
