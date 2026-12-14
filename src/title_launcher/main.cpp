@@ -4,6 +4,7 @@
 #include "gamecube_memory_cards.hpp"
 #include "keyboard_mouse.hpp"
 #include "recomp_launcher.h"
+#include "session_log.hpp"
 #include "sha256.h"
 #if GCNLLR_TITLE_NETPLAY
 #include "recomp_netplay_host.h"
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -840,6 +842,11 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     profile_directory = absolute_host_path(profile_directory);
     profile.directory = profile_directory;
     fs::create_directories(fs::u8path(profile.directory));
+#if GCNLLR_TITLE_NETPLAY
+    gcnllr::session_log::start(fs::u8path(profile.directory), title_name, netplay_version);
+#else
+    gcnllr::session_log::start(fs::u8path(profile.directory), title_name, "");
+#endif
     profile.load();
     if (!initial_disc.empty()) profile.disc = absolute_host_path(initial_disc);
     if (!initial_bios.empty()) profile.bios = absolute_host_path(initial_bios);
@@ -1098,15 +1105,18 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
 int main(int argc, char** argv) {
     bool background = false;
     std::string directory;
+    int result = 1;
     try {
-        return run_launcher(argc, argv, background, directory);
+        result = run_launcher(argc, argv, background, directory);
     } catch (const std::exception& error) {
+        std::fprintf(stderr, "launcher error: %s\n", error.what());
         if (!directory.empty())
             std::ofstream(fs::u8path(directory) / "launcher-error.log") << error.what() << '\n';
         if (!background)
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title_name, error.what(), nullptr);
-        return 1;
     }
+    gcnllr::session_log::stop();
+    return result;
 }
 
 #ifdef _WIN32

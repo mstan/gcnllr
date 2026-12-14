@@ -206,7 +206,8 @@ function(gcnllr_add_title title_directory)
   include("${RECOMP_UI_ROOT}/recomp_ui.cmake")
   set(_launcher "${_GCNLLR_TITLE_ENGINE}/src/title_launcher")
   configure_file("${_launcher}/build_config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/build_config.h" @ONLY)
-  add_executable(gcnllr-title-app "${_launcher}/main.cpp" "${_launcher}/gamecube_memory_cards.cpp")
+  add_executable(gcnllr-title-app "${_launcher}/main.cpp" "${_launcher}/gamecube_memory_cards.cpp"
+    "${_launcher}/session_log.cpp")
   set_target_properties(gcnllr-title-app PROPERTIES OUTPUT_NAME "${GCN_TITLE_executable}")
   target_compile_features(gcnllr-title-app PRIVATE cxx_std_17)
   target_include_directories(gcnllr-title-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
