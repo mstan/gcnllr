@@ -224,8 +224,10 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         from recompcore_apploader import prepare as prepare_apploader
         from recompcore_build import build as build_host
         from source_checkout import checkout_exact
+        # A decompilation is optional: without one the compiler recovers the
+        # function map from the original DOL.
         annotations=checkout_exact(cache/'annotations'/profile['annotation_commit'],
-            profile['annotation_repository'],profile['annotation_commit'])
+            profile['annotation_repository'],profile['annotation_commit']) if profile.get('annotation_commit') else None
         functions=title_generation.native_functions(work,compiler,annotations,**generation)
         donor_compiler=build_donor_compiler(cache,jobs)
         if module_options and not firmware:

@@ -99,6 +99,7 @@ def main(argv=None):
     if args.command=='annotations':
         from decomp_overlay import load,export
         profile=json.loads(args.title.read_text(encoding='utf-8'))
+        if not profile.get('annotation_commit'):raise SystemExit('This title declares no decompilation to export')
         print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
     if args.command=='replay':
         title_runtime.configure(args.title)

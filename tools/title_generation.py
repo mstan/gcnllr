@@ -171,15 +171,30 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
 def native_functions(work,compiler,annotations,**options):
     from native_hook_codegen import source_hooks
     from native_title import checked_checkout
-    checked_checkout(annotations,PROFILE['annotation_commit'])
-    config=annotations/Path(PROFILE['annotation_config']).parent
-    symbols=config/'symbols.txt';dol=work/'main.dol'
+    dol=work/'main.dol'
     if digest(dol)!=PROFILE['dol_sha256']:raise ValueError('Original DOL changed')
     rel_root=work/'retail-rels';rels=json.loads((rel_root/'identity.json').read_text())
     modules=rels['modules']
     if rels['disc_sha256']!=PROFILE['disc_sha256']:raise ValueError('Original REL identity changed')
     for name,checksum in modules.items():
         if not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name) or digest(rel_root/name)!=checksum:raise ValueError('Original REL changed')
+    if annotations is not None:
+        checked_checkout(annotations,PROFILE['annotation_commit'])
+        config=annotations/Path(PROFILE['annotation_config']).parent
+        symbols=config/'symbols.txt'
+    else:
+        if PROFILE.get('annotation_overlay'):raise ValueError('annotation_overlay needs a decompilation checkout')
+        if modules:raise ValueError('Function discovery covers the DOL only; a title with RELs needs a decompilation symbol map')
+        # The compiler recovers function extents, switch tables and register
+        # save helpers from the original DOL. The map depends only on the DOL
+        # and the compiler, both already in the generation identity below.
+        config=None
+        symbols=work/'function-discovery'/(digest(compiler)[:16]+'-'+PROFILE['dol_sha256'][:16]+'.txt')
+        if not symbols.exists():
+            symbols.parent.mkdir(parents=True,exist_ok=True)
+            pending=symbols.with_suffix('.pending')
+            subprocess.run([str(compiler),'discover-functions',str(dol),str(pending)],check=True)
+            pending.replace(symbols)
     build=PROFILE['build'];hook_path=ROOT/build['hooks'] if build.get('hooks') else None
     overlay=None
     if PROFILE.get('annotation_overlay'):
