@@ -11,8 +11,13 @@ typedef struct {
     u64 native_misses,unsupported_instructions,function_work;
     struct {u64 absolute_cycles;} clock;
     bool function_fallback_requested;
+    uint32_t ui_view_depth,copy_view_depth;
 } GcnNativeMachine;
 static jmp_buf leaving;
+static unsigned view_resets;
+static void function_ui_view(DrNativeCpu* native,float scale,float anchor){(void)native;(void)scale;(void)anchor;++view_resets;}
+static void function_copy_view(DrNativeCpu* native,float ax,float bx){(void)native;(void)ax;(void)bx;++view_resets;}
+static _Noreturn void function_restart(DrNativeCpu* native,u32 site,u32 target){(void)native;(void)site;(void)target;longjmp(leaving,2);}
 static _Noreturn void function_leave(GcnNativeMachine* m){(void)m;longjmp(leaving,1);}
 static void function_clock_commit(GcnNativeMachine* m,int origin) {
     (void)origin;
