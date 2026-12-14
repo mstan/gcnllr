@@ -26,6 +26,10 @@ static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,
         m->ui_view_depth=0;
         function_ui_view(native,1.f,0.f);
     }
+    if(m->copy_view_depth) {
+        m->copy_view_depth=0;
+        function_copy_view(native,1.f,0.f);
+    }
     if(reason==DR_NATIVE_MISS_RETURN)
         function_restart(native,site,target);
     ++m->native_misses;

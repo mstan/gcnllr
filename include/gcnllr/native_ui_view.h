@@ -21,6 +21,11 @@ void gcn_ui_view_latch(uint32_t mode,uint32_t width,uint32_t height);
  * Every returned token must be ended, including identity UINT32_MAX. */
 uint32_t dr_native_ui_view_begin(DrNativeCpu*,float pixel_aspect,float anchor);
 void dr_native_ui_view_end(DrNativeCpu*,uint32_t token);
+/* Texture-copy source columns for a 2D effect the title draws in a widened
+ * space: EFB x = ax * guest x + bx; destinations keep their size. Display
+ * copies are unaffected. Every token must be ended, like UI views. */
+uint32_t dr_native_copy_view_begin(DrNativeCpu*,float ax,float bx);
+void dr_native_copy_view_end(DrNativeCpu*,uint32_t token);
 /* Optional presentation-only handheld objects. The EWRAM bank starts
  * with a byte length and relative 16-bit offsets to packed OBJ triples. */
 void dr_native_handheld_begin(DrNativeCpu*,uint32_t port);

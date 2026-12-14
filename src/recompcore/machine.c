@@ -155,6 +155,8 @@ typedef struct GcnNativeMachine {
     float ui_view_scale,ui_view_anchor,ui_view_stack[64][2];
     u32 ui_view_depth;
     bool ui_view_ready;
+    float copy_view_ax,copy_view_bx,copy_view_stack[8][2];
+    u32 copy_view_depth;
     u64 function_debug_field;
     u64 function_waits;
     u64 function_clock_commits[NATIVE_TIME_COUNT];
@@ -541,6 +543,7 @@ extern int gcnllr_native_gx_overlay_split(float split,float shift);
 extern int gcnllr_native_gx_view_framing(float scale,float anchor_x,float anchor_y);
 #endif
 extern int gcnllr_native_gx_ui_transform(float sx,float sy,float ax,float ay);
+extern int gcnllr_native_gx_copy_view(float ax,float bx);
 #endif
 #endif
 #ifdef GCNLLR_SOFTWARE_GRAPHICS

@@ -84,6 +84,7 @@ typedef struct GcnNativeInterruptFrame {
 
 static _Noreturn void function_leave(GcnNativeMachine*);
 static void function_ui_view(DrNativeCpu*,float,float);
+static void function_copy_view(DrNativeCpu*,float,float);
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
 static _Noreturn void function_restart(DrNativeCpu*,u32,u32);
 static void function_check_code(DrNativeCpu*,u32);
@@ -660,6 +661,41 @@ u32 dr_native_ui_view_begin(DrNativeCpu* native,float pixel_aspect,float anchor)
     m->ui_view_stack[token][0]=m->ui_view_scale;m->ui_view_stack[token][1]=m->ui_view_anchor;
     function_ui_view(native,1.f/pixel_aspect,anchor);
     return token;
+}
+
+/* Texture-copy source columns for a 2D effect drawn in a widened space:
+ * EFB x = ax * guest x + bx. Restore in reverse order, as UI views. */
+static void function_copy_view(DrNativeCpu* native,float ax,float bx) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    GcnNativeMachine* m=native->host;
+    if(m->copy_view_ax==ax && m->copy_view_bx==bx)return;
+    if(!gcn_native_graphics_flush_gather(&m->graphics) || !gcnllr_native_gx_copy_view(ax,bx)) {
+        m->failed=true;function_leave(m);
+    }
+    m->copy_view_ax=ax;m->copy_view_bx=bx;
+#else
+    (void)native;(void)ax;(void)bx;
+#endif
+}
+
+u32 dr_native_copy_view_begin(DrNativeCpu* native,float ax,float bx) {
+    GcnNativeMachine* m=native->host;
+    if(!m->copy_view_depth){m->copy_view_ax=1.f;m->copy_view_bx=0.f;}
+    if(ax==1.f && bx==0.f && !m->copy_view_depth)return UINT32_MAX;
+    if(!isfinite(ax) || ax<=0.f || !isfinite(bx) || m->copy_view_depth>=8u)
+        function_unsupported(native,native->instruction_pc,m->copy_view_depth);
+    const u32 token=m->copy_view_depth++;
+    m->copy_view_stack[token][0]=m->copy_view_ax;m->copy_view_stack[token][1]=m->copy_view_bx;
+    function_copy_view(native,ax,bx);
+    return token;
+}
+
+void dr_native_copy_view_end(DrNativeCpu* native,u32 token) {
+    if(token==UINT32_MAX)return;
+    GcnNativeMachine* m=native->host;
+    if(token+1u!=m->copy_view_depth)function_unsupported(native,native->instruction_pc,token);
+    --m->copy_view_depth;
+    function_copy_view(native,m->copy_view_stack[token][0],m->copy_view_stack[token][1]);
 }
 
 void dr_native_ui_view_end(DrNativeCpu* native,u32 token) {
