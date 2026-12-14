@@ -6,6 +6,8 @@
 #include "gcnllr/memory_access.h"
 #include <gc_wii/exclusive_file.h>
 #include <diagnostics_server.h>
+#include <recomp_diagnostics/review_server.h>
+#include <filesystem>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -191,6 +193,7 @@ u8 channel(int n) {return u8(n<0 ? 0 : n>255 ? 255 : n);}
 struct GcnNativeDebug {
     GcnNativeDebugConfig config{};
     DiagServer* server{};
+    RecompReviewServer* review{};
     u16 port{};
     bool quit{},paused{},checkpoint{};
     u32 checkpoint_field{};
@@ -200,7 +203,71 @@ struct GcnNativeDebug {
     u32 replay_tick{},checkpoint_tick{};
     Clock::time_point next_poll{};
     ~GcnNativeDebug() {
+        recomp_review_destroy(review);
         diag_server_destroy(server);
+    }
+    bool attach_review() {
+        RecompReviewConfig cfg{};
+        cfg.engine="gcnllr";
+        cfg.build_json=R"({"purpose":"developer"})";
+        cfg.prepare="none";
+        cfg.restart="relaunch_owner_play";
+        cfg.user=this;
+        cfg.status=[](void* user,RecompReviewStatus* out) {
+            auto& s=*static_cast<GcnNativeDebug*>(user);
+            out->phase=s.paused?"paused":"running";
+            out->scene="cold_start";
+            out->paused=s.paused;
+            out->frame=s.state().fields;
+            // Readback resolves on a later present. Keep the most recent
+            // composition available across Pause without advancing the game.
+            if (!s.paused && s.config.request_present && s.config.take_present)
+                s.config.request_present();
+        };
+        cfg.pause=[](void* user,char*,size_t) {
+            gcn_native_debug_set_paused(static_cast<GcnNativeDebug*>(user),true);
+            return true;
+        };
+        cfg.resume=[](void* user,char*,size_t) {
+            gcn_native_debug_set_paused(static_cast<GcnNativeDebug*>(user),false);
+            return true;
+        };
+        cfg.request_quit=[](void* user) {static_cast<GcnNativeDebug*>(user)->quit=true;};
+        if (config.take_present && config.request_present) {
+            cfg.capture_png=[](void* user,const char* path,const char*,char* reason,size_t size) {
+                namespace fs=std::filesystem;
+                auto& s=*static_cast<GcnNativeDebug*>(user);
+                char folder[32768];
+                try {
+                    const auto file=fs::u8path(path);
+                    if (recomp_review_environment("RECOMP_REVIEW_CAPTURE_DIR",folder,sizeof folder)!=1 ||
+                        !fs::equivalent(file.parent_path(),fs::u8path(folder)) ||
+                        file.extension()!=".png" || fs::symlink_status(file).type()!=fs::file_type::not_found) {
+                        std::snprintf(reason,size,"Choose a new PNG in the review capture folder");
+                        return false;
+                    }
+                } catch (const std::exception&) {
+                    std::snprintf(reason,size,"Invalid review capture path");
+                    return false;
+                }
+                const u8* rgba=nullptr;
+                u32 w=0,h=0;
+                if (!s.config.take_present(&rgba,&w,&h)) {
+                    std::snprintf(reason,size,"No frame available yet. Resume gameplay before capturing.");
+                    return false;
+                }
+                return recomp_review_write_png_rgba(path,w,h,rgba,size_t(w)*4,reason,size);
+            };
+        }
+        char message[512]={};
+        review=recomp_review_create_from_env(&cfg,message,sizeof message);
+        if (*message) {
+            std::fprintf(stderr,"[review] %s\n",message);
+            return false;
+        }
+        // The panel sends resume automatically unless Pause on Start is set.
+        if (review) paused=true;
+        return true;
     }
     GcnNativeDebugState state() const {
         GcnNativeDebugState s{};if(config.state)config.state(config.user,&s);return s;
@@ -586,6 +653,8 @@ struct GcnNativeDebug {
                std::floor(visor)!=visor)
                 return error("invalid keyboard/mouse input");
             input.visor_step=static_cast<int32_t>(visor);
+            if (r.find("lock_on")!=r.end() && !uint_field(r,"lock_on",1,input.lock_on))
+                return error("invalid mouse aim modifier");
             if(!config.keyboard_mouse(config.user,port,*cmd=="set_keyboard_mouse" ? &input : nullptr))
                 return error("could not set keyboard/mouse input");
         } else if(*cmd=="clear_controller") {
@@ -662,6 +731,7 @@ extern "C" GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig* co
            const std::string response=owner->request(text);
            diag_server_write(server,response.data(),response.size());
        },s.get()))return nullptr;
+    if (!s->attach_review()) return nullptr;
     s->port=diag_server_port(s->server);return s.release();
 }
 extern "C" u16 gcn_native_debug_port(const GcnNativeDebug* s) {return s ? s->port:0;}
@@ -687,4 +757,5 @@ extern "C" void gcn_native_debug_pump(GcnNativeDebug* s) {
     if(s->checkpoint && s->state().fields>=s->checkpoint_field) {s->paused=true;s->checkpoint=false;}
     const auto now=Clock::now();if(now<s->next_poll)return;s->next_poll=now+std::chrono::milliseconds(2);
     if(!diag_server_poll(s->server))s->quit=true;
+    if(s->review)recomp_review_poll(s->review);
 }

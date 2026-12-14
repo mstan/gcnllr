@@ -31,6 +31,30 @@ For a 60 fps title starting at native resolution with 120 fps presentation:
 Declare widescreen support only when the title supplies its framing data/hooks.
 No launcher or presentation implementation belongs in the title repository.
 
+## Mouse and keyboard
+
+Titles with a native relative aim hook can declare `application.mouse_actions`
+and `application.mouse_help` to opt into a rebindable GameCube pad layout.
+The player selects Keyboard in Controls and enables Mouse + Keyboard in Mods.
+The shared input layer supplies movement, buttons and trigger pressure on
+that port. The title hook reads relative motion through
+`gcn_native_keyboard_mouse` during gameplay. Stop requesting motion or use
+`GCNLLR_MOUSE_NO_ACTIVATE` while scripted input or a menu owns the player.
+
+Provide one entry for each of `up down left right a b x y z start l r soft-l
+soft-r confirm cancel aim-modifier`. Each contains a label, group and up to three SDL
+scancodes or mouse buttons, for example
+`"a": {"label":"Interact","group":"Actions","bindings":"key:8,key:44"}`.
+Use `none` for an empty binding. Confirm and cancel apply to menus. The
+soft trigger actions supply analog pressure without the digital click.
+The aim modifier is recorded in the mouse sample's `lock_on` field.
+Vertical inversion applies only while holding it so directional gestures
+continue to match the screen. The title defines the gesture response.
+This layout starts disabled. Existing titles without these fields retain
+their original bindings and defaults.
+
+## Linked handhelds
+
 For titles with `build.gba_link`, set `application.handheld_widescreen` to
 `true` to expose an independent Handheld widescreen mod. When both are
 supported the console control is named Main screen widescreen. Each mod

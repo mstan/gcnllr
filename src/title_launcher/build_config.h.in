@@ -5,6 +5,10 @@
 struct TitleModSpec { const char* id; const char* name; const char* description; };
 inline constexpr std::array<TitleModSpec, @GCN_TITLE_mod_count@> title_mods{{
 @GCN_TITLE_mod_rows@}};
+struct MouseActionSpec { const char* id; const char* label; const char* group; const char* bindings; };
+inline constexpr std::array<MouseActionSpec, @GCN_TITLE_mouse_count@> title_mouse_actions{{
+@GCN_TITLE_mouse_rows@}};
+inline constexpr char title_mouse_help[]="@GCN_TITLE_mouse_help@";
 
 inline constexpr char title_name[]="@GCN_TITLE_name@";
 inline constexpr char profile_name[]="@GCN_TITLE_profile_name@";

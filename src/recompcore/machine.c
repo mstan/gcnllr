@@ -2351,7 +2351,7 @@ int main(int argc, char** argv) {
         if(machine.link_events.ports)dc.link_events=&machine.link_events;
 #endif
         machine.debug=gcn_native_debug_start(&dc,debug_port);
-        gcn_native_debug_set_paused(machine.debug,start_paused);
+        if (start_paused) gcn_native_debug_set_paused(machine.debug,true);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
         else fprintf(stderr,"[system-native] localhost debug-port=%u\n",gcn_native_debug_port(machine.debug));
         if(replay_pad_read) {

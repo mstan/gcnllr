@@ -33,6 +33,31 @@
 namespace {
 namespace fs = std::filesystem;
 namespace mk = gcnllr::keyboard_mouse;
+constexpr bool pad_aim = !title_mouse_actions.empty();
+static_assert(!pad_aim || title_mouse_actions.size() == mk::PadActionCount);
+constexpr int mouse_action_count = pad_aim ? int(mk::PadActionCount) : int(mk::ActionCount);
+
+const auto& mouse_actions() {
+    static const auto catalog = [] {
+        auto result = mk::actions;
+        for (size_t i = 0; i < title_mouse_actions.size(); ++i) {
+            const auto& item = title_mouse_actions[i];
+            result[i] = {item.id, item.label, item.group, {}};
+            if (!mk::parse_bindings(item.bindings, result[i].initial))
+                throw std::runtime_error("Invalid default mouse or keyboard binding.");
+        }
+        return result;
+    }();
+    return catalog;
+}
+
+mk::Settings mouse_defaults() {
+    mk::Settings result;
+    result.pad_layout = pad_aim;
+    for (int i = 0; i < mouse_action_count; ++i)
+        result.bindings[i] = mouse_actions()[i].initial;
+    return result;
+}
 std::string runtime_directory;
 constexpr char diagnostics_id[] = "gcn.gameplay-diagnostics";
 constexpr char widescreen_id[] = "gcn.widescreen";
@@ -107,8 +132,8 @@ struct Profile {
     int supersampling_scale = default_supersampling;
     int widescreen_aspect = 0;
     int multiplayer_aspect = default_multiplayer_aspect;
-    bool use_keyboard_mouse = true;
-    mk::Settings keyboard_mouse;
+    bool use_keyboard_mouse = !pad_aim;
+    mk::Settings keyboard_mouse = mouse_defaults();
     std::array<std::string, 2> card_paths;
     std::array<bool, 2> card_enabled{true, true};
     std::set<std::string> enabled_title_mods;
@@ -146,8 +171,11 @@ struct Profile {
                 std::string bindings;
                 std::getline(file, bindings);
                 std::istringstream encoded(bindings);
-                if (keyboard_mouse.load(encoded))
+                mk::Settings saved = mouse_defaults();
+                if (saved.load(encoded) && saved.pad_layout == pad_aim) {
+                    keyboard_mouse = saved;
                     use_keyboard_mouse = mouse;
+                }
             }
             load_choice(file, multiplayer_aspect, std::begin(multiplayer_aspect_choices),
                         std::end(multiplayer_aspect_choices));
@@ -385,7 +413,7 @@ const auto mods_catalog = [] {
     }
     if (keyboard_mouse_supported)
         mods.push_back({keyboard_mouse_id, "Mouse + Keyboard",
-            "Click in gameplay to capture mouse aim. Press Escape for aim settings.",
+            title_mouse_help,
             &Profile::use_keyboard_mouse});
     for (const auto& spec : title_mods)
         mods.push_back({spec.id, spec.name, spec.description, nullptr});
@@ -401,7 +429,7 @@ bool is_mouse_mod(const char* package) {
 int option_count(const Mod& mod) {
     if (GCNLLR_TITLE_NETPLAY && !handheld_ports && mod.option == &widescreen_option)
         return 2;
-    return is_mouse_mod(mod.id) ? mk::ActionCount + 2 : mod.option ? 1 : 0;
+    return is_mouse_mod(mod.id) ? mouse_action_count + 2 : mod.option ? 1 : 0;
 }
 
 int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
@@ -455,11 +483,11 @@ const ModOption* option_for(const char* package, const char* option = nullptr) {
 
 int mod_option(void* context, const char* package, int index, RecompLauncherCModOption* out) {
     if (is_mouse_mod(package)) {
-        if (index < 0 || index >= mk::ActionCount + 2)
+        if (index < 0 || index >= mouse_action_count + 2)
             return 0;
         const auto& settings = static_cast<Profile*>(context)->keyboard_mouse;
         if (index >= 2) {
-            const auto& action = mk::actions[index - 2];
+            const auto& action = mouse_actions()[index - 2];
             copy(out->id, action.id);
             copy(out->label, action.label);
             copy(out->group, action.group);
@@ -534,10 +562,12 @@ int set_mod_option(void* context, const char* package, const char* option, const
                 return 0;
             settings.invert_y = token == "true";
         } else {
-            const auto action = std::find_if(mk::actions.begin(), mk::actions.end(),
+            const auto first = mouse_actions().begin();
+            const auto end = first + mouse_action_count;
+            const auto action = std::find_if(first, end,
                 [=](const mk::ActionInfo& item) { return id == item.id; });
-            if (action == mk::actions.end() ||
-                !mk::parse_bindings(token, settings.bindings[action - mk::actions.begin()]))
+            if (action == end ||
+                !mk::parse_bindings(token, settings.bindings[action - first]))
                 return 0;
         }
         if (!proposed.save())
