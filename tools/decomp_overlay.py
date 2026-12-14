@@ -19,10 +19,33 @@ def contained(root, relative):
     return path
 
 
+def build_hashes(path):
+    """Read a dtk-template ``shasum -c`` list: one ``SHA1  build/VERSION/OUTPUT`` per line."""
+    hashes = {}
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'([0-9a-fA-F]{40}) [ *](\S+)', line.strip())
+        if not match or match[2] in hashes:
+            raise ValueError(f'Unsupported build hash declaration: {path.name}:{number}')
+        hashes[match[2]] = match[1].lower()
+    return hashes
+
+
 def config_objects(root, relative):
-    """Read the DTK object's hash/symbol/split declarations, not general YAML."""
+    """Read the DTK object's hash/symbol/split declarations, not general YAML.
+
+    An object without a ``hash`` takes its SHA-1 from the checkout's
+    ``build.sha1`` beside the config: the hash the decomp's own check step
+    requires of that object's matching link output. dtk-template names the
+    outputs ``build/VERSION/NAME.dol`` and ``build/VERSION/NAME/NAME.rel``
+    (tools/project.py LinkStep.output), using each object's declared ``name``.
+    The importer still compares the hash with the original module's bytes.
+    """
     records = []
     current = None
+    main_names = []
+    names = {}
     for line in contained(root, relative).read_text(encoding='utf-8').splitlines():
         match = re.fullmatch(r'(?:- )?object: (\S+)', line)
         if match:
@@ -31,7 +54,31 @@ def config_objects(root, relative):
         match = re.fullmatch(r'\s*(hash|symbols|splits): (\S+)', line)
         if match and current is not None:
             current[match[1]] = match[2]
-    if not records or any(set(row) != {'object', 'hash', 'symbols', 'splits'} for row in records):
+        match = re.fullmatch(r'name: (\S+)', line)
+        if match:
+            main_names.append(match[1])
+        match = re.fullmatch(r'\s+name: (\S+)', line)
+        if match and len(records) > 1:
+            names.setdefault(len(records) - 1, []).append(match[1])
+    if records:
+        names[0] = main_names
+    if any('hash' not in row for row in records):
+        config = Path(relative)
+        declared = build_hashes(contained(root, (config.parent / 'build.sha1').as_posix()))
+        for index, row in enumerate(records):
+            if 'hash' in row:
+                continue
+            if len(names.get(index, ())) != 1:
+                raise ValueError('DTK object without a hash or one link name: ' + row['object'])
+            name = names[index][0]
+            output = f"build/{config.parent.name}/{name}" + (f"/{name}.rel" if index else '.dol')
+            if output not in declared:
+                raise ValueError('No declared build hash for DTK object: ' + row['object'])
+            row['hash'] = declared[output]
+            row['hash_source'] = (config.parent / 'build.sha1').as_posix()
+    required = {'object', 'hash', 'symbols', 'splits'}
+    if not records or any(not required <= set(row) or set(row) - required - {'hash_source'}
+                          for row in records):
         raise ValueError('Incomplete DTK object identity declarations')
     return records
 
@@ -135,10 +182,14 @@ def module_overlay(root, record, original, *, rel):
                          and unit['start'] <= start < unit['end'] and start + size <= unit['end']})
         symbols.append({'name': name, 'section': section, 'start': start, 'size': size,
                         'type': props.get('type', 'unknown'), 'sources': owners})
+    metadata = {record['splits']: digest(split_path), record['symbols']: digest(symbol_path)}
+    if 'hash_source' in record:
+        metadata[record['hash_source']] = digest(contained(root, record['hash_source']))
     return {'module': original.name, 'module_id': struct.unpack_from('>I', data)[0] if rel else 0,
             'coordinates': 'section-relative' if rel else 'absolute',
             'sha256': hashlib.sha256(data).hexdigest(), 'decomp_sha1': record['hash'],
-            'metadata': {record['splits']: digest(split_path), record['symbols']: digest(symbol_path)},
+            'decomp_sha1_source': record.get('hash_source', 'config'),
+            'metadata': metadata,
             'sections': declarations, 'units': units, 'symbols': symbols,
             'binary_sections': binary}
 
