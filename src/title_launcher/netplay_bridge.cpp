@@ -97,6 +97,15 @@ public:
     void link_failed(Link& link) {
         if (!link.alive) return;
         link.alive = false;
+        // A guest only has an ICE link to the host. Relay the failed seat
+        // before our own game can exit and send the host's BYE.
+        if (host && slot_count > 2) {
+            rnet_u8 bytes[RNET_PACKET_PIPE_MAX];
+            const int n = rnet_packet_hub_departure(bytes, sizeof bytes, magic, session_id,
+                                                     link.session_slot, slot_count);
+            if (n > 0)
+                for (int i = 0; i < 3; ++i) send_to_peers(bytes, static_cast<size_t>(n), -1);
+        }
         if (link.session_slot >= 0 &&
             rnet_packet_pipe_link_lost(pipe, static_cast<rnet_u8>(link.session_slot)) < 0)
             pipe_failed();
