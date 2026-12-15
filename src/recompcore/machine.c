@@ -2470,7 +2470,7 @@ int main(int argc, char** argv) {
                 }
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_DEBUG);
 #ifdef GCNLLR_RECOMP_NETPLAY
-                rnet_session_pump(machine.netplay.session);
+                if(machine.netplay.session)rnet_session_pump(machine.netplay.session);
 #endif
                 gcn_native_debug_idle();
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_HOST);

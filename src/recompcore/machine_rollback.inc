@@ -166,6 +166,11 @@ static bool rollback_open(GcnNativeMachine* m,u32 entry) {
     rb->entry=entry;
     rb->seat=m->netplay.local_slot;
     rb->seats=m->netplay.count;
+    /* Rollback owns pumping, resync and session replacement from here. */
+    if(m->netplay.driver) {
+        m->netplay.session=rnet_driver_detach(m->netplay.driver);
+        m->netplay.driver=NULL;
+    }
     rb->delay=rnet_session_committed_delay(m->netplay.session);
     m->rollback=rb;
     const RNetRbDriverConfig config={.session=&m->netplay.session,.local_slot=&rb->seat,
