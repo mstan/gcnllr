@@ -171,7 +171,7 @@ typedef struct GcnSessionScript {
     GcnSessionScriptOp* ops;
     size_t count,pc;
     u32 remaining;   /* fields left in the current timed op */
-    bool started;
+    bool started,hidden_match;
     GcnSessionInput input;
     u32 watch[8];u8 watched[8];u32 watches;
     u32 logs;
@@ -307,7 +307,7 @@ static void session_script_field(GcnNativeMachine* m) {
         case SCRIPT_MARK:script_log(s,"mark %s",op->text);break;
         case SCRIPT_PORTRAIT: {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-            if(!getenv("GCNLLR_PREPARE_MEDIA")) {m->failed=true;return;}
+            if(!s->hidden_match && !getenv("GCNLLR_PREPARE_MEDIA")) {m->failed=true;return;}
             if(!s->remaining) {
                 if(!gcnllr_native_gx_request_present()){m->failed=true;return;}
                 s->remaining=1;

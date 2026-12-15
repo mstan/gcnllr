@@ -226,7 +226,7 @@ static bool rollback_admit(GcnNativeMachine* m) {
     GcnRollback* rb=m->rollback;
     if(rb->tick_running)rnet_rb_driver_finish_frame(rb->driver);
     rb->tick_running=false;
-    netplay_sample_host(&m->netplay);
+    netplay_sample_host(m);
     while(!m->failed && !m->quit) {
         if(!gcn_netplay_pump(&m->netplay)) {m->failed=true;break;}
         const RNetRbAdmit admission=rnet_rb_driver_poll_admit(rb->driver);
