@@ -282,9 +282,11 @@ def run(args):
             check(elapsed < 15, "late failure notification")
             return
         thread = main_thread(games[-1])
+        cases = [("simulation", .3), ("simulation", 5), ("simulation", 30), ("process", 5)]
+        if args.case != "stalls":
+            cases = [item for item in cases if item[0] == args.case]
         for repeat in range(args.repeats):
-            for mode, seconds in [("simulation", .3), ("simulation", 5), ("simulation", 30),
-                                  ("process", 5)]:
+            for mode, seconds in cases:
                 healthy()
                 held = pause(games[-1], thread, mode, seconds, hub)
                 begin = time.perf_counter()
@@ -309,6 +311,8 @@ def run(args):
                   f"seat {i} failed")
             print("seat", i, match[0], "exit", p.returncode)
             check(p.returncode == 0, "bad player exit")
+            if args.case == "simulation":
+                check(int(match[1]) < 1024, "simulation pause exceeded the inbound target")
         print("completed", args.repeats, "rounds")
     finally:
         hub.close()
@@ -335,7 +339,7 @@ if __name__ == "__main__":
     parser.add_argument("--start", type=int, default=6000)
     parser.add_argument("--min-rate", type=float, default=30)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--case", choices=("startup","drop","stalls"), default="stalls")
+    parser.add_argument("--case", choices=("startup","drop","stalls","simulation","process"), default="stalls")
     options = parser.parse_args()
     if (options.latency < 0 or not 0 <= options.loss < 1 or options.repeats < 1
             or options.start < 1 or options.min_rate <= 0):
