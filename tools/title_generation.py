@@ -146,17 +146,17 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     rel_root = work / 'retail-rels'
     if include_rels:
         rel_root.mkdir(exist_ok=True)
-        for name, content in modules.items():
+        for name, data in modules.items():
             path = rel_root / name
-            if path.exists() and path.read_bytes() != content:
+            if path.exists() and path.read_bytes() != data:
                 raise FileExistsError(f'Choose a fresh work root. Existing input differs: {path}')
     workflow.write_original_regions(prepared, work)
     if include_rels:
-        for name, content in modules.items():
+        for name, data in modules.items():
             path = rel_root / name
             if not path.exists():
                 with path.open('xb') as output:
-                    output.write(content)
+                    output.write(data)
     if include_rels:
         from common import write_json
         write_json(rel_root / "identity.json", {
