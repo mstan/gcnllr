@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Shared player launch path, moved from the first GameCube consumer."""
 from contextlib import contextmanager
-import hashlib,json,os,re,shutil,subprocess,sys
+import hashlib,json,os,re,shutil,subprocess,sys,threading
 from pathlib import Path
 from uuid import uuid4
 import workflow_support as workflow
@@ -342,6 +342,32 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
             env["SDL_AUDIODRIVER"] = "dummy"
 
 
+def run_logged(command, log, **options) -> int:
+    """Run the runtime with its output in the session's run.log AND on this
+    process's stderr, which the player launcher keeps in its own capped log --
+    the one file a player sends. Bytes pass through unchanged."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+
+    def copy() -> None:
+        sink = getattr(sys.stderr, "buffer", None)
+        for chunk in iter(lambda: process.stdout.read1(65536), b""):
+            log.write(chunk)
+            log.flush()
+            if sink is not None:
+                try:
+                    sink.write(chunk)
+                    sink.flush()
+                except (OSError, ValueError):
+                    sink = None  # no launcher log attached; run.log still has it
+
+    reader = threading.Thread(target=copy, daemon=True)
+    reader.start()
+    code = process.wait()
+    reader.join()
+    process.stdout.close()
+    return code
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
@@ -350,7 +376,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     widescreen_aspect: str = "fit", handheld_aspect: str = "fit", handheld_mask: int | str | None = None, handheld_scale: int = 1, handheld_interpolation: bool = False, netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
                     netplay_input: Path | None = None, netplay_blank_card: bool = False,
-                    recipe_seed: bool = True) -> int:
+                    recipe_seed: bool = True, netplay_pipe: list[int] | None = None) -> int:
     from common import environment, write_json
 
     module = receipt.get("native_module")
@@ -442,6 +468,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         else:
             identity = identity[:8]
         command.extend(("--netplay", *netplay, identity))
+        if netplay_pipe:
+            command.extend(("--netplay-pipe", *(str(handle) for handle in netplay_pipe)))
         if netplay_blank_card:
             command.append("--netplay-blank-card-a")
     else:
@@ -551,10 +579,17 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                                      "requested_efb_scale": env.get("GCNLLR_EFB_SCALE", "1"),
                                      "frame_interpolation": bool(interpolation_fps),
                                      "interpolation_fps": interpolation_fps, "accepted": False})
+    if netplay_pipe and (netplay is None or os.name != "nt"):
+        raise ValueError("A launcher match pipe needs a Windows netplay match.")
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        code = subprocess.run(command, cwd=out, env=env, stdout=log,
-                              stderr=subprocess.STDOUT, creationflags=flags).returncode
+        options = {}
+        if netplay_pipe:
+            # Only the match pipe (plus the standard handles) reaches the game.
+            info = subprocess.STARTUPINFO()
+            info.lpAttributeList = {"handle_list": list(netplay_pipe)}
+            options["startupinfo"] = info
+        code = run_logged(command, log, cwd=out, env=env, creationflags=flags, **options)
     if host.get("configuration", {}).get("development") is True:
         try:
             from pipeline_cache import export_learned
@@ -572,7 +607,8 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          interpolation_fps: int | None = None, netplay: list[str] | None = None, netplay_handhelds: str | None = None,
          widescreen_aspect: str = "fit", handheld_aspect: str = "fit", handheld_mask: int | str | None = None, handheld_scale: int = 1, handheld_interpolation: bool = False, netplay_aspect: str = "16:9",
          keyboard_mouse: str | None = None, cards: list[str] | None = None,
-         netplay_input: Path | None = None, netplay_blank_card: bool = False, recipe_seed: bool = True) -> int:
+         netplay_input: Path | None = None, netplay_blank_card: bool = False, recipe_seed: bool = True,
+         netplay_pipe: list[int] | None = None) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
@@ -617,7 +653,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
                                        netplay_aspect=netplay_aspect,
                                        keyboard_mouse=keyboard_mouse, cards=cards,
                                        netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,
-                                       recipe_seed=recipe_seed)
+                                       recipe_seed=recipe_seed, netplay_pipe=netplay_pipe)
             else:
                 raise ValueError("Build the native player runtime before playing.")
             if code:

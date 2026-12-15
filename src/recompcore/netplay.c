@@ -120,7 +120,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
        !parse_u32(args[1],10,&slot) || slot>=count ||
        !parse_u32(args[2],10,&delay) || delay<2 || delay>20 ||
        !parse_u32(wire_identity,16,&identity) || !identity ||
-       (!playback && !args[4][0]))
+       (!playback && !args[4][0] && !net->pipe_handles[0]))
         return false;
     const char* aspect=getenv("GCNLLR_NETPLAY_ASPECT");
     net->aspect_width=16;
@@ -169,11 +169,31 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         fprintf(stderr,"[netplay] simulation profile registration failed\n");
         goto failed;
     }
-    const int opened=count>2 && slot==0 && !args[5][0]
-        ? rnet_session_start_lan_hub(net->session,args[4])
-        : rnet_session_start_lan(net->session,args[4],args[5]);
+    int opened;
+    if(net->pipe_handles[0]) {
+        /* The launcher holds the ICE links (host hub or guest) and relays
+         * every datagram; this process opens no socket. */
+        rnet_u32 input,output;
+        if(!net->pipe_handles[1] || !parse_u32(net->pipe_handles[0],10,&input) ||
+           !parse_u32(net->pipe_handles[1],10,&output)) {
+            fprintf(stderr,"[netplay] invalid launcher pipe handles\n");
+            goto failed;
+        }
+        net->pipe=rnet_packet_pipe_open((uintptr_t)input,(uintptr_t)output,2);
+        if(!net->pipe) {
+            fprintf(stderr,"[netplay] could not open the launcher's match pipe\n");
+            goto failed;
+        }
+        const RNetPacketTransport transport=rnet_packet_pipe_transport(net->pipe);
+        opened=rnet_session_start_external(net->session,&transport);
+        if(!opened)fprintf(stderr,"[netplay] transport=launcher ICE relay\n");
+    } else {
+        opened=count>2 && slot==0 && !args[5][0]
+            ? rnet_session_start_lan_hub(net->session,args[4])
+            : rnet_session_start_lan(net->session,args[4],args[5]);
+    }
     if(opened) {
-        fprintf(stderr,"[netplay] LAN transport initialization failed\n");
+        fprintf(stderr,"[netplay] transport initialization failed\n");
         goto failed;
     }
 
@@ -188,10 +208,16 @@ failed:
 
 void gcn_netplay_close(GcnNetplay* net) {
     net->input_playback=false;
-    if(!net->session)return;
-    rnet_session_send_bye(net->session);
-    rnet_session_destroy(net->session);
-    net->session=NULL;
+    if(net->session) {
+        rnet_session_send_bye(net->session);
+        rnet_session_destroy(net->session);
+        net->session=NULL;
+    }
+    /* After the session: it may send its bye through the pipe. */
+    if(net->pipe) {
+        rnet_packet_pipe_close(net->pipe);
+        net->pipe=NULL;
+    }
 }
 
 static int session_error(GcnNetplay* net) {

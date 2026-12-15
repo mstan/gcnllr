@@ -53,6 +53,8 @@ def main(argv=None):
     play.add_argument('--cards',nargs=2)
     play.add_argument('--netplay',nargs=6)
     play.add_argument('--netplay-handhelds',choices=('mine','all'))
+    play.add_argument('--netplay-pipe',nargs=2,type=int,metavar=('INPUT','OUTPUT'),
+        help='Inherited pipe handles the launcher relays this match over (online ICE)')
     play.add_argument('--netplay-aspect',choices=('4:3','16:9','21:9','32:9'),default='16:9')
     play.add_argument('--no-recipe-seed',action='store_true',
         help='Start without the title graphics recipe seed (cold renderer cache checks)')
@@ -118,7 +120,7 @@ def main(argv=None):
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         title_mods=args.title_mod,
         efb_scale=args.efb_scale,interpolation_fps=args.interpolation_fps,
-        keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,netplay_handhelds=args.netplay_handhelds,
+        keyboard_mouse=args.keyboard_mouse,cards=args.cards,netplay=args.netplay,netplay_handhelds=args.netplay_handhelds,netplay_pipe=args.netplay_pipe,
         widescreen_aspect=args.widescreen_aspect,handheld_aspect=args.handheld_aspect,
         handheld_mask=args.handheld_mask,handheld_scale=args.handheld_scale,handheld_interpolation=args.handheld_interpolation,netplay_aspect=args.netplay_aspect,
         recipe_seed=not args.no_recipe_seed)

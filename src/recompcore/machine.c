@@ -1852,6 +1852,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     const char* netplay_args[7]={0};
+    const char* netplay_pipe[2]={0};
     bool netplay_blank_card=false;
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
@@ -1906,6 +1907,9 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
         else if (!strcmp(argv[i],"--netplay-blank-card-a")) netplay_blank_card=true;
+        else if (!strcmp(argv[i],"--netplay-pipe") && i+2<argc && !netplay_pipe[0]) {
+            netplay_pipe[0]=argv[++i];netplay_pipe[1]=argv[++i];
+        }
         else if (!strcmp(argv[i],"--netplay") && i+7<argc && !netplay_args[0]) {
             for(unsigned j=0;j<7;j++)netplay_args[j]=argv[++i];
         }
@@ -1952,6 +1956,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_blank_card && !netplay_args[0])return 2;
+    if(netplay_pipe[0] && !netplay_args[0])return 2;
     if(netplay_args[0] && session.replay && replay_pad_read)return 2;
     if(netplay_args[0] && (!play || sram_path || card_paths[0] || card_paths[1])) {
         fprintf(stderr,"[netplay] a network match requires its own volatile console settings\n");
@@ -2416,6 +2421,8 @@ int main(int argc, char** argv) {
     }
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0] && !machine.failed) {
+        machine.netplay.pipe_handles[0]=netplay_pipe[0];
+        machine.netplay.pipe_handles[1]=netplay_pipe[1];
         if(!gcn_netplay_open(&machine.netplay,netplay_args,netplay_blank_card,session.replay!=NULL)) {
             fprintf(stderr,"[netplay] could not open the match input provider\n");
             machine.failed=true;

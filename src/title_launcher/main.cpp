@@ -7,6 +7,7 @@
 #include "session_log.hpp"
 #include "sha256.h"
 #if GCNLLR_TITLE_NETPLAY
+#include "netplay_bridge.hpp"
 #include "recomp_netplay_host.h"
 #endif
 #include <SDL3/SDL.h>
@@ -749,11 +750,21 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back(mouse_settings.c_str());
     }
     std::array<std::string, 4> match_values;
+#if GCNLLR_TITLE_NETPLAY
+    // Online rooms are carried over the lobby's ICE links, which this process
+    // keeps and relays to the game over a private pipe pair.
+    gcnllr::netplay_bridge::BridgePtr bridge;
+    std::string pipe_input, pipe_output;
+#endif
     if (match) {
         if (match->player_count < 2 || match->player_count > 4 || match->is_spectator ||
-            match->host_spectates || match->transport_ice_hub || match->rollback ||
+            match->host_spectates || match->rollback ||
             match->local_slot < 0 || match->local_slot >= match->player_count)
             throw std::runtime_error("This title requires a seated delay-sync match.");
+#if GCNLLR_TITLE_NETPLAY
+        if (match->transport_ice_hub)
+            bridge = gcnllr::netplay_bridge::open(*match, pipe_input, pipe_output);
+#endif
         match_values[0] = std::to_string(match->session_id);
         match_values[1] = std::to_string(match->local_slot);
         match_values[2] = std::to_string(match->input_delay);
@@ -766,8 +777,20 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back("--netplay");
         for (const auto& value : match_values)
             arguments.push_back(value.c_str());
-        arguments.push_back(match->bind_hostport);
-        arguments.push_back(match->peer_hostport);
+#if GCNLLR_TITLE_NETPLAY
+        if (bridge) {
+            // No socket in the game: the endpoints are unused placeholders.
+            arguments.push_back("-");
+            arguments.push_back("-");
+            arguments.push_back("--netplay-pipe");
+            arguments.push_back(pipe_input.c_str());
+            arguments.push_back(pipe_output.c_str());
+        } else
+#endif
+        {
+            arguments.push_back(match->bind_hostport);
+            arguments.push_back(match->peer_hostport);
+        }
         if (handheld_ports) {
             if (match->session_variant != 0 && match->session_variant != 1)
                 throw std::runtime_error("Unknown handheld visibility setting.");
@@ -786,6 +809,9 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     SDL_Process* process = SDL_CreateProcess(arguments.data(), false);
     if (!process)
         throw std::runtime_error(SDL_GetError());
+#if GCNLLR_TITLE_NETPLAY
+    if (bridge) gcnllr::netplay_bridge::start(*bridge);
+#endif
     int code = 1;
     bool exited;
 #if GCNLLR_TITLE_NETPLAY
@@ -795,6 +821,7 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
             rnet_lobby_pump();
             SDL_Delay(10);
         }
+        gcnllr::netplay_bridge::close(bridge);
     } else
 #endif
         exited = SDL_WaitProcess(process, true, &code);
@@ -814,6 +841,8 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
 
 int run_launcher(int argc, char** argv, bool& background, std::string& profile_directory) {
     std::string initial_disc, initial_bios, debug_port = "0";
+    // Headless online match (QA): host or join a named lobby and play it.
+    std::string auto_role, auto_name, auto_lobby;
     runtime_directory=(fs::u8path(SDL_GetBasePath())/"runtime").u8string();
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -829,6 +858,9 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         else if (arg == "--disc") initial_disc = value;
         else if (arg == "--bios") initial_bios = value;
         else if (arg == "--port") debug_port = value;
+        else if (arg == "--netplay-auto-role") auto_role = value;
+        else if (arg == "--netplay-auto-name") auto_name = value;
+        else if (arg == "--netplay-auto-lobby") auto_lobby = value;
         else throw std::runtime_error("Unknown launcher option.");
     }
     if (profile_directory.empty()) {
@@ -996,13 +1028,26 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     const struct LobbyLifetime {
         ~LobbyLifetime() { recomp_netplay_host_shutdown(); }
     } lobby_lifetime;
-    rnet_lobby_set_relay_host_pref(0);
+    // The lobby server carries every online room over ICE host relay; keep the
+    // shared launcher's default so the host's own caps agree with the room's.
     RecompLauncherCNetplayCallbacks callbacks = *recomp_netplay_host_callbacks();
     callbacks.rollback_set = nullptr;
     callbacks.input_prediction_set = nullptr;
     callbacks.relay_via_ice_set = nullptr;
     game.netplay_supported = 1;
     game.netplay = &callbacks;
+    if (!auto_role.empty()) {
+        if (auto_lobby.empty() || (auto_role != "host" && auto_role != "guest"))
+            throw std::runtime_error("--netplay-auto-role host|guest needs --netplay-auto-lobby NAME.");
+        RecompLauncherCNetplayLaunch launch{};
+        if (recomp_netplay_host_auto_launch(auto_role.c_str(), auto_name.c_str(), auto_lobby.c_str(),
+                                            180000u, &launch) != 0)
+            throw std::runtime_error("The headless online match did not start.");
+        return launch_game(profile, background, debug_port, &launch);
+    }
+#else
+    if (!auto_role.empty())
+        throw std::runtime_error("This title was built without netplay.");
 #endif
 
     RecompLauncherCSettings settings{};

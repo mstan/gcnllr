@@ -3,6 +3,7 @@
 #define GCNLLR_NETPLAY_H
 
 #include "gcnllr/native_gx.h"
+#include "recomp_net/packet_pipe.h"
 #include "recomp_net/session.h"
 
 #include <stdbool.h>
@@ -20,6 +21,10 @@ typedef struct GcnNetplay {
     bool local_override;
     bool local_mouse_enabled;
     bool input_playback; /* Gameplay Diagnostics session playback supplies every seat */
+    /* Online: the launcher keeps the lobby's ICE links and carries the match
+     * over a private pipe pair this process inherited (--netplay-pipe). */
+    const char* pipe_handles[2];
+    RNetPacketPipe* pipe;
 } GcnNetplay;
 
 static inline bool gcn_netplay_active(const GcnNetplay* net) {
