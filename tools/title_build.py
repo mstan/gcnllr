@@ -232,7 +232,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         donor_compiler=build_donor_compiler(cache,jobs)
         if module_options and not firmware:
             firmware,capture=complete_firmware(cache,bios,jobs,donor_compiler,descrambler)
-        firmware=firmware or prepare_firmware(cache,bios/'ipl.bin',donor_compiler,descrambler,jobs=jobs)
+        firmware=firmware or prepare_firmware(cache,bios if bios.is_file() else bios/'ipl.bin',
+            donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
