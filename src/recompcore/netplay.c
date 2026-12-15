@@ -304,7 +304,30 @@ int gcn_netplay_ready(GcnNetplay* net) {
         fprintf(stderr,"[netplay] incompatible execution profiles or game build\n");
         return -1;
     }
-    if(!st.profiles || !st.running)return 0;
+    if(!st.profiles || !st.running) {
+        const unsigned long long now=SDL_GetTicks();
+        if(!net->next_report_ms) {
+            net->startup_ms=now;
+            net->next_report_ms=now+5000;
+        }
+        if(now>=net->next_report_ms) {
+            if(!net->driver) {
+                RNetSessionStats stats;
+                rnet_session_get_stats(net->session,&stats);
+                st.rx=stats.packets_rx;
+                st.tx=stats.input_bundle_sends;
+            }
+            fprintf(stderr,"[netplay] waiting for startup phase=%d rx=%u tx=%u elapsed=%llu ms\n",
+                    st.phase,st.rx,st.tx,now-net->startup_ms);
+            net->next_report_ms=now+5000;
+        }
+        if(now-net->startup_ms>=120000) {
+            fprintf(stderr,"[netplay] startup agreement timed out after 120 seconds\n");
+            return -1;
+        }
+        return 0;
+    }
+    net->next_report_ms=0;
     fprintf(stderr,"[netplay] startup agreed profile=%u transcript=%08x\n",st.profile,st.transcript);
     return 1;
 }
