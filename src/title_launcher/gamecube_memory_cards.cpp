@@ -158,8 +158,11 @@ void create(const std::filesystem::path& path, unsigned slot) {
 }
 
 void ensure(const std::filesystem::path& path, unsigned slot) {
-    if (!fs::exists(path))
-        create(path, slot);
+    if (fs::exists(path))
+        return;
+    if (path.has_parent_path())
+        fs::create_directories(path.parent_path());
+    create(path, slot);
 }
 
 std::filesystem::path import_file(const std::filesystem::path& source,

@@ -951,9 +951,11 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
             SDL_strlcpy(out,imported.c_str(),size);return 0;}
         catch(const std::exception& e){SDL_strlcpy(error,e.what(),cap);return 1;}
     };
-    card_provider.validate=[](void*,int,const char* path,char* error,size_t cap) {
+    card_provider.validate=[](void*,int slot,const char* path,char* error,size_t cap) {
         try {if(!path || !*path)throw std::runtime_error("Choose a memory card.");
-            gcnllr::cards::inspect(fs::u8path(path));return 0;}
+            // A chosen card that does not exist yet is created blank rather than holding the launch.
+            const auto card=fs::u8path(path);gcnllr::cards::ensure(card,static_cast<unsigned>(slot));
+            gcnllr::cards::inspect(card);return 0;}
         catch(const std::exception& e){SDL_strlcpy(error,e.what(),cap);return 1;}
     };
     card_provider.create=[](void*,int slot,const char* path,char* error,size_t cap) {
@@ -1014,6 +1016,11 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
             const auto path = fs::u8path(profile.directory) / (slot == 0 ? "MemoryCardA.raw" : "MemoryCardB.raw");
             gcnllr::cards::ensure(path, static_cast<unsigned>(slot));
             profile.card_paths[slot] = path.u8string();
+        } else {
+            // A saved card path whose file is gone gets a blank card at that path. If that
+            // fails (for example a drive that is no longer present), the card row shows why.
+            try { gcnllr::cards::ensure(fs::u8path(profile.card_paths[slot]), static_cast<unsigned>(slot)); }
+            catch (const std::exception&) {}
         }
         if (profile.card_paths[slot].size() >= sizeof(settings.memcard_path[slot]))
             throw std::runtime_error("The memory-card path is too long.");
