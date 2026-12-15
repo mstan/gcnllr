@@ -24,7 +24,8 @@ typedef struct GcnNetplay {
     /* Online: the launcher keeps the lobby's ICE links and carries the match
      * over a private pipe pair this process inherited (--netplay-pipe). */
     const char* pipe_handles[2];
-    struct GcnNetplayRelay* relay;
+    RNetPacketPipe* pipe;
+    unsigned reported_backlog;
 } GcnNetplay;
 
 static inline bool gcn_netplay_active(const GcnNetplay* net) {

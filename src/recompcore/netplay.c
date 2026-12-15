@@ -37,203 +37,6 @@ static float get_float(const rnet_u8* bytes) {
     return isfinite(value) ? value : 0.f;
 }
 
-/* The launcher's match pipe, driven from its own thread.
- *
- * Recomp Net's pipe adapter holds 256 datagrams each way and treats a full
- * queue as a terminal failure. A match carries about a thousand datagrams a
- * second, so any stall of the simulation thread longer than a fifth of a
- * second (an area load, a shader compile, a slow disc at boot) closed the
- * transport for good, silently: that side stopped sending and its partner
- * reported the peer gone. This thread empties the adapter continuously into
- * queues sized for seconds of play. The session protocol is datagram-based
- * and recovers lost packets, so a queue that still fills drops its OLDEST
- * datagram, as a socket buffer would, and counts it for the log. Only this
- * thread calls the adapter, which owns one caller thread. */
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <process.h>
-
-#define RELAY_SLOTS 8192u
-typedef struct RelayDatagram { rnet_u16 size; rnet_u8 bytes[RNET_PACKET_PIPE_MAX]; } RelayDatagram;
-typedef struct RelayQueue { RelayDatagram* rows; unsigned first, count, peak; unsigned long long dropped; } RelayQueue;
-struct GcnNetplayRelay {
-    RNetPacketPipe* pipe;
-    HANDLE thread, wake;
-    CRITICAL_SECTION lock;
-    RelayQueue incoming, outgoing;
-    volatile LONG stop;
-    volatile LONG pipe_error; /* RNetPacketPipeError once the adapter fails */
-    bool reported;
-};
-
-static bool relay_push(RelayQueue* q, const rnet_u8* bytes, size_t size) {
-    bool dropped=false;
-    if(q->count==RELAY_SLOTS) {
-        q->first=(q->first+1)%RELAY_SLOTS;
-        --q->count;
-        ++q->dropped;
-        dropped=true;
-    }
-    RelayDatagram* row=&q->rows[(q->first+q->count)%RELAY_SLOTS];
-    row->size=(rnet_u16)size;
-    memcpy(row->bytes,bytes,size);
-    if(++q->count>q->peak)q->peak=q->count;
-    return !dropped;
-}
-
-static int relay_pop(RelayQueue* q, rnet_u8* bytes, size_t capacity) {
-    if(!q->count)return 0;
-    const RelayDatagram* row=&q->rows[q->first];
-    if(row->size>capacity)return -1;
-    memcpy(bytes,row->bytes,row->size);
-    q->first=(q->first+1)%RELAY_SLOTS;
-    --q->count;
-    return row->size;
-}
-
-static unsigned __stdcall relay_main(void* user) {
-    struct GcnNetplayRelay* relay=user;
-    rnet_u8 bytes[RNET_PACKET_PIPE_MAX];
-    while(!InterlockedCompareExchange(&relay->stop,0,0)) {
-        for(;;) {
-            int size;
-            EnterCriticalSection(&relay->lock);
-            size=relay_pop(&relay->outgoing,bytes,sizeof(bytes));
-            LeaveCriticalSection(&relay->lock);
-            if(size<=0)break;
-            if(rnet_packet_pipe_send(relay->pipe,bytes,(size_t)size)!=size)break;
-        }
-        for(;;) {
-            const int size=rnet_packet_pipe_recv(relay->pipe,bytes,sizeof(bytes));
-            if(size<=0)break;
-            EnterCriticalSection(&relay->lock);
-            relay_push(&relay->incoming,bytes,(size_t)size);
-            LeaveCriticalSection(&relay->lock);
-        }
-        const int error=rnet_packet_pipe_error(relay->pipe);
-        if(error) {
-            InterlockedExchange(&relay->pipe_error,error);
-            break;
-        }
-        WaitForSingleObject(relay->wake,1);
-    }
-    return 0;
-}
-
-static int relay_send(void* ctx, const rnet_u8* bytes, size_t size) {
-    struct GcnNetplayRelay* relay=ctx;
-    if(InterlockedCompareExchange(&relay->pipe_error,0,0) || !size || size>RNET_PACKET_PIPE_MAX)return -1;
-    EnterCriticalSection(&relay->lock);
-    relay_push(&relay->outgoing,bytes,size);
-    LeaveCriticalSection(&relay->lock);
-    SetEvent(relay->wake);
-    return (int)size;
-}
-
-static int relay_recv(void* ctx, rnet_u8* bytes, size_t capacity) {
-    struct GcnNetplayRelay* relay=ctx;
-    int size;
-    EnterCriticalSection(&relay->lock);
-    size=relay_pop(&relay->incoming,bytes,capacity);
-    LeaveCriticalSection(&relay->lock);
-    if(size)return size;
-    return InterlockedCompareExchange(&relay->pipe_error,0,0) ? -1 : 0;
-}
-
-static int relay_pump(void* ctx) {
-    struct GcnNetplayRelay* relay=ctx;
-    return InterlockedCompareExchange(&relay->pipe_error,0,0) ? -1 : 0;
-}
-
-static const char* relay_error_name(int error) {
-    switch(error) {
-    case RNET_PIPE_CLOSED: return "the launcher closed it";
-    case RNET_PIPE_IO: return "read/write failure";
-    case RNET_PIPE_FRAME: return "malformed data";
-    case RNET_PIPE_OVERFLOW: return "queue overflow";
-    default: return "unknown failure";
-    }
-}
-
-static struct GcnNetplayRelay* relay_open(uintptr_t input, uintptr_t output) {
-    struct GcnNetplayRelay* relay=calloc(1,sizeof(*relay));
-    if(!relay)return NULL;
-    relay->incoming.rows=calloc(RELAY_SLOTS,sizeof(RelayDatagram));
-    relay->outgoing.rows=calloc(RELAY_SLOTS,sizeof(RelayDatagram));
-    relay->wake=CreateEventW(NULL,FALSE,FALSE,NULL);
-    if(!relay->incoming.rows || !relay->outgoing.rows || !relay->wake)goto failed;
-    relay->pipe=rnet_packet_pipe_open(input,output,2);
-    if(!relay->pipe)goto failed;
-    InitializeCriticalSection(&relay->lock);
-    relay->thread=(HANDLE)_beginthreadex(NULL,0,relay_main,relay,0,NULL);
-    if(!relay->thread) {
-        DeleteCriticalSection(&relay->lock);
-        rnet_packet_pipe_close(relay->pipe);
-        goto failed;
-    }
-    return relay;
-failed:
-    if(relay->wake)CloseHandle(relay->wake);
-    free(relay->incoming.rows);
-    free(relay->outgoing.rows);
-    free(relay);
-    return NULL;
-}
-
-static RNetPacketTransport relay_transport(struct GcnNetplayRelay* relay) {
-    RNetPacketTransport transport={relay,relay_send,relay_recv,relay_pump,2};
-    return transport;
-}
-
-/* 1 once the pipe has failed; says why, once. */
-static int relay_failed(struct GcnNetplayRelay* relay) {
-    const int error=relay ? (int)InterlockedCompareExchange(&relay->pipe_error,0,0) : 0;
-    if(error && !relay->reported) {
-        relay->reported=true;
-        fprintf(stderr,"[netplay] launcher relay failed: %s\n",relay_error_name(error));
-    }
-    return error!=0;
-}
-
-static void relay_close(struct GcnNetplayRelay* relay) {
-    if(!relay)return;
-    /* Let the session's last datagrams (its bye) reach the pipe first. */
-    for(int i=0;i<50;++i) {
-        EnterCriticalSection(&relay->lock);
-        const unsigned pending=relay->outgoing.count;
-        LeaveCriticalSection(&relay->lock);
-        if(!pending || InterlockedCompareExchange(&relay->pipe_error,0,0))break;
-        SetEvent(relay->wake);
-        Sleep(2);
-    }
-    InterlockedExchange(&relay->stop,1);
-    SetEvent(relay->wake);
-    WaitForSingleObject(relay->thread,INFINITE);
-    CloseHandle(relay->thread);
-    fprintf(stderr,"[netplay] launcher relay: longest backlog in=%u out=%u datagrams, dropped in=%llu out=%llu\n",
-            relay->incoming.peak,relay->outgoing.peak,relay->incoming.dropped,relay->outgoing.dropped);
-    rnet_packet_pipe_close(relay->pipe);
-    DeleteCriticalSection(&relay->lock);
-    CloseHandle(relay->wake);
-    free(relay->incoming.rows);
-    free(relay->outgoing.rows);
-    free(relay);
-}
-#else
-struct GcnNetplayRelay { int unused; };
-static struct GcnNetplayRelay* relay_open(uintptr_t input, uintptr_t output) {
-    (void)input; (void)output;
-    return NULL;
-}
-static RNetPacketTransport relay_transport(struct GcnNetplayRelay* relay) {
-    RNetPacketTransport transport={relay,NULL,NULL,NULL,2};
-    return transport;
-}
-static int relay_failed(struct GcnNetplayRelay* relay) { (void)relay; return 0; }
-static void relay_close(struct GcnNetplayRelay* relay) { (void)relay; }
-#endif
-
 static void sample_local(rnet_u32 tick,RNetInputSample* sample,void* context) {
     const GcnNetplay* net=context;
     const GcnllrPad* pad=&net->local_pad;
@@ -376,12 +179,12 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
             fprintf(stderr,"[netplay] invalid launcher pipe handles\n");
             goto failed;
         }
-        net->relay=relay_open((uintptr_t)input,(uintptr_t)output);
-        if(!net->relay) {
+        net->pipe=rnet_packet_pipe_open_buffered((uintptr_t)input,(uintptr_t)output,2);
+        if(!net->pipe) {
             fprintf(stderr,"[netplay] could not open the launcher's match pipe\n");
             goto failed;
         }
-        const RNetPacketTransport transport=relay_transport(net->relay);
+        const RNetPacketTransport transport=rnet_packet_pipe_transport(net->pipe);
         opened=rnet_session_start_external(net->session,&transport);
         if(!opened)fprintf(stderr,"[netplay] transport=launcher ICE relay\n");
     } else {
@@ -411,16 +214,34 @@ void gcn_netplay_close(GcnNetplay* net) {
         net->session=NULL;
     }
     /* After the session: it may send its bye through the pipe. */
-    if(net->relay) {
-        relay_close(net->relay);
-        net->relay=NULL;
+    if(net->pipe) {
+        const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
+        fprintf(stderr,"[netplay] pipe closed peak in=%u out=%u error=%d at=%llu ms\n",
+                stats.peak_in,stats.peak_out,stats.error,(unsigned long long)stats.failure_ms);
+        rnet_packet_pipe_close(net->pipe);
+        net->pipe=NULL;
     }
 }
 
 static int session_error(GcnNetplay* net) {
     RNetSession* session=net->session;
     rnet_u32 tick,local,remote;
-    if(relay_failed(net->relay) || rnet_session_transport_failed(session)) {
+    if(net->pipe) {
+        const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
+        const unsigned peak=stats.peak_in>stats.peak_out ? stats.peak_in : stats.peak_out;
+        if(stats.error) {
+            fprintf(stderr,"[netplay] pipe %s failed error=%d at=%llu ms peak in=%u out=%u\n",
+                    stats.writing ? "write" : "read",stats.error,
+                    (unsigned long long)stats.failure_ms,stats.peak_in,stats.peak_out);
+            return -1;
+        }
+        if(peak>RNET_PACKET_PIPE_CAPACITY && peak>net->reported_backlog*2u) {
+            net->reported_backlog=peak;
+            fprintf(stderr,"[netplay] pipe backlog peak in=%u out=%u tick=%u\n",
+                    stats.peak_in,stats.peak_out,rnet_session_sim_tick(session));
+        }
+    }
+    if(rnet_session_transport_failed(session)) {
         fprintf(stderr,"[netplay] the match connection failed\n");
         return -1;
     }
@@ -449,8 +270,9 @@ int gcn_netplay_ready(GcnNetplay* net) {
     rnet_session_pump(net->session);
     rnet_u32 profile,transcript;
     const int status=rnet_session_profiles_status(net->session,&profile,&transcript);
+    if(session_error(net))return -1;
     if(status<0)fprintf(stderr,"[netplay] incompatible execution profiles or game build\n");
-    if(status<0 || session_error(net))return -1;
+    if(status<0)return -1;
     if(!status || !rnet_session_is_running(net->session))return 0;
     fprintf(stderr,"[netplay] startup agreed profile=%u transcript=%08x\n",profile,transcript);
     return 1;

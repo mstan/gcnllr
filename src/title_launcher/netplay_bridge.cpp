@@ -59,6 +59,17 @@ public:
     unsigned long long from_game = 0, to_game = 0;
     const char* end_reason = "stopped";
 
+    void pipe_failed() {
+        const auto stats = rnet_packet_pipe_stats(pipe);
+        std::fprintf(stderr, "netplay bridge: session %u pipe %s error=%d at=%llu ms peak in=%u out=%u\n",
+                     static_cast<unsigned>(session_id), stats.writing ? "write" : "read",
+                     stats.error, static_cast<unsigned long long>(stats.failure_ms), stats.peak_in, stats.peak_out);
+        end_reason = stats.error == RNET_PIPE_OVERFLOW ? "queue overflow" :
+                     stats.error == RNET_PIPE_FRAME ? "malformed frame" :
+                     stats.error == RNET_PIPE_MEMORY ? "queue allocation failed" : "pipe closed or I/O failure";
+        stopping = true;
+    }
+
     ~Bridge() {
         stopping = true;
         if (worker.joinable()) worker.join();
@@ -68,6 +79,7 @@ public:
         if (pipe) rnet_packet_pipe_close(pipe);
         if (child_input) CloseHandle(child_input);
         if (child_output) CloseHandle(child_output);
+        rnet_lobby_set_match_active(0);
     }
 
     void send_to_peers(const rnet_u8* bytes, size_t size, int except) {
@@ -94,9 +106,7 @@ public:
             const int n = rnet_packet_pipe_recv(pipe, bytes, sizeof bytes);
             if (n == 0) break;
             if (n < 0) {
-                end_reason = rnet_packet_pipe_error(pipe) == RNET_PIPE_CLOSED ? "game closed its pipe"
-                                                                               : "pipe failure";
-                stopping = true;
+                pipe_failed();
                 return moved;
             }
             ++from_game;
@@ -132,8 +142,7 @@ public:
                 }
                 ++link.received;
                 if (rnet_packet_pipe_send(pipe, bytes, size) != n) {
-                    end_reason = "the game stopped reading its pipe";
-                    stopping = true;
+                    pipe_failed();
                     return moved;
                 }
                 ++to_game;
@@ -162,6 +171,7 @@ BridgePtr open(const RecompLauncherCNetplayLaunch& match, std::string& child_inp
                              std::string& child_output) {
     BridgePtr bridge(new Bridge);
     Bridge& b = *bridge;
+    rnet_lobby_set_match_active(1);
     RNetConfig defaults;
     rnet_config_init_defaults(&defaults);  // the game keeps the default protocol magic
     b.magic = defaults.protocol_magic;
@@ -204,9 +214,7 @@ BridgePtr open(const RecompLauncherCNetplayLaunch& match, std::string& child_inp
     }
 
     // Two one-way pipes. The child's ends are inheritable; ours are not.
-    // Sized for seconds of traffic: Recomp Net's adapter holds only 256
-    // datagrams and fails for good when that fills, so a game that is slow
-    // to start or briefly stalled must find the backlog waiting in the pipe.
+    // The adapter buffers bursts beyond the kernel pipe capacity on either end.
     constexpr DWORD kPipeBytes = 1u << 20;
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
     HANDLE to_child_read = nullptr, to_child_write = nullptr;
@@ -219,7 +227,7 @@ BridgePtr open(const RecompLauncherCNetplayLaunch& match, std::string& child_inp
         throw std::runtime_error("Could not create the match pipe.");
     }
     b.child_output = from_child_write;
-    b.pipe = rnet_packet_pipe_open(reinterpret_cast<uintptr_t>(from_child_read),
+    b.pipe = rnet_packet_pipe_open_buffered(reinterpret_cast<uintptr_t>(from_child_read),
                                    reinterpret_cast<uintptr_t>(to_child_write), 2);
     if (!b.pipe) {
         CloseHandle(from_child_read);
@@ -265,6 +273,8 @@ void close(BridgePtr& bridge) {
                       link.rejected);
         links += row;
     }
+    const auto stats = rnet_packet_pipe_stats(b.pipe);
+    std::fprintf(stderr, "netplay bridge: peak in=%u out=%u datagrams\n", stats.peak_in, stats.peak_out);
     std::fprintf(stderr, "netplay bridge: ended (%s); game->net %llu, net->game %llu; %s\n",
                  b.end_reason, b.from_game, b.to_game, links.c_str());
     bridge.reset();

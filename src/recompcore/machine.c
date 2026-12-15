@@ -1830,6 +1830,8 @@ static void write_session_records(const GcnNativeMachine* m) {
 }
 
 int main(int argc, char** argv) {
+    /* The launcher timestamps diagnostic lines as they arrive over a pipe. */
+    setvbuf(stderr,NULL,_IONBF,0);
     mmio_profile_init();
     const char* capture = getenv("GCNLLR_NATIVE_CAPTURE");
     /* Raw compiler-input dumps belong to the deliberately stopping QA
