@@ -204,13 +204,17 @@ BridgePtr open(const RecompLauncherCNetplayLaunch& match, std::string& child_inp
     }
 
     // Two one-way pipes. The child's ends are inheritable; ours are not.
+    // Sized for seconds of traffic: Recomp Net's adapter holds only 256
+    // datagrams and fails for good when that fills, so a game that is slow
+    // to start or briefly stalled must find the backlog waiting in the pipe.
+    constexpr DWORD kPipeBytes = 1u << 20;
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
     HANDLE to_child_read = nullptr, to_child_write = nullptr;
     HANDLE from_child_read = nullptr, from_child_write = nullptr;
-    if (!CreatePipe(&to_child_read, &to_child_write, &inherit, 0))
+    if (!CreatePipe(&to_child_read, &to_child_write, &inherit, kPipeBytes))
         throw std::runtime_error("Could not create the match pipe.");
     b.child_input = to_child_read;
-    if (!CreatePipe(&from_child_read, &from_child_write, &inherit, 0)) {
+    if (!CreatePipe(&from_child_read, &from_child_write, &inherit, kPipeBytes)) {
         CloseHandle(to_child_write);
         throw std::runtime_error("Could not create the match pipe.");
     }
