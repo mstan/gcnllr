@@ -97,6 +97,9 @@ public:
     void link_failed(Link& link) {
         if (!link.alive) return;
         link.alive = false;
+        if (link.session_slot >= 0 &&
+            rnet_packet_pipe_link_lost(pipe, static_cast<rnet_u8>(link.session_slot)) < 0)
+            pipe_failed();
         std::fprintf(stderr, "netplay bridge: the ICE link to %s (lobby seat %d) failed\n",
                      host ? "a guest" : "the host", link.lobby_slot + 1);
     }
@@ -274,6 +277,15 @@ void close(BridgePtr& bridge) {
     Bridge& b = *bridge;
     b.stopping = true;
     if (b.worker.joinable()) b.worker.join();
+    // After child exit the reader may have queued a final BYE before EOF.
+    // Only this caller owns the links and pipe once the worker has joined.
+    rnet_u8 pending[RNET_PACKET_PIPE_MAX];
+    for (;;) {
+        int n = rnet_packet_pipe_recv(b.pipe, pending, sizeof pending);
+        if (n <= 0) break;
+        b.send_to_peers(pending, static_cast<size_t>(n), -1);
+        ++b.from_game;
+    }
     if (b.timer_raised) timeEndPeriod(1);
     b.timer_raised = false;
     std::string links;

@@ -253,8 +253,10 @@ static RNetDriverStatus snapshot(GcnNetplay* net) {
 }
 
 static int session_error(GcnNetplay* net,RNetDriverStatus st) {
+    const unsigned lost=rnet_packet_pipe_lost_mask(net->pipe);
     if(st.gone) {
-        fprintf(stderr,"[netplay] peer left the match\n");
+        for(unsigned i=0;i<net->count;i++)if(st.gone&(1u<<i))
+            fprintf(stderr,"[netplay] peer left the match (player %u)\n",i+1);
         return GCN_NETPLAY_PEER_LEFT;
     }
     if(net->pipe) {
@@ -287,8 +289,10 @@ static int session_error(GcnNetplay* net,RNetDriverStatus st) {
         fprintf(stderr,"[netplay] incompatible Recomp Net protocol\n");
         return -1;
     }
-    if(st.silent) {
-        fprintf(stderr,"[netplay] peer disconnected\n");
+    if(st.silent || lost) {
+        for(unsigned i=0;i<net->count;i++)if((st.silent|lost)&(1u<<i))
+            fprintf(stderr,"[netplay] peer disconnected (player %u, %s)\n",i+1,
+                    (lost&(1u<<i)) ? "link failed" : "silent");
         return -1;
     }
     return 0;
