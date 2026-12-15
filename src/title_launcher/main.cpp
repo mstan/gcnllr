@@ -1036,18 +1036,6 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     callbacks.relay_via_ice_set = nullptr;
     game.netplay_supported = 1;
     game.netplay = &callbacks;
-    if (!auto_role.empty()) {
-        if (auto_lobby.empty() || (auto_role != "host" && auto_role != "guest"))
-            throw std::runtime_error("--netplay-auto-role host|guest needs --netplay-auto-lobby NAME.");
-        RecompLauncherCNetplayLaunch launch{};
-        if (recomp_netplay_host_auto_launch(auto_role.c_str(), auto_name.c_str(), auto_lobby.c_str(),
-                                            180000u, &launch) != 0)
-            throw std::runtime_error("The headless online match did not start.");
-        return launch_game(profile, background, debug_port, &launch);
-    }
-#else
-    if (!auto_role.empty())
-        throw std::runtime_error("This title was built without netplay.");
 #endif
 
     RecompLauncherCSettings settings{};
@@ -1078,6 +1066,21 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     char chosen[4096]{};
     // Shared UI fallbacks also use the process directory for preference files.
     fs::current_path(fs::u8path(profile.directory));
+    // Headless online match (QA). After the move into the profile: the lobby
+    // sign-in is read from there.
+    if (!auto_role.empty()) {
+#if GCNLLR_TITLE_NETPLAY
+        if (auto_lobby.empty() || (auto_role != "host" && auto_role != "guest"))
+            throw std::runtime_error("--netplay-auto-role host|guest needs --netplay-auto-lobby NAME.");
+        RecompLauncherCNetplayLaunch launch{};
+        if (recomp_netplay_host_auto_launch(auto_role.c_str(), auto_name.c_str(), auto_lobby.c_str(),
+                                            180000u, &launch) != 0)
+            throw std::runtime_error("The headless online match did not start.");
+        return launch_game(profile, background, debug_port, &launch);
+#else
+        throw std::runtime_error("This title was built without netplay.");
+#endif
+    }
     auto pads = gcnllr::gamecube_input::defaults();
     RecompLauncherCSettings defaults = settings;
     if (optional_handheld) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
