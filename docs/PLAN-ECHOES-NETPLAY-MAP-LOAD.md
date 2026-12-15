@@ -22,7 +22,44 @@ A bridge summary printed during teardown cannot establish when or why a
 pipe failed. Closing a peer handle also causes an I/O error. Compare the
 first errors on both sides, with source timestamps and session identity.
 
-## Proposed changes
+## Local results and implementation for review
+
+Two hidden launchers used a local ICE route through the online lobby.
+Each case started a fresh match. The initial thread was selected by
+creation time, checked against game startup and CPU activity, and verified
+by suspended replay progress. The five-second freezes affected the guest.
+
+| Build | Simulation thread | Whole game process |
+| --- | --- | --- |
+| Released a0a74d5 | Both disconnected | Both disconnected |
+| Relay c1a7908 | Recovered | Guest reported queue overflow with relay peaks of 33 in and 24 out, zero relay drops |
+| Buffered adapter | Recovered, guest peak 23,436 inbound | Recovered, guest launcher peak 59,021 outbound |
+
+The buffered build combines gcnllr 4498e6b, recomp-ui 7e0a1b5 and
+recomp-net 121fe3a. The review build uses local source overrides for
+both CMake trees. Final dependency pins await review and merge.
+The shared library adds rnet_packet_pipe_open_buffered and
+rnet_packet_pipe_stats. The existing workers own both queues. Each grows
+from 256 up to 65,536 packets, retaining FIFO order and all message types.
+Allocation failure and exhaustion remain explicit errors. Ordinary callers
+keep the original limit. Both bridge ends opt in. The redundant relay and
+its discard policy have been removed. Runtime stderr is unbuffered. The
+bridge owns the active-match flag for its lifetime.
+
+Both games advanced through 25 seconds after resume. The whole-process
+case made little progress during the first 15 seconds. Its launcher queue
+reached 90% of the ceiling. Review why the backlog continued to grow,
+how repeated input bundles affect recovery, and how to bound memory and
+catch-up latency without losing control messages or masking a dead peer.
+The current maximum is about 75 MiB per direction per endpoint, retained
+until close. This is a two-player result only.
+
+The same build also reached startup agreement with the host reading a
+network-share disc. The host accumulated 300 inbound messages before
+the first simulation tick. A real WAN map transition, early manual Play
+and a return to the waiting room remain open.
+
+## Review criteria
 
 * Evaluate gcnllr c1a7908 and recomp-ui 38ece31 separately. The relay
   moves datagrams into 8,192-entry queues and discards the oldest on
