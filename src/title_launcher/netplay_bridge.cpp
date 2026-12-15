@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "netplay_bridge.hpp"
+#include "../recompcore/netplay_pipe_log.h"
 
 #include "recomp_net/config.h"
 #include "recomp_net/host_ice.h"
@@ -59,11 +60,14 @@ public:
     unsigned long long from_game = 0, to_game = 0;
     const char* end_reason = "stopped";
 
+    unsigned reported_peak = 0;
     void pipe_failed() {
+        log_match_pipe_history(pipe,"netplay bridge:");
+        const unsigned code = rnet_packet_pipe_os_error(pipe);
         const auto stats = rnet_packet_pipe_stats(pipe);
-        std::fprintf(stderr, "netplay bridge: session %u pipe %s error=%d at=%llu ms peak in=%u out=%u\n",
+        std::fprintf(stderr, "netplay bridge: session %u pipe %s error=%d at=%llu ms peak in=%u out=%u os_error=%u (%s)\n",
                      static_cast<unsigned>(session_id), stats.writing ? "write" : "read",
-                     stats.error, static_cast<unsigned long long>(stats.failure_ms), stats.peak_in, stats.peak_out);
+                     stats.error, static_cast<unsigned long long>(stats.failure_ms), stats.peak_in, stats.peak_out, code, rnet_packet_pipe_os_reason(code));
         end_reason = stats.error == RNET_PIPE_OVERFLOW ? "queue overflow" :
                      stats.error == RNET_PIPE_FRAME ? "malformed frame" :
                      stats.error == RNET_PIPE_MEMORY ? "queue allocation failed" : "pipe closed or I/O failure";
@@ -153,7 +157,15 @@ public:
 
     void run() {
         while (!stopping) {
-            if (!pass() && !stopping) Sleep(1);
+            const bool moved = pass();
+            const auto stats = rnet_packet_pipe_stats(pipe);
+            const unsigned peak = stats.peak_in > stats.peak_out ? stats.peak_in : stats.peak_out;
+            if (peak > 256 && peak >= reported_peak * 2) {
+                reported_peak = peak;
+                std::fprintf(stderr,"netplay bridge: pipe backlog peak in=%u out=%u ms=%llu\n",
+                             stats.peak_in, stats.peak_out, static_cast<unsigned long long>(GetTickCount64()));
+            }
+            if (!moved && !stopping) Sleep(1);
         }
     }
 };
@@ -273,6 +285,7 @@ void close(BridgePtr& bridge) {
                       link.rejected);
         links += row;
     }
+    log_match_pipe_history(b.pipe,"netplay bridge:");
     const auto stats = rnet_packet_pipe_stats(b.pipe);
     std::fprintf(stderr, "netplay bridge: peak in=%u out=%u datagrams\n", stats.peak_in, stats.peak_out);
     std::fprintf(stderr, "netplay bridge: ended (%s); game->net %llu, net->game %llu; %s\n",

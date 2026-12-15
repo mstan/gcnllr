@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "netplay.h"
+#include "netplay_pipe_log.h"
 #include "recomp_net/startup_profiles.h"
 #include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_timer.h>
@@ -231,6 +232,7 @@ void gcn_netplay_close(GcnNetplay* net) {
         const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
         fprintf(stderr,"[netplay] pipe closed peak in=%u out=%u error=%d at=%llu ms\n",
                 stats.peak_in,stats.peak_out,stats.error,(unsigned long long)stats.failure_ms);
+        log_match_pipe_history(net->pipe,"[netplay]");
         rnet_packet_pipe_close(net->pipe);
         net->pipe=NULL;
     }
@@ -259,9 +261,11 @@ static int session_error(GcnNetplay* net,RNetDriverStatus st) {
         const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
         const unsigned peak=stats.peak_in>stats.peak_out ? stats.peak_in : stats.peak_out;
         if(stats.error && (st.failed || (stats.error!=RNET_PIPE_IO && stats.error!=RNET_PIPE_CLOSED))) {
-            fprintf(stderr,"[netplay] pipe %s failed error=%d at=%llu ms peak in=%u out=%u\n",
+            log_match_pipe_history(net->pipe,"[netplay]");
+            const unsigned code=rnet_packet_pipe_os_error(net->pipe);
+            fprintf(stderr,"[netplay] pipe %s failed error=%d at=%llu ms peak in=%u out=%u os_error=%u (%s)\n",
                     stats.writing ? "write" : "read",stats.error,
-                    (unsigned long long)stats.failure_ms,stats.peak_in,stats.peak_out);
+                    (unsigned long long)stats.failure_ms,stats.peak_in,stats.peak_out,code,rnet_packet_pipe_os_reason(code));
             return -1;
         }
         if(peak>RNET_PACKET_PIPE_CAPACITY && peak>net->reported_backlog*2u) {
