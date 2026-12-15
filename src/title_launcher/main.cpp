@@ -762,7 +762,10 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
             match->local_slot < 0 || match->local_slot >= match->player_count)
             throw std::runtime_error("This title requires a seated delay-sync match.");
 #if GCNLLR_TITLE_NETPLAY
-        if (match->transport_ice_hub)
+        // Either form rides the waiting room's ICE agents: the host hub, or the
+        // two-player pair the server falls back to before a guest's path proof.
+        const RNetLobbyJoinInfo* join = rnet_lobby_join_info();
+        if (match->transport_ice_hub || (join && join->transport_ice_pair))
             bridge = gcnllr::netplay_bridge::open(*match, pipe_input, pipe_output);
 #endif
         match_values[0] = std::to_string(match->session_id);
