@@ -866,9 +866,9 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
 #endif
     if (match) {
         if (match->player_count < 2 || match->player_count > 4 || match->is_spectator ||
-            match->host_spectates || match->rollback ||
+            match->host_spectates || bool(match->rollback) != bool(GCNLLR_TITLE_LOCAL_ROLLBACK) ||
             match->local_slot < 0 || match->local_slot >= match->player_count)
-            throw std::runtime_error("This title requires a seated delay-sync match.");
+            throw std::runtime_error("This room needs seated players using the same netplay mode.");
 #if GCNLLR_TITLE_NETPLAY
         // Either form rides the waiting room's ICE agents: the host hub, or the
         // two-player pair the server falls back to before a guest's path proof.
@@ -1132,10 +1132,10 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         netplay.session_variant_count = std::size(screens);
         netplay.default_session_variant = 0;
     }
-    netplay.netplay_delay_sync_from_players = 2;
+    netplay.netplay_delay_sync_from_players = GCNLLR_TITLE_LOCAL_ROLLBACK ? 5 : 2;
     netplay.fill_match_caps = [](void*, const RecompLauncherCSettings*, RNetLobbyMatchCaps* caps) {
-        caps->rollback = 0;
-        caps->input_prediction = 0;
+        caps->rollback = GCNLLR_TITLE_LOCAL_ROLLBACK;
+        caps->input_prediction = GCNLLR_TITLE_LOCAL_ROLLBACK ? 8 : 0;
     };
     if (recomp_netplay_host_init(&netplay))
         throw std::runtime_error("Recomp Net could not initialize.");
@@ -1145,6 +1145,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     // The lobby server carries every online room over ICE host relay; keep the
     // shared launcher's default so the host's own caps agree with the room's.
     RecompLauncherCNetplayCallbacks callbacks = *recomp_netplay_host_callbacks();
+    callbacks.local_rollback_delay = GCNLLR_TITLE_LOCAL_ROLLBACK ? 2 : 0;
     callbacks.rollback_set = nullptr;
     callbacks.input_prediction_set = nullptr;
     callbacks.relay_via_ice_set = nullptr;

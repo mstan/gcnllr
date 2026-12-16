@@ -43,6 +43,9 @@ static void sample_local(rnet_u32 tick,RNetInputSample* sample,void* context) {
     GcnNetplay* net=context;
 #ifdef GCNLLR_RECOMP_LOCAL
     if(net->mode==RNET_SYNC_LOCAL_V4) {
+        /* Sample only when the live tip advances. Repeated polls during
+         * waits and corrections must not consume relative mouse motion. */
+        if(net->sample_live)net->sample_live(net->sample_context);
         memset(sample,0,sizeof(*sample));
         sample->tick=tick;sample->valid=1;sample->size=GCN_NETPLAY_ROW_BYTES;
         if(!gcn_netplay_row_pack(sample->bytes,&net->local_pad,net->local_connected,
@@ -171,9 +174,6 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     config.slot_count=net->count;
     config.local_slot=net->local_slot;
     config.input_delay=(rnet_u8)delay;
-#ifdef GCNLLR_RECOMP_LOCAL
-    config.input_delay=2;
-#endif
     config.session_id=id;
     const RNetHostVTable host={.sample_local=sample_local,.publish=publish,.ctx=net};
     const RNetProfileCaps caps=execution_capabilities();
@@ -236,7 +236,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
 
 #ifdef GCNLLR_RECOMP_LOCAL
     if(!rnet_local_enable_packet_worker(net->session))goto failed;
-    fprintf(stderr,"[netplay] local rollback enabled, input lead=2 fields\n");
+    fprintf(stderr,"[netplay] local rollback enabled\n");
 #endif
     fprintf(stderr,"[netplay] seat=%u port=%u players=%u input-delay=%u\n",
             net->local_slot+1,net->ports[slot]+1,net->count,config.input_delay);

@@ -27,6 +27,8 @@ typedef struct GcnNetplay {
     unsigned char connected_slots;
     RNetSyncMode mode;
     const char* recording_path;
+    void (*sample_live)(void*);
+    void* sample_context;
     bool local_mouse_enabled;
     bool input_playback; /* Gameplay Diagnostics session playback supplies every seat */
     /* Online: the launcher keeps the lobby's ICE links and carries the match

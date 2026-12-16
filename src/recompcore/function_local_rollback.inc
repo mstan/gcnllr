@@ -19,6 +19,8 @@ struct GcnFunctionLocal {
     GcnFunctionLocalSlot slots[GCN_LOCAL_SNAPSHOTS];
     GcnFunctionLocalRows rows[RNET_LOCAL_HISTORY];
     u32 recorded;
+    FILE* confirmed;
+    RNetLocalControlState estimate;
     bool running;
     bool hold;
     bool hold_pending;
@@ -386,14 +388,26 @@ static bool function_local_open(GcnNativeMachine* m) {
         function_local_close(m);return false;
     }
     local->driver=rnet_local_create(&config,&host);
-    if(!local->driver || !rnet_local_control_begin(local->driver,&local->startup_budget)) {
+    // The room owns delay and history depth. Keep the estimated replay
+    // budget for the report, never silently switch the match to delay-sync.
+    if(!local->driver || !rnet_local_control_preview(&local->startup_budget,config.tick_us,
+                                                     config.rollback_depth,&local->estimate)) {
         function_local_close(m);return false;
     }
-    RNetLocalControlState control;
-    if(!rnet_local_control_state(local->driver,&control)) {function_local_close(m);return false;}
-    fprintf(stderr,"[netplay-local-budget] budget=%u live=%u replay=%u setup=%u delay=%u depth=%u measured-before-frame0=1\n",
-        local->startup_budget.frame_budget_us,control.live_tick_us,control.replay_tick_us,
-        control.replay_setup_us,control.delay,control.rollback_depth);
+    local->estimate.delay=local->estimate.target_delay=config.delay;
+    fprintf(stderr,"[netplay-local-budget] live=%u replay=%u setup=%u delay=%u depth=%u affordable=%u\n",
+        local->estimate.live_tick_us,local->estimate.replay_tick_us,
+        local->estimate.replay_setup_us,config.delay,config.rollback_depth,local->estimate.rollback_depth);
+    if(m->netplay.recording_path) {
+        const size_t size=strlen(m->netplay.recording_path)+32;
+        char* path=malloc(size);
+        if(path) {
+            snprintf(path,size,"%s.confirmed-inputs",m->netplay.recording_path);
+            local->confirmed=fopen(path,"wbx");
+            free(path);
+        }
+        if(!local->confirmed)fprintf(stderr,"[netplay-local] cannot open confirmed input recording\n");
+    }
     fprintf(stderr,"[netplay-local] input=32-byte-v1 boundary=%08X tick-us=%u history=%u\n",
         dr_native_dol_observed_entry,config.tick_us,GCN_LOCAL_SNAPSHOTS);
     return true;
@@ -404,6 +418,14 @@ static void function_local_flush(GcnNativeMachine* m) {
     while(local->recorded<confirmed) {
         const GcnFunctionLocalRows* saved=&local->rows[local->recorded%RNET_LOCAL_HISTORY];
         if(!saved->valid || saved->tick!=local->recorded) {m->failed=true;return;}
+        // Consecutive ticks from zero, one versioned 32-byte row per seat.
+        // The ordinary diagnostics trace contains the inputs as first seen.
+        if(local->confirmed)for(unsigned i=0;i<m->netplay.count;++i) {
+            if(fwrite(saved->rows[i].bytes,1,GCN_NETPLAY_ROW_BYTES,local->confirmed)!=GCN_NETPLAY_ROW_BYTES) {
+                fprintf(stderr,"[netplay-local] confirmed input recording write failed\n");
+                fclose(local->confirmed);local->confirmed=NULL;break;
+            }
+        }
         ++local->recorded;
     }
 }
@@ -424,7 +446,6 @@ static bool function_local_admit(GcnNativeMachine* m) {
     }
     while(!m->failed && !m->quit) {
         if(!gcn_netplay_pump(&m->netplay))return false;
-        netplay_sample_host(m);
         const int admission=rnet_local_poll(local->driver);
         if(m->netplay.input_failed)return false;
         function_local_flush(m);
@@ -471,7 +492,7 @@ static void function_local_close(GcnNativeMachine* m) {
     if(!local)return;
     if(local->driver) {
         function_local_flush(m);
-        RNetLocalControlState control={0};
+        RNetLocalControlState control=local->estimate;
         const bool control_enabled=rnet_local_control_state(local->driver,&control)!=0;
         char* report=malloc(65536);
         if(report && rnet_local_report(local->driver,report,65536)) {
@@ -512,6 +533,11 @@ static void function_local_close(GcnNativeMachine* m) {
             }
         }
         free(report);
+        if(local->confirmed)fclose(local->confirmed);
+        fprintf(stderr,"[netplay-local] tick=%u confirmed=%u verified=%u loads=%llu replayed=%llu\n",
+            rnet_local_tick(local->driver),rnet_local_confirmed(local->driver),
+            rnet_local_verified(local->driver),(unsigned long long)local->loads,
+            (unsigned long long)local->replay_ticks);
         rnet_local_destroy(local->driver);
     }
     function_local_probe_memory(m,"ram",local->probe_images[0]);

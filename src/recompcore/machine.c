@@ -718,10 +718,10 @@ static bool netplay_wait_for_start(GcnNativeMachine* m) {
     return false;
 }
 
-static void netplay_sample_host(GcnNativeMachine* m) {
+static void netplay_sample_host(void* context) {
+    GcnNativeMachine* m=context;
     GcnNetplay* net=&m->netplay;
-    net->local_connected=true;
-    net->local_mouse_enabled=false;
+    if(!net->local_mouse_override)net->local_mouse_enabled=false;
     if(!net->local_override) {
         GcnllrGameCubeInput input;
         net->local_connected=false;
@@ -732,6 +732,7 @@ static void netplay_sample_host(GcnNativeMachine* m) {
             const unsigned port=net->ports[net->local_slot];
             const GcnSessionInput* pads=&m->session_script->input;
             if(pads->connected&(1u<<port)) {
+                net->local_connected=true;
                 const GcnSessionPad* pad=&pads->port[port];
                 net->local_pad.buttons=pad->buttons;
                 net->local_pad.stick_x=pad->stick_x;
@@ -2609,6 +2610,8 @@ int main(int argc, char** argv) {
             machine.failed=true;
         } else {
             machine.netplay.recording_path=session.record;
+            machine.netplay.sample_live=netplay_sample_host;
+            machine.netplay.sample_context=&machine;
             machine.netplay_view=(GcnNetplayView){0,0,1,1,0};
 #if !defined(GCNLLR_FUNCTION_NATIVE_CPU) || defined(GCNLLR_RECOMP_ROLLBACK)
             netplay_wait_for_start(&machine);

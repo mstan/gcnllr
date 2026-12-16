@@ -63,6 +63,9 @@ bool gcn_native_keyboard_mouse(DrNativeCpu* native,u32 port,u32 consume,
     GcnSessionMouse sample={0};
     if(present)sample=(GcnSessionMouse){output->yaw,output->pitch,output->strafe,output->visor_step,output->lock_on};
     GcnNativeMachine* m=native->host;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->replaying)return present;
+#endif
     if(!gcn_session_mouse(gcn_vi_get_field_count(),port,&present,&sample))session_stop_machine(m);
     if(present)*output=(GcnllrKeyboardMouseInput){sample.yaw,sample.pitch,sample.strafe,sample.visor_step,sample.lock_on};
     return present;
