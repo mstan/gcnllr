@@ -12,6 +12,56 @@ from native_system import resolve_system_calls
 from recompcore_firmware import dol_image
 
 
+def relocated_cache_callback(base: int, code: bytes, entry: int) -> tuple[int, bytes] | None:
+    """Recover the SDK apploader's relocated return routine from its installer.
+
+    The entry stub calls the installer, then returns through an address loaded
+    into LR. Only accept the matching copy to that address. The IPL still runs
+    the copy and the normal per-instruction guards check live RAM on dispatch.
+    """
+    def address(high, low):
+        return ((high & 0xffff) << 16) + ((low & 0xffff) ^ 0x8000) - 0x8000
+
+    offset = entry - base
+    if offset < 0 or offset & 3 or offset + 32 > len(code):
+        return None
+    call, high, low, mtlr, ret = struct.unpack_from('>5I', code, offset + 12)
+    # bl install; lis r5,ha(dest); addi r5,r5,lo(dest); mtlr r5; blr
+    if (call & 0xfc000003, high >> 16, low >> 16, mtlr, ret) != (
+            0x48000001, 0x3ca0, 0x38a5, 0x7ca803a6, 0x4e800020):
+        return None
+    dest = address(high, low)
+    if dest & 3 or not base + len(code) <= dest < 0x81800000:
+        return None
+    branch = ((call & 0x03fffffc) ^ 0x02000000) - 0x02000000
+    install = offset + 12 + branch
+    if not 0 <= install < len(code):
+        return None
+    # In the installer r30 holds the destination, r29 the source, and
+    # r31 = end - source. The SDK bounds the copy to its 128-byte slot.
+    setup = struct.Struct('>11I')
+    for pos in range(install, min(install + 256, len(code) - setup.size + 1), 4):
+        words = setup.unpack_from(code, pos)
+        if words[0] == 0x4e800020:
+            break
+        if tuple(word >> 16 for word in words[:8]) != (
+                0x3fc0, 0x3bde, 0x3c60, 0x3ba3, 0x3c60, 0x3883, 0x3c60, 0x3803):
+            continue
+        if words[8:] != (0x7fe40050, 0x38000000, 0x281f0080):
+            continue
+        start = address(*words[2:4])
+        end = address(*words[6:8])
+        if (address(*words[:2]) != dest or address(*words[4:6]) != start or
+                (start | end) & 3 or not base <= start < end <= base + len(code) or
+                end - start > 128 or dest + (end - start) > 0x81800000):
+            continue
+        body = code[start - base:end - base]
+        if (body.endswith(struct.pack('>I', ret)) and
+                any(op & 0xfc0007ff == 0x7c0007ac for op, in struct.iter_unpack('>I', body))):
+            return dest, body
+    return None
+
+
 def prepare(work:Path,compiler:Path,image:Path,jobs:int=2,captures:list[Path]|None=None,lengths:dict[int,int]|None=None,
             physical_dol:Path|None=None,physical_pages:list[int]|None=None,region_captures:list[Path]|None=None)->Path:
     data=image.read_bytes()
@@ -66,6 +116,14 @@ def prepare(work:Path,compiler:Path,image:Path,jobs:int=2,captures:list[Path]|No
         sections.append((start,payload))
         identity['miss_captures'].append({'receipt':digest(capture),'log':digest(log),'start':start,
             'bytes':hashlib.sha256(payload).hexdigest()})
+    callback = relocated_cache_callback(*sections[0], entry)
+    if callback and len(sections) < 7:
+        start, payload = callback
+        # Explicit legacy captures already covering the slot take precedence.
+        if not any(start < a + len(b) and a < start + len(payload) for a,b in sections):
+            sections.append(callback)
+            identity['relocated_callback'] = {'start': start, 'size': len(payload),
+                                               'sha256': hashlib.sha256(payload).hexdigest()}
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:12]
     base=work/'recompcore-system'/('apploader-'+key);stamp=base/'apploader-native.json'
     if stamp.is_file():
