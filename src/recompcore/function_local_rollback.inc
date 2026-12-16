@@ -286,7 +286,8 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     if(record) {
         const u64 cost=function_local_now(m)-start;
         ++local->digests;local->digest_us+=cost;if(cost>local->max_digest_us)local->max_digest_us=cost;
-        if(local->active_replay)++local->replay_ticks;
+        if(local->active_replay && ++local->replay_ticks==1)
+            fprintf(stderr,"[netplay-local] first correction tick=%u\n",local->active_tick);
     }
     return (u32)hash^(u32)(hash>>32);
 }
@@ -334,6 +335,8 @@ static bool function_local_calibrate(GcnNativeMachine* m,RNetLocalControlConfig*
        !(replay=function_machine_checkpoint_capture(m)))goto done;
     const u32 replay_digest=function_local_digest_checkpoint(m,replay,false);
     replay_us=function_local_work_now(m)-start;
+    if(live_digest!=replay_digest)
+        fprintf(stderr,"[netplay-local] startup divergence live=%08x replay=%08x\n",live_digest,replay_digest);
     // Check actual memory bytes as well as the ordinary complete-state digest.
     // No sampling, input publication, history row or match counters were run.
     valid=!m->failed && live_digest==replay_digest &&
@@ -403,7 +406,7 @@ static bool function_local_open(GcnNativeMachine* m) {
         char* path=malloc(size);
         if(path) {
             snprintf(path,size,"%s.confirmed-inputs",m->netplay.recording_path);
-            local->confirmed=fopen(path,"wbx");
+            local->confirmed=fopen(path,"wb");
             free(path);
         }
         if(!local->confirmed)fprintf(stderr,"[netplay-local] cannot open confirmed input recording\n");
@@ -505,7 +508,7 @@ static void function_local_close(GcnNativeMachine* m) {
                 char* path=malloc(size);
                 if(path) {
                     snprintf(path,size,"%s.match.json",m->netplay.recording_path);
-                    FILE* file=fopen(path,"wbx");
+                    FILE* file=fopen(path,"wb");
                     if(file) {
                         fputc('{',file);
                         fprintf(file,"\"mode\":\"local\",\"players\":%u,",m->netplay.count);

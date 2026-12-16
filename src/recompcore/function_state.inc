@@ -9,6 +9,7 @@ typedef struct {
 typedef struct {
     u32 bias;
     u32* operands;
+    bool withdrawn;
 } GcnFunctionRelImage;
 struct GcnFunctionCheckpoint {
     GcnNativeMachine* owner;
@@ -16,6 +17,10 @@ struct GcnFunctionCheckpoint {
     GcnNativeRelCheckpoint* rel;
     GcnFunctionThreadImage* threads;
     GcnFunctionRelImage* modules;
+    bool code_dirty;
+    u8* dol_valid;
+    u32* enter_pages;
+    size_t invalid,withdrawn;
     size_t count;
     DrNativeCpu native;
     GcnNativeThread* active;
@@ -46,6 +51,7 @@ static void function_checkpoint_close(GcnFunctionCheckpoint* saved) {
         if(!thread->checkpoint_refs && thread->inactive)function_thread_free(saved->owner,thread);
     }
     if(saved->modules)for(size_t i=0;i<dr_native_rel_code_count;++i)free(saved->modules[i].operands);
+    free(saved->dol_valid);free(saved->enter_pages);
     free(saved->modules);free(saved->threads);free(saved);
 }
 
@@ -55,6 +61,20 @@ static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine* m) {
     GcnFunctionCheckpoint* saved=calloc(1,sizeof(*saved));
     if(!saved)return NULL;
     saved->owner=m;
+    // A future branch may have linked, invalidated or withdrawn executable code.
+    // Retain the exact publication map, even when a refresh is still pending.
+    saved->code_dirty=m->function_code_dirty;
+    saved->invalid=m->function_invalid_entries;
+    saved->withdrawn=m->function_withdrawn_rel;
+    const size_t bytes=(m->function_cpu.enter_page_count+31u)/32u*sizeof(u32);
+    saved->enter_pages=malloc(bytes);
+    saved->dol_valid=malloc(dr_native_dol_count);
+    if(!saved->enter_pages || !saved->dol_valid)goto failed;
+    memcpy(saved->enter_pages,m->function_enter_pages,bytes);
+    for(size_t i=0;i<dr_native_dol_count;++i) {
+        const DrNativeEntry* entry=dr_native_dol_entries+i;
+        saved->dol_valid[i]=m->function_entries[(entry->address-GC_RAM_BASE)/4u]==entry->run;
+    }
     size_t count=0;
     for(GcnNativeThread* t=m->function_threads;t;t=t->next)++count;
     saved->threads=calloc(count,sizeof(*saved->threads));
@@ -65,6 +85,7 @@ static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine* m) {
         const DrNativeRelCode* code=dr_native_rel_codes[i];
         GcnFunctionRelImage* image=saved->modules+i;
         image->bias=*code->bias;
+        image->withdrawn=m->function_rel_withdrawn[i];
         if(code->operand_count) {
             image->operands=malloc(code->operand_count*sizeof(u32));
             if(!image->operands)goto failed;
@@ -116,16 +137,38 @@ static bool function_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionChe
         if(t->inactive && !t->checkpoint_refs)function_thread_free(m,t);
         t=next;
     }
-    memset(m->function_entries,0,(m->cpu->ram_size/4u)*sizeof(*m->function_entries));
-    for(size_t i=0;i<dr_native_dol_count;++i)
-        m->function_entries[(dr_native_dol_entries[i].address-0x80000000u)/4u]=dr_native_dol_entries[i].run;
+    // Only linked modules can move. Remove the old bindings before publishing
+    // any saved addresses, since different modules can occupy the same space.
+    for(size_t i=0;i<dr_native_rel_code_count;++i) {
+        const DrNativeRelCode* code=dr_native_rel_codes[i];
+        const u32 bias=*code->bias;
+        if(!bias || m->function_rel_withdrawn[i])continue;
+        for(size_t j=0;j<code->entry_count;++j) {
+            const DrNativeEntry* entry=code->entries+j;
+            m->function_entries[(entry->address+bias-GC_RAM_BASE)/4u]=NULL;
+            function_points_mark(m,entry->continuations,bias,false);
+        }
+    }
+    m->function_code_dirty=saved->code_dirty;
+    m->function_invalid_entries=saved->invalid;
+    m->function_withdrawn_rel=saved->withdrawn;
+    memcpy(m->function_enter_pages,saved->enter_pages,(saved->native.enter_page_count+31u)/32u*sizeof(u32));
+    for(size_t i=0;i<dr_native_dol_count;++i) {
+        const DrNativeEntry* entry=dr_native_dol_entries+i;
+        m->function_entries[(entry->address-GC_RAM_BASE)/4u]=saved->dol_valid[i]?entry->run:NULL;
+    }
     for(size_t i=0;i<dr_native_rel_code_count;++i) {
         const DrNativeRelCode* code=dr_native_rel_codes[i];
         const GcnFunctionRelImage* image=saved->modules+i;
         *code->bias=image->bias;
+        m->function_rel_withdrawn[i]=image->withdrawn;
         if(code->operand_count)memcpy(code->operands,image->operands,code->operand_count*sizeof(u32));
-        if(image->bias)for(size_t j=0;j<code->entry_count;++j)
-            m->function_entries[(code->entries[j].address+image->bias-0x80000000u)/4u]=code->entries[j].run;
+        if(!image->bias || image->withdrawn)continue;
+        for(size_t j=0;j<code->entry_count;++j) {
+            const DrNativeEntry* entry=code->entries+j;
+            m->function_entries[(entry->address+image->bias-GC_RAM_BASE)/4u]=entry->run;
+            function_points_mark(m,entry->continuations,image->bias,true);
+        }
     }
     memcpy(m->function_restart,saved->restart,sizeof(jmp_buf));
     m->ui_view_scale=saved->ui_view_scale;
@@ -137,7 +180,7 @@ static bool function_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionChe
     m->copy_view_bx=saved->copy_view_bx;
     memcpy(m->copy_view_stack,saved->copy_view_stack,sizeof(m->copy_view_stack));
     m->copy_view_depth=saved->copy_view_depth;
-    m->function_cpu=saved->native;m->function_work=saved->work;
+    m->function_cpu=saved->native;function_update_enter(m);m->function_work=saved->work;
     // The guest-field observation marker follows restored execution. The
     // physical input queue and its sampling clock remain host-owned.
     m->function_debug_field=saved->debug_field;

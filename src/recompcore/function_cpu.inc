@@ -272,6 +272,7 @@ static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64
 
 static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
     if(!size)return;
+    const bool pending=m->function_code_dirty;
     if(gcn_native_rel_invalidate_code(m->function_rels,address,size))m->function_code_dirty=true;
     const u32 start=address&0x1fffffffu;
     const u64 end=(u64)start+size;
@@ -289,6 +290,8 @@ static void function_code_written(GcnNativeMachine* m,u32 address,u32 size) {
         const u32 base=s->address&0x1fffffffu;
         if((u64)start<(u64)base+s->size && base<end)m->function_code_dirty=true;
     }
+    if(!pending && m->function_code_dirty && m->function_running && m->native_misses<8)
+        fprintf(stderr,"[system-function-native] code write address=%08x size=%u\n",address,size);
     if(m->function_code_dirty)function_update_enter(m);
 }
 
