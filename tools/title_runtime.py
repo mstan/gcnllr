@@ -357,11 +357,13 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
             env["SDL_AUDIODRIVER"] = "dummy"
 
 
-def run_logged(command, log, **options) -> int:
+def run_logged(command, log, *, endpoint=None, **options) -> int:
     """Run the runtime with its output in the session's run.log AND on this
     process's stderr, which the player launcher keeps in its own capped log --
     the one file a player sends. Bytes pass through unchanged."""
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+    if endpoint:
+        endpoint.close()
 
     def copy() -> None:
         sink = getattr(sys.stderr, "buffer", None)
@@ -398,10 +400,77 @@ def boot_input(host, bios, inputs):
     return original
 
 
+class LocalEndpoint:
+    """Transfer only this console's pipe ends to its own runtime."""
+    def __init__(self, index, read_fd, write_fd):
+        self.index = index
+        self.fds = [read_fd, write_fd]
+
+    def close(self):
+        while self.fds:
+            os.close(self.fds.pop())
+
+    def prepare(self, env, options):
+        handles = self.fds
+        if os.name == "nt":
+            import msvcrt
+            handles = [msvcrt.get_osfhandle(fd) for fd in self.fds]
+            for handle in handles:
+                os.set_handle_inheritable(handle, True)
+            info = subprocess.STARTUPINFO()
+            info.lpAttributeList = {"handle_list": handles}
+            options["startupinfo"] = info
+        else:
+            options["pass_fds"] = tuple(self.fds)
+        env["GCNLLR_LOCAL_PAIR"] = ",".join(map(str, [self.index, *handles]))
+        env["GCN_WINDOW_TITLE"] += f" - GameCube {self.index}"
+        # Aurora sets this SDL hint itself and treats an override as fatal.
+        env.pop("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", None)
+        for output in ("AUDIO", "DISPLAY"):
+            key = "GCNLLR_" + output + "_OUTPUT"
+            env[key] = env.get(f"{key}_{self.index}", "default")
+        if self.index == 2:
+            env.pop("RECOMP_REVIEW_ENDPOINT_FILE", None)
+            if env.get("GCNLLR_TEST_INPUT_SCRIPT_2"):
+                env["GCNLLR_TEST_INPUT_SCRIPT"] = env["GCNLLR_TEST_INPUT_SCRIPT_2"]
+
+
+def play_pair(launch):
+    a, b = os.pipe()
+    try:
+        c, d = os.pipe()
+    except BaseException:
+        os.close(a)
+        os.close(b)
+        raise
+    first, second = LocalEndpoint(1, a, d), LocalEndpoint(2, c, b)
+    errors = []
+    def partner():
+        try:
+            if launch(second):
+                raise RuntimeError("The second GameCube exited with an error.")
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            second.close()
+    thread = threading.Thread(target=partner)
+    try:
+        thread.start()
+        code = launch(first)
+    finally:
+        first.close()
+        if thread.ident is not None:
+            thread.join()
+        second.close()
+    if errors:
+        raise RuntimeError(f"GameCube 2: {errors[0]}") from errors[0]
+    return code
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
-                    title_mods=(),
+                    title_mods=(), endpoint=None,
                     interpolation_fps: int = 0, netplay: list[str] | None = None, netplay_handhelds: str | None = None,
                     widescreen_aspect: str = "fit", handheld_aspect: str = "fit", handheld_mask: int | str | None = None, handheld_scale: int = 1, handheld_interpolation: bool = False, netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
@@ -522,6 +591,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    env.pop("GCNLLR_LOCAL_PAIR", None)
     env.pop("GCNLLR_TITLE_MODS", None)
     if switches:
         env["GCNLLR_TITLE_MODS"] = switches
@@ -609,6 +679,11 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         options = {}
+        if endpoint:
+            endpoint.prepare(env, options)
+            if env.get("GCNLLR_AUDIO_OUTPUT") == "none" and "--mute" not in command:
+                command.append("--mute")
+            options["endpoint"] = endpoint
         if netplay_pipe:
             # Only the match pipe (plus the standard handles) reaches the game.
             info = subprocess.STARTUPINFO()
@@ -668,17 +743,42 @@ def play(work: Path, bios: Path | None, disc: Path, profile: Path, port: int, *,
                     raise ValueError("Choose a different memory card for each slot.")
                 cards = ["-" if card is None else str(card) for card in selected]
             if receipt.get("runtime") == "recompcore":
-                code = play_recompcore(work, receipt, bios, disc, profile, session, port,
+                def launch(endpoint=None):
+                    secondary = endpoint is not None and endpoint.index == 2
+                    directory = profile / "GameCube2" if secondary else profile
+                    if secondary:
+                        directory.mkdir(exist_ok=True)
+                    control = port
+                    if secondary and port:
+                        control = port + 1 if background and port < 65535 else 0
+                    return play_recompcore(work, receipt, bios, disc, directory, session, control,
                                        background=background, diagnostics=diagnostics,
                                        fit_to_screen=fit_to_screen, efb_scale=efb_scale,
-                                       title_mods=title_mods,
+                                       title_mods=title_mods, endpoint=endpoint,
                                        interpolation_fps=interpolation_fps, netplay=netplay, netplay_handhelds=netplay_handhelds,
                                        widescreen_aspect=widescreen_aspect, handheld_aspect=handheld_aspect,
                                        handheld_mask=handheld_mask, handheld_scale=handheld_scale, handheld_interpolation=handheld_interpolation,
                                        netplay_aspect=netplay_aspect,
-                                       keyboard_mouse=keyboard_mouse, cards=cards,
+                                       keyboard_mouse=keyboard_mouse, cards=None if secondary else cards,
                                        netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,
                                        recipe_seed=recipe_seed, netplay_pipe=netplay_pipe)
+                if not netplay and "title.local-lan" in title_mods:
+                    other = profile / "GameCube2"
+                    other.mkdir(exist_ok=True)
+                    card = other / "MemoryCardA.raw"
+                    source = Path(cards[0]) if cards and cards[0] != "-" else profile / "MemoryCardA.raw"
+                    if cards and any(p != "-" and Path(p).resolve() == card.resolve() for p in cards):
+                        raise ValueError("GameCube 2 needs its own memory card. Choose a different card for GameCube 1.")
+                    if not card.exists() and source.is_file() and (not cards or cards[0] != "-"):
+                        pending = card.with_suffix(".tmp-" + uuid4().hex)
+                        try:
+                            shutil.copyfile(source, pending)
+                            pending.replace(card)
+                        finally:
+                            pending.unlink(missing_ok=True)
+                    code = play_pair(launch)
+                else:
+                    code = launch()
             else:
                 raise ValueError("Build the native player runtime before playing.")
             if code:

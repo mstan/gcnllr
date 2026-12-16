@@ -34,10 +34,11 @@ inline input::Binding decode_pad(int value) {
 }
 
 inline void read(RecompLauncherCSettings& settings, const input::Profile& profile,
-                 const std::vector<input::Device>& devices, int reader_port=-1) {
+                 const std::vector<input::Device>& devices, int reader_port=-1, size_t first=0) {
     static_assert(input::ControlCount <= RECOMP_LAUNCHER_MAX_BINDINGS);
-    for (size_t i = 0; i < profile.size(); ++i) {
-        const auto& port = profile[i];
+    for (size_t local = 0; local < profile.size(); ++local) {
+        const size_t i = first + local;
+        const auto& port = profile[local];
         if (port.device == "keyboard") {
             settings.player_src[i] = 1;
         } else if (!port.device.empty()) {
@@ -63,9 +64,10 @@ inline void read(RecompLauncherCSettings& settings, const input::Profile& profil
 }
 
 inline void apply(input::Profile& profile, const RecompLauncherCSettings& settings,
-                  const std::vector<input::Device>& devices, int reader_port=-1) {
-    for (size_t i = 0; i < profile.size(); ++i) {
-        auto& port = profile[i];
+                  const std::vector<input::Device>& devices, int reader_port=-1, size_t first=0) {
+    for (size_t local = 0; local < profile.size(); ++local) {
+        const size_t i = first + local;
+        auto& port = profile[local];
         const bool handheld = int(i) == reader_port;
         const auto count = handheld ? reader::controls.size() : port.keyboard.size();
         if (handheld) {

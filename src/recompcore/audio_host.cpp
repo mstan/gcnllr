@@ -52,7 +52,9 @@ extern "C" void gcn_native_wait_presentation(double seconds) {
     const uint64_t period=static_cast<uint64_t>(seconds*1000000000.0+0.5);
     const uint64_t now=SDL_GetTicksNS();
     uint64_t deadline=next_field_ns;
-    if(!deadline || (now>deadline && now-deadline>=period))deadline=now;
+    // A picture can span two VI fields. Let the lighter field absorb one
+    // late picture, but discard longer gaps such as a pause or suspend.
+    if(!deadline || (now>deadline && now-deadline>=2*period))deadline=now;
     next_field_ns=deadline+period;
     if(deadline>now)SDL_DelayPrecise(deadline-now);
 }

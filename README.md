@@ -37,6 +37,29 @@ when the layout and all game data still match. A different revision, missing
 file or repacked file table fails validation. Netplay and recordings retain
 the exact mounted image hash.
 
+## Local LAN and virtual Broadband Adapters
+
+Supported titles can run two GameCubes on one PC. In **Mario Kart: Double
+Dash!!**, turn on **Mods → Local LAN** to add Players 5–8. Assign a controller
+or keyboard to Player 1 and a different device to Player 5. Fill any additional
+seats in order on each row. Choose the monitor and audio output for each
+window, then press **Play**. Both windows enter the game's LAN Mode.
+
+![Two local GameCube windows at the Double Dash LAN menu](docs/screenshots/double-dash-lan.png)
+
+The shared runtime gives each console a virtual EXI Broadband Adapter, a
+distinct network identity and its own memory card files. It passes packets
+between the two processes at video field boundaries. The game handles
+discovery and racing. The link stays on the PC and needs no physical
+adapter, network driver or external server.
+
+Titles declare the `title.local-lan` mod and supply their own menu hooks.
+The launcher, controller rows, device selection and paired launch live in
+the shared engine and recomp-ui. With the mod off, the ordinary single
+console starts without an adapter.
+
+## Building a title
+
 Use `tools/title.py --title PATH/title.json build --disc ORIGINAL.iso
 --work-root WORK --cache SHARED_CACHE`. The engine owns preparation,
 source fetching and compilation. Add `--quality release` for optimized output;

@@ -15,15 +15,25 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#else
+#include <unistd.h>
+#endif
 
 struct GcnRecompcoreFirmware {
     GcnFirmwareConfig config;
     GcnExi exi;
+    GcnBba bba;
+    int link_in,link_out;
+    u64 tx,rx;
     GcnFirmwareStats stats;
     bool irq;
     GcnNativeCard* cards[2];
     u64 last_flush;
 };
+#include "local_link.inc"
 /* Card unlock identity is console-side SRAM device state, adapted from the
  * existing LLE boot host's set_card_flash_id (Dolphin Sram.cpp derivation).
  * This installs no guest globals; real IPL/CARD code reads it over EXI. */
@@ -154,6 +164,10 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
         return NULL;
     }
     gcn_exi_set_irq(&f->exi, irq, f);
+    if(!link_attach(f)) {
+        gcn_recompcore_firmware_destroy(f);
+        return NULL;
+    }
     f->exi.trace_card = trace_card;
     f->exi.trace_user = f;
     for(u32 slot=0;slot<2;slot++) {
@@ -188,6 +202,7 @@ bool gcn_recompcore_firmware_media(const GcnRecompcoreFirmware* f,GcnFirmwareMed
 
 void gcn_recompcore_firmware_destroy(GcnRecompcoreFirmware* f) {
     if (!f) return;
+    link_close(f);
     gcn_exi_free(&f->exi);
     for(u32 slot=0;slot<2;slot++)gcn_native_card_close(f->cards[slot]);
     free(f);
@@ -223,6 +238,8 @@ bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware* f,GcnFirmwareS
     const GcnExi* exi=&f->exi;
     memset(state,0,sizeof(*state));
     memcpy(state->channels,exi->channels,sizeof(state->channels));
+    state->bba=f->bba;
+    state->link_started=link_started;
     memcpy(state->sram,exi->sram,sizeof(state->sram));
     memcpy(state->rom_offset,exi->rom_offset,sizeof(state->rom_offset));
     memcpy(state->dev_pos,exi->dev_pos,sizeof(state->dev_pos));
@@ -246,6 +263,9 @@ bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware* f,const GcnFirmwareS
             state->have_cmd[channel]>1)return false;
     }
     GcnExi* exi=&f->exi;
+    if(state->bba.endpoint!=f->bba.endpoint || state->bba.queued>sizeof f->bba.outbound)return false;
+    f->bba=state->bba;
+    link_started=state->link_started;
     memcpy(exi->channels,state->channels,sizeof(state->channels));
     memcpy(exi->sram,state->sram,sizeof(state->sram));
     memcpy(exi->rom_offset,state->rom_offset,sizeof(state->rom_offset));

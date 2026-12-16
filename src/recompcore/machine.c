@@ -116,6 +116,9 @@ typedef struct GcnNativeMachine {
     GcnMemoryWatch* memory_watch;
     u8 resident_flags[GCN_NATIVE_MEMORY_PAGE_COUNT];
     GcnNativeDebug* debug;
+#ifdef GCNLLR_NATIVE_DEBUG
+    u64 last_pause_pulse;
+#endif
 #ifdef GCNLLR_GAME_STATE
     u8 checkpoint_build[GCN_CHECKPOINT_BUILD_ID_SIZE];
 #endif
@@ -1057,8 +1060,41 @@ static void begin_title_presentation(GcnNativeMachine* m) {
 #endif
 }
 
+#ifdef GCNLLR_NATIVE_DEBUG
+static bool service_paused_window(void* user) {
+    GcnNativeMachine* m=user;
+    if(m->graphics.renderer) {
+        m->graphics.renderer->status(&m->host_graphics);
+        m->failed|=m->host_graphics.failed;
+        m->quit|=m->host_graphics.quit;
+    }
+    return !m->failed && !m->quit;
+}
+static bool service_peer_pause(void* user) {
+    GcnNativeMachine* m=user;
+    if(!gcn_native_audio_host_pause())m->failed=true;
+    return service_paused_window(m);
+}
+static bool service_review_pause(GcnNativeMachine* m) {
+    const u64 now=gcn_hitch_now_ns();
+    if(now-m->last_pause_pulse<50000000u)return true;
+    m->last_pause_pulse=now;
+    if(!gcn_recompcore_link_paused(m->firmware))m->quit=true;
+    return service_paused_window(m);
+}
+#endif
+
 static void field_present(void* user,double seconds) {
     GcnNativeMachine* m=user;
+    if(!m->failed && !m->quit && gcn_recompcore_linked(m->firmware)) {
+        const GcnFramePhase before_link=gcn_frame_phase(&m->frame_cost,GCN_FRAME_NETPLAY);
+        const bool ready=gcn_recompcore_link_field(m->firmware,gcn_vi_get_field_count());
+        gcn_frame_phase(&m->frame_cost,before_link);
+        if(!ready) {
+            m->quit=true;
+            return;
+        }
+    }
 #ifdef GCNLLR_RECOMP_ROLLBACK
     if(m->replaying)return;
 #endif
@@ -2149,6 +2185,9 @@ int main(int argc, char** argv) {
     config.user = &machine;
     config.exi_irq = exi_irq;
     config.written = image_written;
+#ifdef GCNLLR_NATIVE_DEBUG
+    config.link_idle = service_peer_pause;
+#endif
     config.memory_card[0]=card_paths[0];config.memory_card[1]=card_paths[1];
     config.sram_path=sram_path;
 #ifdef GCNLLR_RECOMP_NETPLAY
@@ -2547,11 +2586,7 @@ int main(int argc, char** argv) {
                     machine.failed=true;
                     break;
                 }
-                if (machine.graphics.renderer) {
-                    machine.graphics.renderer->status(&machine.host_graphics);
-                    if (machine.host_graphics.failed) machine.failed=true;
-                    machine.quit |= machine.host_graphics.quit;
-                }
+                if(!service_review_pause(&machine))break;
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_DEBUG);
 #ifdef GCNLLR_RECOMP_NETPLAY
                 if(machine.netplay.session)rnet_session_pump(machine.netplay.session);

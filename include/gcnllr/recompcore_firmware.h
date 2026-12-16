@@ -20,6 +20,7 @@ typedef struct GcnFirmwareConfig {
     void* user;
     GcnFirmwareIrqFn exi_irq;
     GcnFirmwareWrittenFn written;
+    bool (*link_idle)(void* user); /* service the local window during peer pause */
     const char* memory_card[2]; /* existing raw images; NULL means empty slot */
     const char* sram_path;      /* persistent combined RTC and SRAM image */
     u32 fixed_rtc;              /* shared cold-start epoch, or zero for normal boot */
@@ -61,6 +62,8 @@ typedef struct GcnFirmwareStats {
 /* Console-device state for isolated profiles with volatile SRAM and empty card
  * slots. A snapshot never contains host paths, ROM bytes, or callbacks. */
 typedef struct GcnFirmwareState {
+    GcnBba bba;
+    u8 link_started;
     GcnExiChannel channels[GCN_EXI_CHANNELS];
     u8 sram[GCN_SRAM_SIZE_BYTES];
     u32 rtc_counter;
@@ -69,6 +72,9 @@ typedef struct GcnFirmwareState {
     u8 op[GCN_EXI_CHANNELS],prev_cs[GCN_EXI_CHANNELS],have_cmd[GCN_EXI_CHANNELS];
     u8 rtc_running,irq;
 } GcnFirmwareState;
+bool gcn_recompcore_link_field(GcnRecompcoreFirmware*,u64 field);
+bool gcn_recompcore_link_paused(GcnRecompcoreFirmware*);
+bool gcn_recompcore_linked(const GcnRecompcoreFirmware*);
 bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware*,GcnFirmwareState*);
 /* The machine restores the corresponding latched PI interrupt state. */
 bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware*,const GcnFirmwareState*);

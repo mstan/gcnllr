@@ -576,6 +576,7 @@ static void function_debug_pump(DrNativeCpu* native) {
         function_leave(m);
     }
     while(gcn_native_debug_paused(m->debug) && !gcn_native_debug_quit(m->debug)) {
+        if(gcn_recompcore_linked(m->firmware) && !service_review_pause(m))function_leave(m);
         gcn_native_debug_idle();
         gcn_native_debug_pump(m->debug);
     }
