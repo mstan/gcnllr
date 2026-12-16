@@ -33,6 +33,23 @@ The importer supports DTK's object/hash/symbols/splits declarations, section
 types and source ranges. It deliberately rejects unfamiliar records instead of
 silently inferring executable code, structure layouts or matching status.
 
+With the overlay enabled, native generation reads the same validated
+`symbols` paths as the importer, including for RELs whose source directories
+differ from their disc filenames. A disc can carry multiple variants of the
+same module. When the retail program selects a single variant, declare the
+other filenames as keys in `build.rel_alternates` with the active filename
+as each value. Preparation requires both files and the same module ID.
+The active module still needs the original hash, section checks and live
+instruction guards. Do not use this mapping for variants that can both load.
+
+For a function without a declared size, a title may supply a reviewed
+`annotation_extents` entry keyed first by module filename and then by symbol
+name. The value is a pair of strings giving the inclusive start and exclusive
+end in the module's own coordinates. The importer checks the function,
+original start, alignment and section bounds. It preserves the declaration
+in the export and writes a supplemented symbol map only in the generation
+directory. An existing size cannot be overridden.
+
 ## Titles without a decompilation
 
 A decompilation is optional. When `annotation_repository`, `annotation_commit`

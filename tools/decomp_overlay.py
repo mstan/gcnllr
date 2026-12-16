@@ -155,7 +155,7 @@ def check_extent(section, start, end, declarations, binary, rel):
         raise ValueError(f'Annotation outside original {section}: {start:#x}..{end:#x}')
 
 
-def module_overlay(root, record, original, *, rel):
+def module_overlay(root, record, original, *, rel, extents=None):
     data = original.read_bytes()
     if hashlib.sha1(data).hexdigest() != record['hash']:
         raise ValueError('Decomp identity does not match original: ' + original.name)
@@ -166,6 +166,7 @@ def module_overlay(root, record, original, *, rel):
     for unit in units:
         check_extent(unit['section'], unit['start'], unit['end'], declarations, binary, rel)
     symbols = []
+    pending = dict(extents or {})
     pattern = re.compile(r'(.+?) = ([.\w]+):(0x[0-9a-fA-F]+);\s*//\s*(.*)')
     for line in symbol_path.read_text(encoding='utf-8').splitlines():
         match = pattern.fullmatch(line.strip())
@@ -177,11 +178,19 @@ def module_overlay(root, record, original, *, rel):
         props = dict(re.findall(r'(\w+):([^\s]+)', attributes))
         start = int(address, 0)
         size = int(props.get('size', '0'), 0)
+        if name in pending:
+            begin, end = (int(value, 0) for value in pending.pop(name))
+            if (props.get('type') != 'function' or 'size' in props or start != begin
+                    or begin % 4 or end % 4 or end <= begin):
+                raise ValueError('Invalid supplemental function extent: ' + name)
+            size = end - begin
         check_extent(section, start, start + size, declarations, binary, rel)
         owners = sorted({unit['source'] for unit in units if unit['section'] == section
                          and unit['start'] <= start < unit['end'] and start + size <= unit['end']})
         symbols.append({'name': name, 'section': section, 'start': start, 'size': size,
                         'type': props.get('type', 'unknown'), 'sources': owners})
+    if pending:
+        raise ValueError('Missing function for supplemental extent: ' + str(sorted(pending)))
     metadata = {record['splits']: digest(split_path), record['symbols']: digest(symbol_path)}
     if 'hash_source' in record:
         metadata[record['hash_source']] = digest(contained(root, record['hash_source']))
@@ -189,7 +198,8 @@ def module_overlay(root, record, original, *, rel):
             'coordinates': 'section-relative' if rel else 'absolute',
             'sha256': hashlib.sha256(data).hexdigest(), 'decomp_sha1': record['hash'],
             'decomp_sha1_source': record.get('hash_source', 'config'),
-            'metadata': metadata,
+            'metadata': metadata, 'symbol_file': record['symbols'],
+            'supplemental_extents': extents or {},
             'sections': declarations, 'units': units, 'symbols': symbols,
             'binary_sections': binary}
 
@@ -216,10 +226,29 @@ def load(profile, work, checkout):
         original = work / ('retail-rels/' + name if index else 'main.dol')
         if index and digest(original) != identity['modules'].get(name):
             raise ValueError('Original REL identity differs: ' + name)
-        result[name] = module_overlay(checkout, record, original, rel=bool(index))
+        result[name] = module_overlay(checkout, record, original, rel=bool(index),
+                                      extents=profile.get('annotation_extents', {}).get(name))
+    if set(profile.get('annotation_extents', {})) - result.keys():
+        raise ValueError('Supplemental extent names an unknown module')
     if set(result) != {'main.dol', *identity['modules']}:
         raise ValueError('Decomp and retail module inventories differ')
     return result
+
+
+def compiler_symbols(checkout, module, output):
+    """Add reviewed missing extents in the build tree, leaving DTK untouched."""
+    source = contained(checkout, module['symbol_file'])
+    if not module['supplemental_extents']:
+        return source
+    lines = source.read_text(encoding='utf-8').splitlines()
+    for name, (begin, end) in module['supplemental_extents'].items():
+        indices = [i for i, line in enumerate(lines) if line.strip().startswith(name + ' = ')]
+        if len(indices) != 1:
+            raise ValueError('Ambiguous supplemental function extent: ' + name)
+        lines[indices[0]] += f' size:0x{int(end, 0) - int(begin, 0):X}'
+    path = output / (module['module'] + '.symbols.txt')
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return path
 
 
 def export(profile, modules, output):

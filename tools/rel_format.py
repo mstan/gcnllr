@@ -86,7 +86,7 @@ class Section:
     relocations: dict[int, int]
 
 
-def executable_sections(data):
+def executable_sections(data, *, function_native=False):
     module_id, count, table, version = (u32(data, o) for o in (0, 12, 16, 28))
     if not module_id or not 1 <= count <= 64 or not 1 <= version <= 3:
         raise ValueError("Invalid REL header")
@@ -125,8 +125,15 @@ def executable_sections(data):
             code = codes[section]
             word_offset = offset & ~3
             opcode = u32(code.code, word_offset) >> 26
-            if not ((kind == 4 and offset % 4 == 2 and (opcode in (13, 14) or 32 <= opcode <= 55)) or
-                    (kind == 6 and offset % 4 == 2 and opcode == 15) or
+            local_branch = (function_native and kind == 11 and offset % 4 == 0 and opcode == 16
+                            and not (u32(code.code, word_offset) & 2)
+                            and u32(data, imp) == module_id and target_section == section
+                            and addend % 4 == 0 and addend < len(code.code)
+                            and -0x8000 <= addend - offset <= 0x7ffc)
+            if not (local_branch or
+                    (kind == 4 and offset % 4 == 2 and (opcode in (13, 14) or 32 <= opcode <= 55 or
+                                                       (function_native and opcode == 24))) or
+                    ((kind == 6 or (function_native and kind == 5)) and offset % 4 == 2 and opcode == 15) or
                     (kind == 10 and offset % 4 == 0 and opcode == 18)):
                 raise ValueError(f"Unsupported executable REL relocation {kind}/opcode {opcode}")
             if word_offset in code.relocations:

@@ -63,14 +63,28 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
     if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.arc',name) for name in archives):
         raise ValueError('REL archives must be declared disc filenames')
     found_archives=set()
+    # Some discs carry multiple builds of one module. The title identifies
+    # the variants the retail loader leaves unused and their active sibling.
+    build=PROFILE.get('build',{})
+    variants=build.get('rel_alternates',{})
+    if not isinstance(variants,dict) or any(not isinstance(name,str) or
+            not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name)
+            for pair in variants.items() for name in pair):
+        raise ValueError('Invalid alternate REL mapping')
+    alternate_ids={}
     def add(name,payload):
         if not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name):
             raise ValueError('Invalid archived REL filename')
         payload=decompress(payload)
+        if name in variants:
+            if len(payload)<4 or name in alternate_ids:
+                raise ValueError('Invalid or duplicate alternate REL: '+name)
+            alternate_ids[name]=struct.unpack_from('>I',payload)[0]
+            return
         if name in modules:
             if modules[name]!=payload:raise ValueError('Conflicting retail REL: '+name)
             return
-        module_id,sections=executable_sections(payload)
+        module_id,sections=executable_sections(payload,function_native=build.get('recipe')=='function-native')
         if not sections or module_id in ids:
             raise ValueError('Invalid executable REL catalog entry: '+name)
         ids.add(module_id)
@@ -102,6 +116,9 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
         except ValueError as error:
             raise ValueError(f"Invalid retail REL {name}: {error}") from error
     if found_archives!=archives:raise ValueError('Missing declared retail REL archive')
+    for alternate,active in variants.items():
+        if active not in modules or alternate_ids.get(alternate)!=struct.unpack_from('>I',modules[active])[0]:
+            raise ValueError('Missing or mismatched alternate REL: '+alternate)
     if PROFILE.get("rel_count") is not None and ids != set(range(1, PROFILE["rel_count"] + 1)):
         raise ValueError("Expected the complete original REL module inventory")
     return modules
@@ -249,7 +266,7 @@ def native_functions(work,compiler,annotations,**options):
     build=PROFILE['build'];hook_path=ROOT/build['hooks'] if build.get('hooks') else None
     overlay=None
     if PROFILE.get('annotation_overlay'):
-        from decomp_overlay import load
+        from decomp_overlay import compiler_symbols,load
         overlay=load(PROFILE,work,annotations)
     hooks=None
     if hook_path is not None:
@@ -269,6 +286,8 @@ def native_functions(work,compiler,annotations,**options):
     manifest=output/'native_sources.cmake'
     with lock_file(output/'generate.lock','This title source generation is already running.'):
         if manifest.exists():return manifest
+        if overlay is not None:
+            symbols=compiler_symbols(annotations,overlay['main.dol'],output)
         arguments=[]
         for field in build['function_arguments']:
             value=PROFILE
@@ -287,7 +306,9 @@ def native_functions(work,compiler,annotations,**options):
         includes=['dol/native_sources.cmake'];canonical=0xc0400000
         for name in sorted(modules):
             rel=rel_root/name;destination='rels/'+rel.stem
-            subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(config/'rels'/rel.stem/'symbols.txt'),
+            rel_symbols=(compiler_symbols(annotations,overlay[name],output) if overlay is not None
+                         else config/'rels'/rel.stem/'symbols.txt')
+            subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(rel_symbols),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
             if hooks is not None:
                 with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
