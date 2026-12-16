@@ -47,5 +47,5 @@ const char* gcn_native_firmware_ipl_hash(void) {
 #else
 /* This build links no IPL CPU dispatch. Session identity must distinguish
  * its initialization contract from every original firmware revision. */
-const char* gcn_native_firmware_ipl_hash(void) { return "hle-disc-v1"; }
+const char* gcn_native_firmware_ipl_hash(void) { return "hle-disc-v2"; }
 #endif

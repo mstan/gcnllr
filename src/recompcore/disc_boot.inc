@@ -58,7 +58,11 @@ static bool disc_boot_start(GcnNativeMachine* m,DiscBoot* loader) {
     write_be32(ram+0x300,0x4c000064u);
     write_be32(ram+0x800,0x4c000064u);
     write_be32(ram+0xc00,0x4c000064u);
-    write_be64(ram+0x30d8,(u64)media.rtc_counter*40500000ull);
+    /* OSGetTime reads the hardware time base directly. The SDK adds
+     * 0x30d8 only for system time. Put the epoch in TB once so both
+     * callers see calendar time without doubling the adjustment. */
+    cpu->timebase=(u64)media.rtc_counter*40500000ull;
+    write_be64(ram+0x30d8,0);
     write_be32(ram+(DISC_BOOT_REPORT-0x80000000u),0x4e800020u); /* report returns */
     cpu->gpr[3]=0x80003100u;
     cpu->gpr[4]=0x80003104u;
