@@ -170,7 +170,7 @@ static void release(void* user,const GcnResidentCopy* copy) {
 bool gcn_native_graphics_residency(GcnNativeGraphics* g,u8* pages,u32 count) {
     if(!g || g->resident || g->renderer || !pages || count<g->cpu->ram_size/4096u)return false;
     const GcnResidentMemoryConfig config={g->cpu->ram_size,4096u,32u,pages,count,materialize,release,g};
-    g->resident=gcn_resident_memory_create(&config);
+    g->resident=gcn_resident_memory_create_gpu(&config);
     if(g->resident) {
         g->resident_pages=pages;
         g->resident_bounds=gcn_resident_memory_page_bounds(g->resident);

@@ -4,17 +4,17 @@ The shared launcher reads optional `application` defaults from the title profile
 
 | Field | Meaning | Default for existing profiles |
 | --- | --- | --- |
-| `native_fps` | Game's native cadence and the native presentation choice | 30 |
+| `native_fps` | Game's native frame rate with interpolation off | 30 |
 | `internal_scale` | Initial internal rendering scale, 1 through 4 | 2 |
-| `interpolation_fps` | Native cadence, 60, 120 or `"display"` | 60 |
+| `interpolation_fps` | Native cadence (off), `"display"`, or a higher target from 60, 120, 144, 165 and 240 fps | 60 |
 
 The **Display refresh** setting resolves the primary monitor's current
 refresh rate on Play, up to 360 Hz, with a 60 Hz fallback.
-Only rates above the declared native cadence request the existing shared
-interpolator. Native and Off both disable generated frames. The launcher omits
-duplicate or lower-rate interpolation choices. These are presentation settings;
-they never change the game's simulation rate. Existing saved choices take
-precedence over the initial defaults.
+The launcher only lists fixed targets above the declared native cadence.
+Turn **Frame interpolation** off for native presentation. A default or saved
+target equal to the native rate also selects Off. The launcher keeps other
+saved choices and only generates frames above the game's native rate.
+These settings leave simulation speed unchanged.
 
 For a 60 fps title starting at native resolution with 120 fps presentation:
 

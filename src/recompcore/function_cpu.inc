@@ -651,6 +651,20 @@ void dr_native_handheld_end(DrNativeCpu* cpu,u32 port) {
 #endif
 }
 
+void dr_native_ui_view_artwork(float fraction) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    gcnllr_native_gx_artwork_bounds(fraction);
+#else
+    (void)fraction;
+#endif
+}
+
+void dr_native_ui_view_layout(DrNativeCpu* native,u32 columns,u32 rows,u32 views) {
+    GcnNativeMachine* m=native->host;
+    m->camera_columns=columns;m->camera_rows=rows;m->camera_count=views;
+    m->camera_field=gcn_vi_get_field_count();
+}
+
 u32 dr_native_ui_view_begin(DrNativeCpu* native,float pixel_aspect,float anchor) {
     GcnNativeMachine* m=native->host;
     if(pixel_aspect==1.f && !m->ui_view_depth)return UINT32_MAX;

@@ -154,6 +154,7 @@ typedef struct GcnNativeMachine {
     u64 function_work;
     float ui_view_scale,ui_view_anchor,ui_view_stack[64][2];
     u32 ui_view_depth;
+    u32 camera_columns,camera_rows,camera_count,camera_field;
     bool ui_view_ready;
     float copy_view_ax,copy_view_bx,copy_view_stack[8][2];
     u32 copy_view_depth;
@@ -554,6 +555,8 @@ extern int gcnllr_native_gx_overlay_split(float split,float shift);
 extern int gcnllr_native_gx_view_framing(float scale,float anchor_x,float anchor_y);
 #endif
 extern int gcnllr_native_gx_ui_transform(float sx,float sy,float ax,float ay);
+extern void gcnllr_native_gx_interpolation_views(u32 columns,u32 rows,u32 views);
+extern void gcnllr_native_gx_artwork_bounds(float fraction);
 extern int gcnllr_native_gx_copy_view(float ax,float bx);
 #endif
 #endif
@@ -998,6 +1001,10 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
 #endif
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
         gcnllr_native_gx_scanout_timing(native_ns);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+        const bool recent=(u32)(gcn_vi_get_field_count()-m->camera_field)<=3u;
+        gcnllr_native_gx_interpolation_views(m->camera_columns,m->camera_rows,recent?m->camera_count:0u);
+#endif
 #else
         (void)native_ns;
 #endif

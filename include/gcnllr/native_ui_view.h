@@ -10,6 +10,12 @@ extern "C" {
  * Zero means the native display is not ready. Non-native graphics providers
  * return the identity ratio. This query never writes guest memory. */
 float dr_native_ui_view_pixel_aspect(uint32_t scanout_width,uint32_t scanout_height);
+/* Publish the grid of independent local cameras while drawing a split frame.
+ * The hint expires after three video fields, including on return to menus. */
+void dr_native_ui_view_layout(DrNativeCpu*,uint32_t columns,uint32_t rows,uint32_t views);
+/* The next display copy contains proportional artwork in its center.
+ * Extend the surrounding colors on the host display only. */
+void dr_native_ui_view_artwork(float fraction);
 /* Host side: the machine samples the host output view once per field and
  * latches it; the ratio above then reads only the latched value. Unmodified
  * framing yields ratio 1, an unavailable output size ratio 0. */

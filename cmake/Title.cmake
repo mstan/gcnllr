@@ -116,10 +116,10 @@ function(gcnllr_add_title title_directory)
   if(GCN_TITLE_internal_scale GREATER 4 OR GCN_TITLE_native_fps GREATER 120)
     message(FATAL_ERROR "Unsupported native cadence or internal resolution scale")
   endif()
-  if(GCN_TITLE_interpolation_fps AND (GCN_TITLE_interpolation_fps LESS GCN_TITLE_native_fps OR
-     (NOT GCN_TITLE_interpolation_fps EQUAL GCN_TITLE_native_fps AND
-      NOT GCN_TITLE_interpolation_fps EQUAL 60 AND NOT GCN_TITLE_interpolation_fps EQUAL 120)))
-    message(FATAL_ERROR "Interpolation default must be display, the native cadence, 60 or 120 fps")
+  set(_rates 60 120 144 165 240)
+  if(GCN_TITLE_interpolation_fps AND NOT GCN_TITLE_interpolation_fps EQUAL GCN_TITLE_native_fps AND
+     (GCN_TITLE_interpolation_fps LESS GCN_TITLE_native_fps OR NOT GCN_TITLE_interpolation_fps IN_LIST _rates))
+    message(FATAL_ERROR "Choose display, the native cadence or a higher rate from 60, 120, 144, 165 and 240 fps")
   endif()
   set(GCN_TITLE_handheld_widescreen 0)
   set(GCN_TITLE_handheld_ports 0)

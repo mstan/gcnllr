@@ -68,7 +68,8 @@ constexpr char widescreen_id[] = "gcn.widescreen";
 constexpr char supersampling_id[] = "gcn.supersampling";
 constexpr char interpolation_id[] = "gcn.frame-interpolation";
 constexpr char keyboard_mouse_id[] = "gcn.mouse-keyboard";
-constexpr int default_presentation_rate = title_default_interpolation_fps;
+constexpr bool default_interpolation = title_default_interpolation_fps != title_native_fps;
+constexpr int default_presentation_rate = default_interpolation ? title_default_interpolation_fps : 0;
 constexpr int default_supersampling = title_default_scale;
 
 std::string absolute_host_path(const std::string& value) {
@@ -97,13 +98,15 @@ constexpr int default_multiplayer_aspect = 16;
 constexpr Choice supersampling_choices[]{{1, "1", "1× (native)"}, {2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
 constexpr Choice rate_choices[]{
     {0, "display", "Display refresh"},
-    {title_native_fps, title_native_fps_token, title_native_fps_label},
 #if GCNLLR_TITLE_NATIVE_FPS < 60
     {60, "60", "60 fps"},
 #endif
 #if GCNLLR_TITLE_NATIVE_FPS < 120
     {120, "120", "120 fps"},
 #endif
+    {144, "144", "144 fps"},
+    {165, "165", "165 fps"},
+    {240, "240", "240 fps"},
 };
 
 void load_choice(std::istream& file, int& value, const Choice* begin, const Choice* end) {
@@ -134,7 +137,7 @@ struct Profile {
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = true;
     bool supersampling = true;
-    bool interpolation = true;
+    bool interpolation = default_interpolation;
     int interpolation_rate = default_presentation_rate;
     int supersampling_scale = default_supersampling;
     int widescreen_aspect = 0;
@@ -170,7 +173,15 @@ struct Profile {
             bool smooth;
             if (file >> smooth)
                 interpolation = smooth;
-            load_choice(file, interpolation_rate, std::begin(rate_choices), std::end(rate_choices));
+            // Older launchers also offered the native rate in the list.
+            // Retain its behavior and leave a usable target for re-enabling.
+            if (int rate; file >> rate) {
+                if (rate == title_native_fps)
+                    interpolation = false;
+                else if (std::any_of(std::begin(rate_choices), std::end(rate_choices),
+                                     [rate](const Choice& choice) { return choice.value == rate; }))
+                    interpolation_rate = rate;
+            }
             load_choice(file, supersampling_scale, std::begin(supersampling_choices), std::end(supersampling_choices));
             load_choice(file, widescreen_aspect, std::begin(aspect_choices), std::end(aspect_choices));
             bool mouse;
@@ -511,7 +522,7 @@ constexpr ModOption handheld_scale_option{
     "scale", "GBA resolution scale", "Choose the internal rendering scale for all visible handhelds.",
     &Profile::handheld_scale, 2, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
-    "target-fps", "Presentation rate", "The native rate uses game frames. Higher rates add generated frames.",
+    "target-fps", "Presentation rate", "Choose a target frame rate or use your display's refresh rate.",
     &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};
 
 struct Mod {
@@ -543,7 +554,7 @@ const auto mods_catalog = [] {
             &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
         mods.push_back({interpolation_id, handheld_ports ? "GameCube frame interpolation" : "Frame interpolation",
-            "Choose the native frame rate or generate in-between frames at a higher presentation rate.",
+            "Generate in-between frames for smoother motion. Turn off to use the game's native frame rate.",
             &Profile::interpolation, &interpolation_option});
     if (handheld_ports && !reader_supported) {
         mods.push_back({"gcn.handheld-supersampling", "GBA internal resolution",
