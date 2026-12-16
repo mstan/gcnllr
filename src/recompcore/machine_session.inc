@@ -775,7 +775,7 @@ static size_t session_header(GcnSessionArgs* a,const char* module_path,const cha
     lines[n++]=(GcnSessionHeaderLine){"ROM",a->rom,GCN_SESSION_REQUIRED,
         "different disc image (game id, revision or size); the full SHA-256 is checked from disc.sha256"};
     snprintf(a->bios,sizeof a->bios,"%s",gcn_native_firmware_ipl_hash());
-    lines[n++]=(GcnSessionHeaderLine){"BIOS",a->bios,GCN_SESSION_REQUIRED,"different IPL image"};
+    lines[n++]=(GcnSessionHeaderLine){"BIOS",a->bios,GCN_SESSION_REQUIRED,"different boot provider or IPL image"};
     /* The launcher sorts enabled title IDs. Compiled hooks are covered by BUILD. */
     const char* title_mods=getenv("GCNLLR_TITLE_MODS");
     lines[n++]=(GcnSessionHeaderLine){"MODS",title_mods && *title_mods ? title_mods : "none",

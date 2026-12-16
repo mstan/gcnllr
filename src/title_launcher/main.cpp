@@ -795,8 +795,10 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         throw std::runtime_error("The application is incomplete. Extract a fresh copy before playing.");
     const auto bootstrap=(base/"engine/tools/player_python.py").u8string();
     std::vector<const char*> arguments{python, "-I", "-B", bootstrap.c_str(), runner.c_str(), "--title",title.c_str(),"play", "--work-root", runtime_directory.c_str(),
-        "--profile", profile.directory.c_str(), "--bios", bios.c_str(),
-        "--port", debug_port.c_str()};
+        "--profile", profile.directory.c_str(), "--port", debug_port.c_str()};
+    if (ipl_sha256[0]) {
+        arguments.push_back("--bios");arguments.push_back(bios.c_str());
+    }
     if (!firmware_only) {
         arguments.push_back("--disc");arguments.push_back(profile.disc.c_str());
     }
@@ -1032,7 +1034,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.theme = "gamecube";
     game.region = "USA";
     game.rom_noun = firmware_only ? "IPL" : "disc image";
-    game.has_bios = !firmware_only;
+    game.has_bios = !firmware_only && ipl_sha256[0];
     static const char* const ipl_patterns[]={"*.bin","*.rom"};
     if (firmware_only) {
         game.rom_patterns=ipl_patterns;game.num_rom_patterns=2;
@@ -1049,7 +1051,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.num_bios_patterns = 1;
     game.bios_filter_desc = "GameCube IPL (ipl.bin)";
     game.disc_verify = verify_disc;
-    game.bios_verify = verify_bios;
+    game.bios_verify = game.has_bios ? verify_bios : nullptr;
     game.host_persists_paths = 1;
     game.persist_setup = persist_setup;
     game.persist_setup_ctx = &profile;

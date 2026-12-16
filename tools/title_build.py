@@ -165,7 +165,7 @@ def verify_firmware_module(built,options,host,firmware=None):
     if missing:raise ValueError('The BIOS CPU module lacks required exports: '+', '.join(missing))
     return {'receipt':str(built),'sha256':value['sha256'],'exports_checked':sorted(required),**expected}
 
-def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,development=False,selections=None,
+def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*,boot=None,development=False,selections=None,
           object_cache=None,object_cache_size=None):
     import title_generation
     import object_cache as shared_objects
@@ -185,11 +185,20 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     title_generation.configure(title)
     recipe=profile['build']['recipe']
     import title_selections
+    boot=boot or title_selections.boot_provider(profile)
+    if boot not in ('hle','ipl') or (recipe=='firmware-native' and boot!='ipl'):
+        raise ValueError('Invalid boot provider for this title')
+    if boot=='ipl' and not bios:
+        raise ValueError('The original IPL boot provider requires --bios')
+    if boot=='hle':
+        if firmware:raise ValueError('--firmware-native requires --boot ipl')
+        bios=None
     # Build-entry selections replace the title declaration for this build;
     # the receipt records them and release packaging refuses such a build.
     overridden=dict(selections or {})
     declared=title_selections.declared(profile)
-    selections={**declared,**overridden}
+    effective=title_selections.for_boot(declared,boot)
+    selections={**effective,**overridden}
     generation=title_selections.generation(profile,selections)
     module_options=None;capture=None
     if recipe in ('function-native','firmware-native'):
@@ -199,6 +208,9 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     elif recipe=='block-native':
         import native_title
         forwarded=title_selections.block_argv(selections,native_title.parser())
+    if boot=='hle' and (module_options or selections.get('firmware_cpu','reference')!='reference' or
+                        selections.get('dsp','hle')!='hle' or selections.get('firmware_services','original')!='original'):
+        raise ValueError('Original firmware or DSP providers require --boot ipl')
     if manifest:
         # A manifest recorded for another renderer mode (or a mode without
         # portable recipes) builds without a seed; a stale one for this mode fails.
@@ -210,8 +222,9 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     compiler,descrambler=build_compiler(cache,jobs)
     if recipe=='block-native':
         command=[sys.executable,str(ROOT/'tools/native_title.py'),'--framework',str(ROOT),'--profile',str(title),
-            '--work-root',str(work),'--disc',str(disc),'--bios',str(bios),'--jobs',str(jobs),'--quality',quality,
+            '--work-root',str(work),'--disc',str(disc),'--jobs',str(jobs),'--quality',quality,
             '--cache',str(cache)]
+        if bios:command.extend(('--bios',str(bios)))
         if development:command.append('--development')
         # The block-native producer runs recompcore_build.py itself; it reads
         # the cache from the inherited environment.
@@ -232,8 +245,9 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         donor_compiler=build_donor_compiler(cache,jobs)
         if module_options and not firmware:
             firmware,capture=complete_firmware(cache,bios,jobs,donor_compiler,descrambler)
-        firmware=firmware or prepare_firmware(cache,bios if bios.is_file() else bios/'ipl.bin',
-            donor_compiler,descrambler,jobs=jobs)
+        if boot=='ipl':
+            firmware=firmware or prepare_firmware(cache,bios if bios.is_file() else bios/'ipl.bin',
+                donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
         build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
@@ -291,6 +305,10 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
         raise ValueError('Native frame-wait and THP bindings require the function-native recipe')
     receipt['selections']=title_selections.receipt(declared,
         title_selections.verify(selections,host_receipt,generated),generation,overridden,host_receipt)
+    if host_receipt['configuration']['boot']!=boot:
+        raise ValueError('The runtime boot provider differs from the requested build')
+    receipt['selections']['boot']=boot
+    receipt['selections']['inactive_ipl']={k:v for k,v in declared.items() if k not in effective}
     if module_options:
         receipt['selections']['firmware_module']=verify_firmware_module(receipt['native_module'],module_options,host_receipt,firmware)
         if capture:receipt['firmware_capture']=capture
@@ -303,7 +321,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
     configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,
-        '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios),*options]
+        '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios or ''),*options]
     launcher_cache=None
     if objects:
         # The launcher compiles engine and title sources only: plain launcher,

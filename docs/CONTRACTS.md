@@ -129,6 +129,12 @@ name is not proof of a compatible ABI or complete behavior.
 
 ## Firmware and devices
 
+Disc-only builds start with the mounted disc, a working drive, clock and
+console settings, and run the original disc apploader through the game
+handoff. They keep the shared memory cards and serial devices. The boot
+provider is recorded in the build and replay identities. Original firmware
+checks below apply to the IPL provider.
+
 The firmware floor must execute real reset, BS1, BS2 and device-visible boot
 operations. Disc insertion/detection and the apploader transition are separate
 checks. Native direct-title initialization is allowed, but cannot close those

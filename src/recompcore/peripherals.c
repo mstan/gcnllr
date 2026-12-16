@@ -244,6 +244,17 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
     p->drive_error=0x00052000u; /* invalid command; never fabricate success */
     return DOL_DI_COMMAND_ERROR;
 }
+/* The boot provider is a synchronous drive client. Use the same bounds,
+ * mount, DMA notifications and error results as later guest DI commands. */
+bool gcn_native_boot_read(GcnNativePeripherals* p,CPUState* cpu,u32 address,u32 offset,u32 size,bool disc_id) {
+    if((offset&3u) || (address>>30)!=2u || (disc_id && (offset || size!=32)))return false;
+    DolDiCommand read={.cpu=cpu,.command={disc_id ? 0xA8000040u:0xA8000000u,offset>>2,size},
+        .dma_address=address&0x3FFFFFFFu,.dma_length=size,.dma=true};
+    if(di_execute(p,&read)!=DOL_DI_COMMAND_COMPLETE)return false;
+    if(!disc_id)return true;
+    DolDiCommand stream={.cpu=cpu,.command={cpu->ram[8] ? 0xE4010000u:0xE4000000u}};
+    return di_execute(p,&stream)==DOL_DI_COMMAND_COMPLETE;
+}
 static DolDiCommandResult di_command(void* user,DolDiCommand* command) {
     GcnNativePeripherals* p=user;
     p->read.pending=0;

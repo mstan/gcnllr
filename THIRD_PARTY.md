@@ -1,5 +1,14 @@
 # Licensing and provenance
 
+The Western and Japanese system font replacements in `third_party/droid-gc`
+are Droid Sans, copyright 2006-2014 Google Corporation, Apache License 2.0.
+They are the unmodified font files and notice from
+[Dolphin's GC data at a33da045](https://github.com/dolphin-emu/dolphin/tree/a33da0457293a4eafff6f7f2aabd86c739f4b58c/Data/Sys/GC).
+See [font-licenses.txt](third_party/droid-gc/font-licenses.txt).
+Disc-only builds embed these fonts and ship the notice. The original IPL
+provider reads its fonts from the supplied firmware.
+
+
 `third_party/lle/recompiler` is the pinned `mstan/powerpc-recomp-core` source
 package, extracted from this repository at `f07bfb9` without instruction or
 code-generation changes. Its GPL license, DolRecomp ancestry, upstream notices

@@ -12,8 +12,8 @@ the service stack. Select implementations at build time. No inherited API,
 CPU implementation, prototype architecture or backward compatibility obligation
 constrains the design. ModernGekko is replaceable, with a preference to avoid it
 where practical. A substantial performant-runtime fork with added real firmware
-boot is authorized. Native static execution and actual reset/IPL/BIOS behavior
-remain required; a direct-title launch does not establish those behaviors.
+boot is authorized. The default disc path uses the [HLE boot provider](FIRMWARE.md).
+Only the original IPL provider establishes actual reset and menu behavior.
 
 Pristine BIOS operation remains an open gate. The owner deferred its remaining
 timing/audio issue on 2026-10-24 so Wind Waker can proceed in its own fresh
@@ -54,7 +54,7 @@ graphics/host services and does not supply a PowerPC CPU compiler.
 
 | Boundary | Reference implementation | Native Wind Waker implementation |
 |---|---|---|
-| Reset and boot | Real reset at `0xFFF00100`, BS1, DMA-loaded BS2/IPL | Actual reset/IPL, DI disc detection, retail apploader, DOL and guest-loaded RELs in one CPU/MEM1 |
+| Reset and boot | Real reset at `0xFFF00100`, BS1, DMA-loaded BS2/IPL | HLE disc initialization or original IPL, retail apploader, DOL and guest-loaded RELs in one CPU/MEM1 |
 | Gekko | Corrected DolRecomp C, actual guest state, reported interpreter fallback | Adapted donor AOT module, verified live REL bindings and actual native continuations |
 | Memory, exceptions and execution | MEM1 aliases, locked cache, MMIO, PI/decrementer and device progression in imported LLE runtime | GXRuntime memory, exception, event and host service ownership |
 | Graphics | GX FIFO → CP/XF/BP/PE → software EFB/XFB; optional Vulkan | Machine-owned LLE CP/PE and VI with adapted GXRuntime/Aurora renderer; software renderer port in progress |
@@ -69,7 +69,7 @@ tests, not as authority for old HLE restrictions. The currently vendored
 Windows reference host needs portability work; portable CPU/compiler tests
 and a native donor Linux route are distinct from a validated Linux IPL host.
 
-## Boot construction
+## Original IPL boot construction
 
 The cold build starts with only the owner's firmware and tracked sources:
 

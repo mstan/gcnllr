@@ -12,7 +12,9 @@ def main(argv=None):
     add=sub.add_parser('add',help='Create a title from the engine template and supplied profile data')
     add.add_argument('--output',type=Path,required=True)
     build=sub.add_parser('build')
-    for name in ('work-root','bios'):build.add_argument('--'+name,type=Path,required=True)
+    build.add_argument('--work-root',type=Path,required=True)
+    build.add_argument('--boot',choices=('hle','ipl'),help='Disc boot provider (default: title policy, normally hle)')
+    build.add_argument('--bios',type=Path,help='Original firmware for --boot ipl or the GameCube Menu')
     build.add_argument('--disc',type=Path)
     build.add_argument('--jobs',type=int,default=2)
     build.add_argument('--quality',choices=('quick','release'),default='quick')
@@ -32,7 +34,8 @@ def main(argv=None):
     annotations.add_argument('--checkout',type=Path,required=True,help='Clean pinned decomp checkout')
     annotations.add_argument('--output',type=Path,required=True)
     play=sub.add_parser('play')
-    for name in ('work-root','bios','profile'):
+    play.add_argument('--bios',type=Path)
+    for name in ('work-root','profile'):
         play.add_argument('--'+name,type=Path,required=True)
     play.add_argument('--disc',type=Path)
     play.add_argument('--port',type=int,default=0)
@@ -95,7 +98,7 @@ def main(argv=None):
         from title_selections import overrides
         try:selections=overrides(args.selection)
         except ValueError as error:parser.error(str(error))
-        print(build(args.title,args.disc.resolve() if args.disc else None,args.bios.resolve(),args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,development=args.development,selections=selections,object_cache=args.object_cache,object_cache_size=args.object_cache_size))
+        print(build(args.title,args.disc.resolve() if args.disc else None,args.bios.resolve() if args.bios else None,args.work_root,args.jobs,args.quality,args.cache,args.firmware_native,boot=args.boot,development=args.development,selections=selections,object_cache=args.object_cache,object_cache_size=args.object_cache_size))
         return 0
     if args.command=='package':
         from title_package import package
@@ -124,7 +127,7 @@ def main(argv=None):
             print(f'Replay could not start: {error}',file=sys.stderr);return title_runtime.REPLAY_NOT_STARTED
     if args.port and not 1024<=args.port<=65535:parser.error('Invalid development port')
     title_runtime.configure(args.title)
-    return title_runtime.play(args.work_root.resolve(),args.bios.resolve(),args.disc.resolve() if args.disc else None,
+    return title_runtime.play(args.work_root.resolve(),args.bios.resolve() if args.bios else None,args.disc.resolve() if args.disc else None,
         args.profile.resolve(),args.port,background=args.background,
         diagnostics=not args.no_diagnostics,fit_to_screen=not args.no_fit_to_screen,
         title_mods=args.title_mod,

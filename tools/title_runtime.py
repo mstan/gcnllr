@@ -383,7 +383,22 @@ def run_logged(command, log, **options) -> int:
     return code
 
 
-def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
+def boot_input(host, bios, inputs):
+    if host['configuration'].get('boot')=='hle':
+        inputs['bios']={}
+        return None
+    if bios is None:
+        raise ValueError('Choose the matching GameCube ipl.bin for this build.')
+    original=bios if bios.is_file() else bios/'ipl.bin'
+    inputs['bios']={'ipl.bin':workflow.identity(original)}
+    if inputs['bios']['ipl.bin']['sha256']!=host['firmware']['identity']['ipl']:
+        raise ValueError('IPL differs from the verified original')
+    if host['configuration'].get('dsp','hle')!='hle':
+        for name in ('dsp_rom.bin','dsp_coef.bin'):inputs['bios'][name]=workflow.identity(original.parent/name)
+    return original
+
+
+def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
                     title_mods=(),
@@ -431,12 +446,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if module is None and host['configuration'].get('firmware_cpu')=='module':
         raise ValueError('The selected runtime requires its native module')
     inputs=workflow.artifact_closure(Path(receipt['native_host']),Path(module) if module else None)
-    original=bios if bios.is_file() else bios/'ipl.bin'
-    inputs['bios']={'ipl.bin':workflow.identity(original)}
-    if inputs['bios']['ipl.bin']['sha256']!=host['firmware']['identity']['ipl']:
-        raise ValueError('IPL differs from the verified original')
-    if host['configuration'].get('dsp','hle')!='hle':
-        for name in ('dsp_rom.bin','dsp_coef.bin'):inputs['bios'][name]=workflow.identity(original.parent/name)
+    original=boot_input(host,bios,inputs)
     if firmware_only:
         if disc is not None:raise ValueError('This title accepts the original IPL only')
     else:
@@ -459,7 +469,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         executable, device_cache, runtime_abi=host.get("renderer_recipe_abi"), variant=recipe_inputs.get("variant"),
         known_variants=host.get("renderer_recipe_variants"),
         portable=host.get("configuration", {}).get("graphics", "aurora") == "aurora")
-    command=[str(executable),str(original),'--menu' if firmware_only else '--play']
+    command=[str(executable),*([str(original)] if original else []),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
     if netplay:
@@ -616,7 +626,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             print(f"Could not export learned graphics recipes: {error}", file=sys.stderr)
     return code
 
-def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
+def play(work: Path, bios: Path | None, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
          title_mods=(),
          interpolation_fps: int | None = None, netplay: list[str] | None = None, netplay_handhelds: str | None = None,
@@ -679,14 +689,14 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
         return 6 if isinstance(error, DiscImportError) else 1
 
 
-def replay_command(executable: Path, ipl: Path, disc: Path | None, profile: Path, device_cache: Path,
+def replay_command(executable: Path, ipl: Path | None, disc: Path | None, profile: Path, device_cache: Path,
                    recording: Path, module: str | None, *, until_field: int | None = None,
                    paced_from_field: int | None = None, verify_full: bool = False, hidden: bool = False,
                    mute: bool = False, unpaced: bool = False, inputs_only: bool = False) -> list[str]:
     """The native replay command: Play's command for the same build and disc,
     playing <recording>/replay instead of recording. No memory card or SRAM
     path is passed (the recorded media are used, volatile) and no debug port."""
-    command = [str(executable), str(ipl), "--play" if disc is not None else "--menu"]
+    command = [str(executable), *([str(ipl)] if ipl else []), "--play" if disc is not None else "--menu"]
     if disc is not None:
         command.extend(("--disc", str(disc)))
     command.extend(("--graphics", str(profile), str(device_cache)))
@@ -765,10 +775,6 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
     if profile == owner or owner in profile.parents or profile == recording or recording in profile.parents:
         raise ValueError("Choose a new replay profile directory outside the recording player's profile.")
     recorded = meta.get("command") or []
-    if bios is None:
-        if len(recorded) < 2:
-            raise ValueError("Choose the original IPL (--bios); the recording does not name it.")
-        bios = Path(recorded[1])
     if disc is None and "--disc" in recorded:
         disc = Path(recorded[recorded.index("--disc") + 1])
     profile.mkdir(parents=True, exist_ok=True)
@@ -780,10 +786,9 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
         host = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
         module = receipt.get("native_module")
         inputs = workflow.artifact_closure(Path(receipt["native_host"]), Path(module) if module else None)
-        original = bios if bios.is_file() else bios / "ipl.bin"
-        inputs["bios"] = {"ipl.bin": workflow.identity(original)}
-        if inputs["bios"]["ipl.bin"]["sha256"] != host["firmware"]["identity"]["ipl"]:
-            raise ValueError("IPL differs from the verified original")
+        if bios is None and host["configuration"].get("boot")!="hle" and len(recorded)>1:
+            bios=Path(recorded[1])
+        original=boot_input(host,bios,inputs)
         if PROFILE.get("input", {}).get("kind", "disc") == "ipl":
             raise ValueError("Firmware-only sessions are not recorded.")
         if disc is None:

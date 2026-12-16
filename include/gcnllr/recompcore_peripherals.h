@@ -66,6 +66,7 @@ void gcn_native_peripherals_capture(const GcnNativePeripherals*,GcnNativePeriphe
 bool gcn_native_peripherals_restore(GcnNativePeripherals*,const GcnNativePeripheralsState*);
 void gcn_native_peripherals_init(GcnNativePeripherals*);
 bool gcn_native_peripherals_mount(GcnNativePeripherals*, const char* path);
+bool gcn_native_boot_read(GcnNativePeripherals*,CPUState*,u32 address,u32 offset,u32 size,bool disc_id);
 void gcn_native_peripherals_close(GcnNativePeripherals*);
 void gcn_native_peripherals_reset_drive(GcnNativePeripherals*,bool spinup);
 bool gcn_native_peripherals_advance(GcnNativePeripherals*,CPUState*,u64 now);

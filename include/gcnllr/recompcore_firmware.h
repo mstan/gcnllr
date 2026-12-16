@@ -16,6 +16,7 @@ typedef struct GcnFirmwareConfig {
     CPUState* cpu;             /* borrowed actual RecompCore state and MEM1 */
     const u8* scrambled_ipl;   /* copied/descrambled once; never installed in RAM */
     u32 ipl_size;
+    bool hle_boot;              /* no IPL bytes, keep EXI devices */
     void* user;
     GcnFirmwareIrqFn exi_irq;
     GcnFirmwareWrittenFn written;

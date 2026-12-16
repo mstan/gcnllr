@@ -1,8 +1,30 @@
-# Original firmware and optional title providers
+# GameCube boot providers
 
-The engine owns reset, original IPL loading and descrambling, compiled
-firmware generation, CPU storage, native module loading and counted fallback.
-Normal disc titles and the IPL-only title share these mechanisms.
+Disc titles default to `build.boot = "hle"`. Building, packaging and playing
+this version require no IPL or DSP dump. It starts with the selected disc,
+initializes CPU registers, low memory, the drive and the guest clock, then
+runs the disc's compiled apploader through its entry, init, read and close
+callbacks. Reads use the mounted drive with the normal memory write
+notifications. The loader chooses where to place the files and returns the
+game entry. No captured firmware state is used.
+
+The same serial ports and linked handhelds, card devices, settings and clock
+remain attached. Local disc-only boots sample host-local time even with
+existing SRAM, retaining the saved time bias. Recordings restore their own
+clock and media. Network sessions keep the agreed epoch. EXI reads for the
+Western and Japanese fonts use the licensed replacements in
+[THIRD_PARTY.md](../THIRD_PARTY.md). Other IPL data and the system menu
+are unavailable in this build.
+
+Select `--boot ipl --bios FIRMWARE` for a local build with the original
+reset sequence. To require it in a release, set `"boot": "ipl"` under
+`build` in the title manifest and supply the matching original input.
+Only this provider uses the `firmware_*` CPU and service settings. HLE
+receipts identify inactive IPL choices separately. The original provider
+retains firmware compilation, original fonts, the launcher picker and
+`--show-bios`. Boot provider selection is fixed when compiling.
+
+## GameCube Menu
 
 `title.json` can select `input.kind = "ipl"` and the `firmware-native` recipe.
 The shared entry derives its compiled firmware from the original IPL. Its

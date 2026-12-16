@@ -9,6 +9,9 @@
 #include "exi/exi.h"
 #include "gxruntime/guest_memory_dirty.h"
 #include "ipl_sram.h"
+#if GCNLLR_HLE_BOOT
+#include "disc_fonts.h"
+#endif
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +101,8 @@ static void persist_sram(void* user) {
 
 GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* config) {
     if (!config || !config->cpu || !config->cpu->ram ||
-        !config->scrambled_ipl || config->ipl_size != 0x200000u ||
+        (config->hle_boot ? (config->scrambled_ipl || config->ipl_size) :
+          (!config->scrambled_ipl || config->ipl_size != 0x200000u)) ||
         (config->volatile_card_a && config->memory_card[0])) return NULL;
     for (u32 slot = 0; slot < 2; slot++)
         if (config->volatile_card_image[slot] &&
@@ -109,8 +113,7 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
     f->config = *config;
     f->config.scrambled_ipl = NULL; /* never retain the caller's temporary bytes */
     gcn_exi_init(&f->exi);
-    /* Console-device defaults only, borrowed from the donor. The actual IPL
-     * still reads these over EXI and initializes every guest RAM global. */
+    /* Shared console settings for either boot provider. */
     bluewake_ipl_sram_defaults(f->exi.sram);
     if(config->initial_sram) {
         /* Recorded console media: the guest's only host-derived clock input
@@ -132,7 +135,10 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
                 return NULL;
             }
             gcn_exi_set_sram(&f->exi, sram);
-            gcn_exi_set_rtc(&f->exi, rtc);
+            /* SRAM contains the SDK's user-adjusted time bias. A local console
+             * samples the live clock on each boot, including returning profiles.
+             * Keep recorded sessions and peer epochs independent of host time. */
+            if(!config->hle_boot)gcn_exi_set_rtc(&f->exi, rtc);
         } else if (errno != ENOENT) {
             fprintf(stderr, "[system-sram] open failed: %s\n", config->sram_path);
             gcn_recompcore_firmware_destroy(f);
@@ -140,7 +146,10 @@ GcnRecompcoreFirmware* gcn_recompcore_firmware_create(const GcnFirmwareConfig* c
         }
         gcn_exi_set_persist(&f->exi, persist_sram, f);
     }
-    if (!gcn_exi_set_rom_scrambled(&f->exi, config->scrambled_ipl, config->ipl_size)) {
+#if GCNLLR_HLE_BOOT
+    if(config->hle_boot)gcn_exi_set_rom(&f->exi,disc_fonts,sizeof(disc_fonts),0x1aff00u);
+#endif
+    if (!config->hle_boot && !gcn_exi_set_rom_scrambled(&f->exi, config->scrambled_ipl, config->ipl_size)) {
         free(f);
         return NULL;
     }
@@ -274,7 +283,7 @@ bool gcn_recompcore_firmware_read(GcnRecompcoreFirmware* f,
     if (!f || !value || (size != 1 && size != 2 && size != 4 && size != 8)) return false;
     if (address >= 0xFFF00000u) {
         u32 offset = address - 0xFFF00000u;
-        if ((u64)address + size > 0x100000000ull ||
+        if (f->config.hle_boot || !f->exi.rom || size > f->exi.rom_size || (u64)address + size > 0x100000000ull ||
             offset > f->exi.rom_size - size) return false;
         u64 result = 0;
         for (u8 i = 0; i < size; i++) result = (result << 8) | f->exi.rom[offset + i];
@@ -306,7 +315,7 @@ GcnFirmwareStats gcn_recompcore_firmware_stats(const GcnRecompcoreFirmware* f) {
 
 bool gcn_recompcore_firmware_rom(const GcnRecompcoreFirmware* f,
                                 u32 offset, u32 size, const u8** bytes) {
-    if (!f || !bytes || size > f->exi.rom_size || offset > f->exi.rom_size - size)
+    if (!f || !bytes || f->config.hle_boot || !f->exi.rom || size > f->exi.rom_size || offset > f->exi.rom_size - size)
         return false;
     *bytes = f->exi.rom + offset;
     return true;

@@ -92,6 +92,24 @@ def declared(profile):
     return value
 
 
+def boot_provider(profile):
+    firmware=profile['build']['recipe']=='firmware-native'
+    boot=profile['build'].get('boot','ipl' if firmware else 'hle')
+    if boot not in ('hle','ipl') or (firmware and boot!='ipl'):
+        raise ValueError('Invalid boot provider for this title')
+    return boot
+
+
+def for_boot(declaration,boot):
+    # A title can specify the CPU and services for the optional original IPL.
+    # Validate them even when inactive, and keep the complete declaration in
+    # the receipt so editing an IPL selection still invalidates packaging.
+    if boot=='ipl':return declaration
+    ipl={k:v for k,v in declaration.items() if k.startswith('firmware_')}
+    if ipl:host_keywords(ipl)
+    return {k:v for k,v in declaration.items() if k not in ipl}
+
+
 def generation(profile,selections=None):
     result={name:bool(profile.get(name)) for name in GENERATION}
     chosen=declared(profile) if selections is None else selections
