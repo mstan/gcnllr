@@ -648,11 +648,29 @@ static bool netplay_wait_for_start(GcnNativeMachine* m) {
     return false;
 }
 
-static void netplay_sample_host(GcnNetplay* net) {
+static void netplay_sample_host(GcnNativeMachine* m) {
+    GcnNetplay* net=&m->netplay;
     net->local_mouse_enabled=false;
     if(!net->local_override) {
         GcnllrGameCubeInput input;
         net->local_pad=gcn_netplay_neutral_pad();
+        /* Hidden scenarios sample only our own port. Remote controls must
+         * still arrive through the ordinary session and admission path. */
+        if(m->session_script && m->session_script->hidden_match) {
+            const unsigned port=net->ports[net->local_slot];
+            const GcnSessionInput* pads=&m->session_script->input;
+            if(pads->connected&(1u<<port)) {
+                const GcnSessionPad* pad=&pads->port[port];
+                net->local_pad.buttons=pad->buttons;
+                net->local_pad.stick_x=pad->stick_x;
+                net->local_pad.stick_y=pad->stick_y;
+                net->local_pad.substick_x=pad->substick_x;
+                net->local_pad.substick_y=pad->substick_y;
+                net->local_pad.trigger_l=pad->trigger_l;
+                net->local_pad.trigger_r=pad->trigger_r;
+            }
+            return;
+        }
         if(gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&input) &&
            (input.connected&1u)) {
             net->local_pad=input.ports[0];
@@ -666,7 +684,7 @@ static void netplay_sample_host(GcnNetplay* net) {
 #ifndef GCNLLR_RECOMP_ROLLBACK
 static void netplay_pads(GcnNativeMachine* m) {
     GcnNetplay* net=&m->netplay;
-    if(!net->input_playback)netplay_sample_host(net);
+    if(!net->input_playback)netplay_sample_host(m);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_NETPLAY);
     int admission=gcn_netplay_admit(net);
     while(admission==0 && !m->failed && !m->quit) {
@@ -2148,6 +2166,7 @@ int main(int argc, char** argv) {
     machine.host_graphics.pad.substick_x=machine.host_graphics.pad.substick_y=128;
     session_si_input(&machine,&machine.admitted);
     if(!session.replay)machine.session_script=session_script_open(getenv("GCNLLR_TEST_INPUT_SCRIPT"));
+    if(machine.session_script)machine.session_script->hidden_match=hidden && muted && session_netplay!=NULL;
     if(getenv("GCNLLR_PREPARE_MEDIA") && !machine.session_script) {
         fprintf(stderr,"Unable to start the menu capture script.\n");
         gcn_recompcore_firmware_destroy(machine.firmware);
@@ -2495,7 +2514,7 @@ int main(int argc, char** argv) {
                 }
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_DEBUG);
 #ifdef GCNLLR_RECOMP_NETPLAY
-                rnet_session_pump(machine.netplay.session);
+                if(machine.netplay.session)rnet_session_pump(machine.netplay.session);
 #endif
                 gcn_native_debug_idle();
                 gcn_frame_phase(&machine.frame_cost,GCN_FRAME_HOST);

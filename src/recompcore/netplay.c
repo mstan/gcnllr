@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "netplay.h"
+#include "netplay_pipe_log.h"
 #include "recomp_net/startup_profiles.h"
 #include <SDL3/SDL_cpuinfo.h>
+#include <SDL3/SDL_timer.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -186,7 +188,15 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         }
         const RNetPacketTransport transport=rnet_packet_pipe_transport(net->pipe);
         opened=rnet_session_start_external(net->session,&transport);
-        if(!opened)fprintf(stderr,"[netplay] transport=launcher ICE relay\n");
+        if(!opened) {
+            net->driver=rnet_driver_start(net->session,1);
+            if(!net->driver) {
+                fprintf(stderr,"[netplay] could not start match network thread\n");
+                goto failed;
+            }
+            net->session=NULL; /* exclusively owned by the driver until it joins */
+            fprintf(stderr,"[netplay] transport=launcher ICE relay, threaded\n");
+        }
     } else {
         opened=count>2 && slot==0 && !args[5][0]
             ? rnet_session_start_lan_hub(net->session,args[4])
@@ -208,6 +218,10 @@ failed:
 
 void gcn_netplay_close(GcnNetplay* net) {
     net->input_playback=false;
+    if(net->driver) {
+        rnet_driver_close(net->driver);
+        net->driver=NULL;
+    }
     if(net->session) {
         rnet_session_send_bye(net->session);
         rnet_session_destroy(net->session);
@@ -218,48 +232,67 @@ void gcn_netplay_close(GcnNetplay* net) {
         const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
         fprintf(stderr,"[netplay] pipe closed peak in=%u out=%u error=%d at=%llu ms\n",
                 stats.peak_in,stats.peak_out,stats.error,(unsigned long long)stats.failure_ms);
+        log_match_pipe_history(net->pipe,"[netplay]");
         rnet_packet_pipe_close(net->pipe);
         net->pipe=NULL;
     }
 }
 
-static int session_error(GcnNetplay* net) {
-    RNetSession* session=net->session;
-    rnet_u32 tick,local,remote;
+static RNetDriverStatus snapshot(GcnNetplay* net) {
+    if(net->driver)return rnet_driver_status(net->driver,15000);
+    RNetSession* s=net->session;
+    RNetDriverStatus st={0};
+    st.tick=rnet_session_sim_tick(s);
+    st.running=rnet_session_is_running(s);
+    st.failed=rnet_session_transport_failed(s);
+    st.desync=rnet_session_input_desync(s,&st.desync_tick,&st.local_hash,&st.remote_hash);
+    st.mismatch=rnet_session_peer_wire_version_mismatch(s);
+    st.gone=rnet_session_peer_gone_mask(s);
+    st.silent=rnet_session_disconnected_peers(s,15000)&~st.gone;
+    return st;
+}
+
+static int session_error(GcnNetplay* net,RNetDriverStatus st) {
+    const unsigned lost=rnet_packet_pipe_lost_mask(net->pipe);
+    if(st.gone) {
+        for(unsigned i=0;i<net->count;i++)if(st.gone&(1u<<i))
+            fprintf(stderr,"[netplay] peer left the match (player %u)\n",i+1);
+        return GCN_NETPLAY_PEER_LEFT;
+    }
     if(net->pipe) {
         const RNetPacketPipeStats stats=rnet_packet_pipe_stats(net->pipe);
         const unsigned peak=stats.peak_in>stats.peak_out ? stats.peak_in : stats.peak_out;
-        if(stats.error) {
-            fprintf(stderr,"[netplay] pipe %s failed error=%d at=%llu ms peak in=%u out=%u\n",
+        if(stats.error && (st.failed || (stats.error!=RNET_PIPE_IO && stats.error!=RNET_PIPE_CLOSED))) {
+            log_match_pipe_history(net->pipe,"[netplay]");
+            const unsigned code=rnet_packet_pipe_os_error(net->pipe);
+            fprintf(stderr,"[netplay] pipe %s failed error=%d at=%llu ms peak in=%u out=%u os_error=%u (%s)\n",
                     stats.writing ? "write" : "read",stats.error,
-                    (unsigned long long)stats.failure_ms,stats.peak_in,stats.peak_out);
+                    (unsigned long long)stats.failure_ms,stats.peak_in,stats.peak_out,code,rnet_packet_pipe_os_reason(code));
             return -1;
         }
         if(peak>RNET_PACKET_PIPE_CAPACITY && peak>net->reported_backlog*2u) {
             net->reported_backlog=peak;
             fprintf(stderr,"[netplay] pipe backlog peak in=%u out=%u tick=%u\n",
-                    stats.peak_in,stats.peak_out,rnet_session_sim_tick(session));
+                    stats.peak_in,stats.peak_out,st.tick);
         }
     }
-    if(rnet_session_transport_failed(session)) {
+    if(st.expired || st.failed) {
         fprintf(stderr,"[netplay] the match connection failed\n");
         return -1;
     }
-    if(rnet_session_input_desync(session,&tick,&local,&remote)) {
-        fprintf(stderr,"[netplay] input disagreement tick=%u local=%08x remote=%08x\n",tick,local,remote);
+    if(st.desync) {
+        fprintf(stderr,"[netplay] input disagreement tick=%u local=%08x remote=%08x\n",
+                st.desync_tick,st.local_hash,st.remote_hash);
         return -1;
     }
-    if(rnet_session_peer_wire_version_mismatch(session)) {
+    if(st.mismatch) {
         fprintf(stderr,"[netplay] incompatible Recomp Net protocol\n");
         return -1;
     }
-    // Zero selects explicit BYE packets only. A silent peer still fails.
-    if(rnet_session_peer_disconnected(session,0)) {
-        fprintf(stderr,"[netplay] peer left the match\n");
-        return GCN_NETPLAY_PEER_LEFT;
-    }
-    if(rnet_session_peer_disconnected(session,15000)) {
-        fprintf(stderr,"[netplay] peer disconnected\n");
+    if(st.silent || lost) {
+        for(unsigned i=0;i<net->count;i++)if((st.silent|lost)&(1u<<i))
+            fprintf(stderr,"[netplay] peer disconnected (player %u, %s)\n",i+1,
+                    (lost&(1u<<i)) ? "link failed" : "silent");
         return -1;
     }
     return 0;
@@ -267,36 +300,75 @@ static int session_error(GcnNetplay* net) {
 
 int gcn_netplay_ready(GcnNetplay* net) {
     if(net->input_playback)return 1;
-    rnet_session_pump(net->session);
-    rnet_u32 profile,transcript;
-    const int status=rnet_session_profiles_status(net->session,&profile,&transcript);
-    if(session_error(net))return -1;
-    if(status<0)fprintf(stderr,"[netplay] incompatible execution profiles or game build\n");
-    if(status<0)return -1;
-    if(!status || !rnet_session_is_running(net->session))return 0;
-    fprintf(stderr,"[netplay] startup agreed profile=%u transcript=%08x\n",profile,transcript);
+    RNetDriverStatus st;
+    if(net->driver)rnet_driver_ready(net->driver,&st);
+    else {
+        rnet_session_pump(net->session);
+        st=snapshot(net);
+        st.profiles=rnet_session_profiles_status(net->session,&st.profile,&st.transcript);
+    }
+    if(session_error(net,st))return -1;
+    if(st.profiles<0) {
+        fprintf(stderr,"[netplay] incompatible execution profiles or game build\n");
+        return -1;
+    }
+    if(!st.profiles || !st.running) {
+        const unsigned long long now=SDL_GetTicks();
+        if(!net->next_report_ms) {
+            net->startup_ms=now;
+            net->next_report_ms=now+5000;
+        }
+        if(now>=net->next_report_ms) {
+            if(!net->driver) {
+                RNetSessionStats stats;
+                rnet_session_get_stats(net->session,&stats);
+                st.rx=stats.packets_rx;
+                st.tx=stats.input_bundle_sends;
+            }
+            fprintf(stderr,"[netplay] waiting for startup phase=%d rx=%u tx=%u elapsed=%llu ms\n",
+                    st.phase,st.rx,st.tx,now-net->startup_ms);
+            net->next_report_ms=now+5000;
+        }
+        if(now-net->startup_ms>=120000) {
+            fprintf(stderr,"[netplay] startup agreement timed out after 120 seconds\n");
+            return -1;
+        }
+        return 0;
+    }
+    net->next_report_ms=0;
+    fprintf(stderr,"[netplay] startup agreed profile=%u transcript=%08x\n",st.profile,st.transcript);
     return 1;
 }
 
 int gcn_netplay_admit(GcnNetplay* net) {
     if(net->input_playback)return 1;
-    rnet_session_pump(net->session);
-    const int error=session_error(net);
+    if(!net->driver)rnet_session_pump(net->session);
+    RNetDriverStatus st=snapshot(net);
+    const int error=session_error(net,st);
     if(error)return error;
-    return rnet_session_try_admit(net->session,rnet_session_sim_tick(net->session));
+    int result=net->driver ? rnet_driver_admit(net->driver,st.tick) :
+                             rnet_session_try_admit(net->session,st.tick);
+    if(result<0) {
+        int failure=session_error(net,snapshot(net));
+        if(failure)return failure;
+    }
+    return result;
 }
 
 void gcn_netplay_advance(GcnNetplay* net) {
-    if(net->session)rnet_session_advance(net->session);
+    if(net->driver)rnet_driver_advance(net->driver);
+    else if(net->session)rnet_session_advance(net->session);
 }
 
 void gcn_netplay_wait(GcnNetplay* net) {
-    rnet_session_wait_recv(net->session,2);
+    if(net->driver)SDL_Delay(1);
+    else rnet_session_wait_recv(net->session,2);
 }
 
 #ifdef GCNLLR_RECOMP_ROLLBACK
 bool gcn_netplay_pump(GcnNetplay* net) {
-    rnet_session_pump(net->session);
-    return !session_error(net) && rnet_session_is_running(net->session);
+    if(!net->driver)rnet_session_pump(net->session);
+    RNetDriverStatus st=snapshot(net);
+    return !session_error(net,st) && st.running;
 }
 #endif

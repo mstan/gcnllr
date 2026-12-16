@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "netplay_bridge.hpp"
+#include "../recompcore/netplay_pipe_log.h"
 
 #include "recomp_net/config.h"
 #include "recomp_net/host_ice.h"
@@ -59,11 +60,14 @@ public:
     unsigned long long from_game = 0, to_game = 0;
     const char* end_reason = "stopped";
 
+    unsigned reported_peak = 0;
     void pipe_failed() {
+        log_match_pipe_history(pipe,"netplay bridge:");
+        const unsigned code = rnet_packet_pipe_os_error(pipe);
         const auto stats = rnet_packet_pipe_stats(pipe);
-        std::fprintf(stderr, "netplay bridge: session %u pipe %s error=%d at=%llu ms peak in=%u out=%u\n",
+        std::fprintf(stderr, "netplay bridge: session %u pipe %s error=%d at=%llu ms peak in=%u out=%u os_error=%u (%s)\n",
                      static_cast<unsigned>(session_id), stats.writing ? "write" : "read",
-                     stats.error, static_cast<unsigned long long>(stats.failure_ms), stats.peak_in, stats.peak_out);
+                     stats.error, static_cast<unsigned long long>(stats.failure_ms), stats.peak_in, stats.peak_out, code, rnet_packet_pipe_os_reason(code));
         end_reason = stats.error == RNET_PIPE_OVERFLOW ? "queue overflow" :
                      stats.error == RNET_PIPE_FRAME ? "malformed frame" :
                      stats.error == RNET_PIPE_MEMORY ? "queue allocation failed" : "pipe closed or I/O failure";
@@ -93,6 +97,18 @@ public:
     void link_failed(Link& link) {
         if (!link.alive) return;
         link.alive = false;
+        // A guest only has an ICE link to the host. Relay the failed seat
+        // before our own game can exit and send the host's BYE.
+        if (host && slot_count > 2) {
+            rnet_u8 bytes[RNET_PACKET_PIPE_MAX];
+            const int n = rnet_packet_hub_departure(bytes, sizeof bytes, magic, session_id,
+                                                     link.session_slot, slot_count);
+            if (n > 0)
+                for (int i = 0; i < 3; ++i) send_to_peers(bytes, static_cast<size_t>(n), -1);
+        }
+        if (link.session_slot >= 0 &&
+            rnet_packet_pipe_link_lost(pipe, static_cast<rnet_u8>(link.session_slot)) < 0)
+            pipe_failed();
         std::fprintf(stderr, "netplay bridge: the ICE link to %s (lobby seat %d) failed\n",
                      host ? "a guest" : "the host", link.lobby_slot + 1);
     }
@@ -153,7 +169,15 @@ public:
 
     void run() {
         while (!stopping) {
-            if (!pass() && !stopping) Sleep(1);
+            const bool moved = pass();
+            const auto stats = rnet_packet_pipe_stats(pipe);
+            const unsigned peak = stats.peak_in > stats.peak_out ? stats.peak_in : stats.peak_out;
+            if (peak > 256 && peak >= reported_peak * 2) {
+                reported_peak = peak;
+                std::fprintf(stderr,"netplay bridge: pipe backlog peak in=%u out=%u ms=%llu\n",
+                             stats.peak_in, stats.peak_out, static_cast<unsigned long long>(GetTickCount64()));
+            }
+            if (!moved && !stopping) Sleep(1);
         }
     }
 };
@@ -262,6 +286,15 @@ void close(BridgePtr& bridge) {
     Bridge& b = *bridge;
     b.stopping = true;
     if (b.worker.joinable()) b.worker.join();
+    // After child exit the reader may have queued a final BYE before EOF.
+    // Only this caller owns the links and pipe once the worker has joined.
+    rnet_u8 pending[RNET_PACKET_PIPE_MAX];
+    for (;;) {
+        int n = rnet_packet_pipe_recv(b.pipe, pending, sizeof pending);
+        if (n <= 0) break;
+        b.send_to_peers(pending, static_cast<size_t>(n), -1);
+        ++b.from_game;
+    }
     if (b.timer_raised) timeEndPeriod(1);
     b.timer_raised = false;
     std::string links;
@@ -273,6 +306,7 @@ void close(BridgePtr& bridge) {
                       link.rejected);
         links += row;
     }
+    log_match_pipe_history(b.pipe,"netplay bridge:");
     const auto stats = rnet_packet_pipe_stats(b.pipe);
     std::fprintf(stderr, "netplay bridge: peak in=%u out=%u datagrams\n", stats.peak_in, stats.peak_out);
     std::fprintf(stderr, "netplay bridge: ended (%s); game->net %llu, net->game %llu; %s\n",

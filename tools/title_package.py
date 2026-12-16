@@ -24,7 +24,7 @@ def require_player_build(configuration,executable,*,purpose='release'):
     legacy_controls=configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review'
     if (listener or legacy_controls) and configuration.get('development') is not True:
         raise ValueError('TCP controls require a development build, including private reviews')
-    if purpose=='release':
+    if purpose in ('release','prerelease'):
         if configuration.get('development') is not False:
             raise ValueError('Release packaging requires a player build with development disabled')
         if listener:
@@ -89,7 +89,10 @@ def package(title,work,output,*,purpose='release'):
     path_policy=release_paths(title,work,output,receipt)
     require_player_build(configuration,Path(host['executable']),purpose=purpose)
     selections=declared_selections(profile,work,host)
-    sources={name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
+    # A branch prerelease still requires clean source, the compiled revision,
+    # player settings and the ordinary payload/closure checks.
+    source_policy='review' if purpose=='prerelease' else purpose
+    sources={name:release_policy.source_identity(path,detached=name!='title',purpose=source_policy)
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tools.ROOT.parent))}
     compiled={}
     import subprocess
@@ -97,11 +100,31 @@ def package(title,work,output,*,purpose='release'):
         commit=receipt.get('compiled_sources',{}).get(name)
         on_default=bool(commit) and subprocess.run(['git','-C',str(path),'merge-base','--is-ancestor',commit,
             sources[name]['default_revision']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+        if purpose=='prerelease':
+            if not commit or commit!=sources[name]['commit']:
+                raise ValueError('Prerelease source differs from compiled '+name)
+            if name=='title':
+                branch=sources[name]['branch']
+                if branch=='HEAD' or not subprocess.check_output(
+                        ['git','-C',str(path),'ls-remote','origin','refs/heads/'+branch],
+                        text=True).startswith(commit+'\t'):
+                    raise ValueError('Use the pushed title branch head for a prerelease')
+            sources[name].update(purpose=purpose,publishable=True)
         compiled[name]={'commit':commit,'on_default_history':on_default}
+    if purpose=='prerelease' and configuration.get('netplay'):
+        import re
+        pin=re.search(r'GIT_TAG\s+([0-9a-f]{40})',(ROOT/'cmake/RecompNet.cmake').read_text())
+        for folder in ('native/app','launcher'):
+            dep=work/folder/'_deps/gcnllr_recomp_net-src'
+            actual=subprocess.check_output(['git','-C',str(dep),'rev-parse','HEAD'],text=True).strip()
+            if not pin or actual!=pin[1] or subprocess.check_output(
+                    ['git','-C',str(dep),'status','--porcelain'],text=True):
+                raise ValueError('Recomp Net build differs from the declared pin')
+        compiled['recomp_net']={'commit':pin[1]}
     provenance_configuration=json.loads(json.dumps(configuration))
     if provenance_configuration.get('function_native_sources'):
         provenance_configuration['function_native_sources'].pop('manifest',None)
-    provenance={'purpose':purpose,'publishable':purpose=='release',
+    provenance={'purpose':purpose,'publishable':purpose in ('release','prerelease'),
         'compiled':compiled,'packaging_sources':sources,'selections':selections,
         'executable_sha256':host['sha256'],'configuration':provenance_configuration}
     module=Path(receipt['native_module']) if receipt.get('native_module') else None

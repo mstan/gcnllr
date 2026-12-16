@@ -26,7 +26,7 @@ def main(argv=None):
     package=sub.add_parser('package')
     package.add_argument('--work-root',type=Path,required=True)
     package.add_argument('--output',type=Path,required=True)
-    package.add_argument('--purpose',choices=('release','review'),default='release')
+    package.add_argument('--purpose',choices=('release','review','prerelease'),default='release')
     annotations=sub.add_parser('annotations',help='Export pinned decomp structure without a game build')
     annotations.add_argument('--work-root',type=Path,required=True,help='Prepared original DOL/REL inputs')
     annotations.add_argument('--checkout',type=Path,required=True,help='Clean pinned decomp checkout')

@@ -4,13 +4,15 @@
 
 #include "gcnllr/native_gx.h"
 #include "recomp_net/packet_pipe.h"
-#include "recomp_net/session.h"
+#include "recomp_net/session_driver.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 
 typedef struct GcnNetplay {
     RNetSession* session;
+    RNetSessionDriver* driver;
+    unsigned long long startup_ms, next_report_ms;
     GcnllrPad local_pad;
     GcnllrPad pads[4];
     GcnllrKeyboardMouseInput local_mouse, mouse[4];
@@ -29,7 +31,7 @@ typedef struct GcnNetplay {
 } GcnNetplay;
 
 static inline bool gcn_netplay_active(const GcnNetplay* net) {
-    return net->session || net->input_playback;
+    return net->driver || net->session || net->input_playback;
 }
 
 typedef struct GcnNetplayView {
