@@ -23,7 +23,7 @@ typedef struct GcnNetplay {
     unsigned char count, local_slot;
     unsigned char aspect_width, aspect_height;
     bool local_override;
-    bool local_connected,local_mouse_override,input_failed;
+    bool local_connected,local_mouse_override,input_failed,peer_left;
     unsigned char connected_slots;
     RNetSyncMode mode;
     const char* recording_path;

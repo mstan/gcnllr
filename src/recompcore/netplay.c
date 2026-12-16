@@ -400,6 +400,8 @@ void gcn_netplay_wait(GcnNetplay* net) {
 bool gcn_netplay_pump(GcnNetplay* net) {
     if(!net->driver)rnet_session_pump(net->session);
     RNetDriverStatus st=snapshot(net);
-    return !session_error(net,st) && st.running;
+    const int error=session_error(net,st);
+    net->peer_left=error==GCN_NETPLAY_PEER_LEFT;
+    return !error && st.running;
 }
 #endif

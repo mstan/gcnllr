@@ -445,7 +445,10 @@ static bool function_local_admit(GcnNativeMachine* m) {
         local->hold_pending=false;
     }
     while(!m->failed && !m->quit) {
-        if(!gcn_netplay_pump(&m->netplay))return false;
+        if(!gcn_netplay_pump(&m->netplay)) {
+            if(m->netplay.peer_left)m->quit=true;
+            return m->quit;
+        }
         const int admission=rnet_local_poll(local->driver);
         if(m->netplay.input_failed)return false;
         function_local_flush(m);
