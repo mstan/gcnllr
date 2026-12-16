@@ -582,6 +582,21 @@ static void host_pads_into(GcnNativeMachine* m,GcnSessionInput* input) {
 /* Local host pads enter at the field-edge admission (tick F). */
 #ifdef GCNLLR_GBA_LINK
 #include "../gba/link.inc"
+#ifdef GCNLLR_READER
+extern int gcn_reader_load(const char*,u8*,unsigned,char*,unsigned,char*,unsigned);
+#if GCNLLR_DEVELOPMENT
+static bool reader_card(void* user,const char* path) {
+    return gba_host_reader_card(((GcnNativeMachine*)user)->handhelds,path);
+}
+static int reader_control(void* user,unsigned action,u8* pixels) {
+    GbaHost* reader=((GcnNativeMachine*)user)->handhelds;
+    if (!reader) return -1;
+    if (action==1) return gba_host_reader_scan(reader);
+    if (action==2) return gba_host_reader_capture(reader,pixels);
+    return gba_host_reader_ready(reader) ? (int)gba_host_reader_strip(reader) : 0;
+}
+#endif
+#endif
 #endif
 #ifdef GCNLLR_NETPLAY_FIELD_INPUT
 static void netplay_pads(GcnNativeMachine* m);
@@ -2247,6 +2262,9 @@ int main(int argc, char** argv) {
         } else {
 #ifdef GCNLLR_GBA_ACCESSORY_PORT
             machine.handhelds=gba_host_create_accessory(accessory,GCNLLR_GBA_ID,hidden,muted);
+#ifdef GCNLLR_READER
+            gba_host_reader_files(machine.handhelds,gcn_reader_load);
+#endif
 #else
             machine.handhelds=gba_host_create_ports(port_mask,GCNLLR_GBA_ID,hidden,muted);
 #endif
@@ -2371,6 +2389,10 @@ int main(int argc, char** argv) {
         dc.dev_rings=&dev_rings;
 #ifdef GCNLLR_GBA_LINK
         if(machine.link_events.ports)dc.link_events=&machine.link_events;
+#ifdef GCNLLR_READER
+        dc.reader=reader_control;
+        dc.reader_card=reader_card;
+#endif
 #endif
         machine.debug=gcn_native_debug_start(&dc,debug_port);
         if (start_paused) gcn_native_debug_set_paused(machine.debug,true);

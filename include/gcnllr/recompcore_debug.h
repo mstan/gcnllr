@@ -64,6 +64,8 @@ typedef struct GcnNativeDebugConfig {
     const GcnDevRings* dev_rings;
     /* Always-on Joy Bus record; NULL without handheld ports. */
     const GcnLinkEvents* link_events;
+    bool (*reader_card)(void*,const char* path);
+    int (*reader)(void*,unsigned action,u8* pixels);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

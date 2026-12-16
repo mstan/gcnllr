@@ -118,15 +118,66 @@ def prepare_handheld(image, header, total, spec, work):
     else:
         with path.open("xb") as out:
             out.write(client)
-    image = program_image(client, spec)
+    image = program_image(client, spec, image, header, total)
+    base = 0x08000000 if spec.get("cartridge") else 0x02000000
     rows = []
-    for address, mode in spec.get('entries', {}).items():
+    entries = dict(spec.get("entries", {}))
+    # Some cartridges keep tagged Thumb callbacks in remote descriptor
+    # tables, outside the contiguous program and literal pools.
+    for start, stop in spec.get('thumb_callbacks', []):
+        first, last = int(start,0)-base, int(stop,0)-base
+        if first % 4 or last % 4 or not 0 <= first < last <= len(image):
+            raise ValueError("Invalid handheld callback table")
+        for (pointer,) in struct.iter_unpack("<I",image[first:last]):
+            if pointer & 3 == 1 and base <= pointer-1 < int(spec['code_end'],0):
+                entries.setdefault(hex(pointer-1), 'thumb')
+    for address, mode in entries.items():
         pc = int(address, 0)
         if (mode not in ('arm', 'thumb') or pc % (4 if mode == 'arm' else 2)
-                or not 0x02000000 <= pc < 0x02000000+len(image)):
+                or not base <= pc < base+len(image)):
             raise ValueError("Invalid multiboot execution entry")
         rows.append(f"0x{pc:08x}\t{mode}\tentry_{pc:08x}\n")
-    for name, content in (('program.bin', image), ('entries.tsv', ''.join(rows).encode())):
+    outputs = [('program.bin', image), ('entries.tsv', ''.join(rows).encode())]
+    if spec.get('cartridge'):
+        end = int(spec['code_end'], 0)
+        if not base < end <= base + len(image):
+            raise ValueError("Invalid linked cartridge code extent")
+        config = (f"[program]\nload_address = {base}\nsize = {len(image)}\nentry_pc = {base}\n"
+                  f"aot_scan_start = {base}\naot_scan_end = {end}\n"
+                  f'[identity]\nsha1 = "{hashlib.sha1(image).hexdigest()}"\n')
+        if 'reader_download' in spec:
+            runtime, size = 0x02000000, len(image) - len(client)
+            config += (f'[[code_copy]]\nruntime_start = {runtime}\nsource_start = {base+len(client)}\n'
+                       f'size = {size}\n[[extra_func]]\naddr = {runtime}\nmode = "arm"\n')
+            for offset in spec['reader_download']['thumb_entries']:
+                pc = int(offset, 0)
+                if pc % 2 or not 0 < pc < size:
+                    raise ValueError("Invalid reader download entry")
+                config += f'[[extra_func]]\naddr = {runtime+pc}\nmode = "thumb"\n'
+        # Different ARM modules occupy the same physical IWRAM at different
+        # times. Discover each in its own 32 KiB mirror. The existing native
+        # RAM templates relocate to the actual PC and check live bytes.
+        for index, (start, stop) in enumerate(spec.get('iwram_arm_overlays', [])):
+            first, last = int(start,0), int(stop,0)
+            if (not base <= first < last <= base+len(image) or first%4 or last%4
+                    or last-first > 0x8000 or index >= 512):
+                raise ValueError("Invalid handheld IWRAM overlay")
+            runtime = 0x03000000 + 0x8000*index
+            config += (f'[[code_copy]]\nruntime_start = {runtime}\nsource_start = {first}\n'
+                       f'size = {last-first}\n[[extra_func]]\naddr = {runtime}\nmode = "arm"\n')
+            # An overlay's absolute pointers address physical IWRAM even when
+            # the compiler discovers it in a mirror. Include APCS entries and
+            # indirect targets (notably switch tables) in that same mirror.
+            words = [word for word, in struct.iter_unpack('<I', image[first-base:last-base])]
+            offsets = {4*i for i, word in enumerate(words) if word == 0xe1a0c00d}
+            for word in words:
+                offset = word - 0x03000000
+                if 0 <= offset < last-first and offset % 4 == 0 and words[offset//4] >> 28 == 14:
+                    offsets.add(offset)
+            for offset in sorted(offsets - {0}):
+                config += f'[[extra_func]]\naddr = {runtime+offset}\nmode = "arm"\n'
+        outputs.append(('cartridge.toml', config.encode()))
+    for name, content in outputs:
         target = path.with_name(name)
         if not target.exists() or target.read_bytes() != content:
             target.write_bytes(content)

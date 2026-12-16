@@ -624,6 +624,38 @@ window and audio only start after JoyBoot hands off to the client.
 Closing this window unplugs the accessory for this session. The game
 continues and the saved choice applies on the next launch.
 
+For a cartridge that runs before the console connects, set `cartridge`
+to `"e-reader"`. Count only the pads in `application.players`. Set
+`accessory_port` and `ports` to the next physical socket. The cartridge
+hash covers the uncompressed U.S. .gba. The developer sets
+`GCNLLR_GBA_ROM` to that image or its single-ROM ZIP. The manifest's
+`code_end` bounds executable discovery. Optional `thumb_callbacks` and
+`iwram_arm_overlays` are half-open ROM address ranges for tagged callback
+tables and relocated programs. The compiler emits guarded ARM templates
+for the programs that share IWRAM. Play validates the player's cartridge
+again and starts its native entry at 0x08000000. The cartridge handles
+communication through the same timed Joy Bus registers.
+
+A title can declare a mode-zero VPK0 program in `reader_download`.
+The `file` and `sha256` identify a disc member with a little-endian
+length prefix. `code_size` bounds the expanded instruction range at
+0x02000000. `thumb_entries` are offsets from its ARM entry. The
+developer build and Play derive the same instruction reference from
+the disc. Only the cartridge is mapped as ROM. The reader still has
+to receive or restore the actual program and expand it into RAM.
+Compiled code reads live literal pools, including image-specific data
+addresses. Backup filenames use the cartridge hash alone.
+
+Player 2 selects the cartridge. The handheld Esc menu selects cards. With None
+selected no image is required or attached. An enabled reader starts
+its own display immediately. It accepts one card at a time via a raw
+strip or a ZIP with matching numbered raw strips. The file decoder
+returns bounded bytes in memory. Scan inserts one strip in the optical
+sensor when enabled by the cartridge. F5 scans, F6 selects and F7 resets
+the strip index. The handheld keyboard uses arrows, Z, X, Enter and
+Backspace. Closing it disconnects until the next launch. A separate
+profile flash file is keyed by the verified cartridge identity.
+
 Linked titles may set `application.controller_types` to
 `"gba-or-solo-pad"` to offer a local Player 1 Type selector. Omit it to
 keep the usual input controls. The default uses linked handhelds. Choosing

@@ -128,6 +128,7 @@ struct Profile {
     int handheld_scale = 2;
     bool solo_pad = false;
     bool accessory_enabled = false;
+    std::string reader_rom;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = true;
     bool supersampling = true;
@@ -193,6 +194,12 @@ struct Profile {
             }
             std::string tag, id;
             while (file >> tag >> id) {
+                if (tag == "reader" && id == "files") {
+                    file >> std::quoted(reader_rom);
+                    std::string former_card;
+                    std::getline(file, former_card);
+                    continue;
+                }
                 if (tag == "handheld-aspect") {
                     if (id == "0" || id == "1") {
                         handheld_widescreen = id == "1";
@@ -250,6 +257,8 @@ struct Profile {
             file << "title-mod " << id << '\n';
         if (optional_handheld)
             file << "accessory " << accessory_enabled << '\n';
+        if (reader_supported)
+            file << "reader files " << std::quoted(reader_rom) << '\n';
         if (solo_pad_supported)
             file << "controller-type " << (solo_pad ? "gamecube" : "gba") << '\n';
         if (handheld_widescreen_supported)
@@ -306,6 +315,81 @@ std::string player_python(const fs::path& base) {
     return fs::is_regular_file(local) ? local.u8string() : "python3";
 #endif
 }
+
+// Use the same image validation as Play. A failed replacement leaves the
+// previous pair and its readiness intact.
+std::string reader_error(const char* path) {
+    const auto base=fs::u8path(SDL_GetBasePath());
+    const auto python=player_python(base);
+    const auto tool=(base/"engine/tools/gba_client.py").u8string();
+    const char* args[]={python.c_str(),"-I","-B",tool.c_str(),"rom",path,reader_sha256,nullptr};
+    SDL_Process* child=SDL_CreateProcess(args,true);
+    if (!child) return "Cannot open the cartridge reader.";
+    size_t length=0;
+    int code=1;
+    auto* data=static_cast<char*>(SDL_ReadProcess(child,&length,&code));
+    std::string error;
+    if (code!=0) error=data && length && length<256 ? std::string(data,length) : "Cannot verify this file.";
+    SDL_free(data);
+    SDL_DestroyProcess(child);
+    return error;
+}
+
+struct ReaderSettings {
+    Profile& profile;
+    RecompLauncherCPeripheral slot{};
+    RecompLauncherCFixedController device{};
+    std::string tab_name;
+
+    void refresh() {
+        slot.ready=1;
+        std::string status;
+        if (profile.accessory_enabled) {
+            status=profile.reader_rom.empty() ? "Choose a U.S. ROM to play."
+                                             : reader_error(profile.reader_rom.c_str());
+            slot.ready=status.empty();
+        }
+        std::snprintf(slot.status,sizeof(slot.status),"%s",status.c_str());
+    }
+
+    void bind(RecompLauncherCGameInfo& game) {
+        static const RecompLauncherCPeripheralKind kinds[]={{"None",0},{"e-Reader",0}};
+        // Use the normal physical-port tabs without adding a second
+        // configurable pad or another gameplay input source.
+        device.port=handheld_ports-1;
+        tab_name="Player "+std::to_string(handheld_ports);
+        device.name=tab_name.c_str();
+        device.image_path="assets/img/pad_gba.tga";
+        game.controller_port_mask=(1u << handheld_ports)-1u;
+        game.fixed_controller=&device;
+        slot.controller_port=handheld_ports;
+        slot.label="Type";
+        slot.kinds=kinds;
+        slot.num_kinds=2;
+        slot.reader_kind=1;
+        slot.config.kind=profile.accessory_enabled;
+        std::snprintf(slot.config.image_path,sizeof(slot.config.image_path),"%s",profile.reader_rom.c_str());
+        refresh();
+        game.peripherals=&slot;
+        game.num_peripherals=1;
+        game.peripheral_ctx=this;
+        game.peripheral_apply=[](void* user,int,const RecompLauncherCPeripheralConfig* next,char* error,size_t cap) {
+            auto& self=*static_cast<ReaderSettings*>(user);
+            auto& profile=self.profile;
+            std::string problem;
+            if (next->image_path[0] && profile.reader_rom!=next->image_path)
+                problem=reader_error(next->image_path);
+            if (!problem.empty()) {
+                std::snprintf(error,cap,"%s",problem.c_str());
+                return 0;
+            }
+            profile.accessory_enabled=next->kind==1;
+            profile.reader_rom=next->image_path;
+            self.refresh();
+            return 1;
+        };
+    }
+};
 
 using DiscHeader = std::array<unsigned char, 0x440>;
 
@@ -447,7 +531,7 @@ const auto mods_catalog = [] {
         mods.push_back({interpolation_id, handheld_ports ? "GameCube frame interpolation" : "Frame interpolation",
             "Choose the native frame rate or generate in-between frames at a higher presentation rate.",
             &Profile::interpolation, &interpolation_option});
-    if (handheld_ports) {
+    if (handheld_ports && !reader_supported) {
         mods.push_back({"gcn.handheld-supersampling", "GBA internal resolution",
             "Render the Game Boy Advance picture at a higher resolution without changing the GameCube picture.",
             &Profile::handheld_supersampling, &handheld_scale_option});
@@ -666,6 +750,12 @@ int set_feature(void* context, const char* package, const char* feature, int ena
 
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
+    if (reader_supported && profile.accessory_enabled) {
+        if (profile.reader_rom.empty())
+            throw std::runtime_error("Choose a U.S. e-Reader ROM on Player 2 or set Type to None.");
+        const auto issue = reader_error(profile.reader_rom.c_str());
+        if (!issue.empty()) throw std::runtime_error(issue);
+    }
     const std::string bios = firmware_only ? profile.disc : profile.bios;
     int rate = profile.interpolation_rate;
     if (profile.interpolation && !rate) {
@@ -681,7 +771,7 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     }
     const std::string interpolation_rate = std::to_string(profile.interpolation && rate > title_native_fps ? rate : 0);
     const auto local_ports = std::to_string(optional_handheld
-        ? (profile.accessory_enabled ? 1u << (title_players - 1) : 0u) : profile.local_handheld_mask);
+        ? (profile.accessory_enabled ? 1u << (handheld_ports ? handheld_ports - 1 : 0) : 0u) : profile.local_handheld_mask);
     const auto base=fs::u8path(SDL_GetBasePath());
     const auto runner=(base/"engine/tools/title.py").u8string();
     const auto title=(base/"title.json").u8string();
@@ -726,10 +816,14 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
                 arguments.push_back(local_ports.c_str());
             }
         }
+        if (reader_supported && profile.accessory_enabled) {
+            arguments.push_back("--gba-rom");
+            arguments.push_back(profile.reader_rom.c_str());
+        }
         arguments.push_back("--handheld-scale");
-        arguments.push_back(profile.handheld_supersampling ?
+        arguments.push_back(!reader_supported && profile.handheld_supersampling ?
             handheld_scale_option.selected(profile.handheld_scale).token : "1");
-        if (profile.handheld_interpolation) arguments.push_back("--handheld-interpolation");
+        if (!reader_supported && profile.handheld_interpolation) arguments.push_back("--handheld-interpolation");
     }
     if (efb_supersampling) {
         arguments.push_back("--efb-scale");
@@ -947,10 +1041,13 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.persist_setup_ctx = &profile;
     game.config_path = config.c_str();
     game.keybinds_path = binds.c_str();
+    ReaderSettings reader{profile};
     game.num_players = title_players;
     game.lock_device = !controller_profiles;
     game.settings_bindings = controller_profiles;
-    if (optional_handheld) {
+    if (reader_supported) {
+        reader.bind(game);
+    } else if (optional_handheld) {
         static constexpr unsigned bit = 1u << (title_players - 1);
         static constexpr RecompLauncherCControllerType types[] = {
             {0, bit - 1, 0, "GameCube", nullptr, nullptr},
@@ -1086,7 +1183,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     }
     auto pads = gcnllr::gamecube_input::defaults();
     RecompLauncherCSettings defaults = settings;
-    if (optional_handheld) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
+    if (optional_handheld && !reader_supported) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
     if (solo_pad_supported) settings.pad_mode[0] = profile.solo_pad ? 1 : 0;
     if (controller_profiles) {
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
@@ -1109,7 +1206,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
                                                        profile.disc.c_str(), chosen, sizeof(chosen));
         if (controller_profiles &&
             (result == RECOMP_LAUNCHER_RESULT_QUIT || result == RECOMP_LAUNCHER_RESULT_LAUNCH)) {
-            if (optional_handheld) profile.accessory_enabled = settings.pad_mode[title_players - 1] == 1;
+            if (optional_handheld && !reader_supported) profile.accessory_enabled = settings.pad_mode[title_players - 1] == 1;
             if (solo_pad_supported) profile.solo_pad = settings.pad_mode[0] == 1;
             const auto devices = gcnllr::gamecube_input::connected_devices();
             gcnllr::controllers::apply(pads, settings, devices);

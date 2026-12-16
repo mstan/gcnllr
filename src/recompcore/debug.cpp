@@ -426,6 +426,31 @@ struct GcnNativeDebug {
             return {{"ok",Value(true)},{"first_available",number(oldest)},
                     {"last_available",number(last)},{"samples",Value(samples)}};
         }
+        if(*cmd=="reader_card") {
+            const auto* path=string_field(r,"path");
+            if(!config.reader_card || !path || path->empty() || path->find('\0')!=std::string::npos ||
+               !config.reader_card(config.user,path->c_str()))return error("cannot select card on hidden reader");
+            return {{"ok",Value(true)}};
+        }
+        if(*cmd=="reader_scan" || *cmd=="reader_capture" || *cmd=="reader_state") {
+            if(!config.reader || config.reader(config.user,0,nullptr)<0) return error("reader disconnected");
+            if(*cmd=="reader_capture") {
+                const auto* path=string_field(r,"path");
+                if (!path) {
+                    if(!config.reader(config.user,2,nullptr))return error("hidden reader unavailable");
+                } else {
+                    std::vector<u8> rgb(240*160*3);
+                    if(!config.reader(config.user,2,rgb.data()))return error("reader frame pending");
+                    FILE* file=gc_wii_fopen_new(path->c_str(),1);
+                    if(!file)return error("capture already exists");
+                    bool ok=std::fprintf(file,"P6\n240 160\n255\n")>0 &&
+                        std::fwrite(rgb.data(),1,rgb.size(),file)==rgb.size();
+                    if(std::fclose(file) || !ok)return error("capture failed");
+                }
+            } else if(*cmd=="reader_scan" && !config.reader(config.user,1,nullptr))
+                return error("reader not requesting a strip");
+            return {{"ok",Value(true)},{"ready_strip",number(config.reader(config.user,0,nullptr))}};
+        }
         if(*cmd=="link_events") {
             // Query the always-on Joy Bus record: one port, events after a
             // sequence, plus its totals, failure episodes and pending window.

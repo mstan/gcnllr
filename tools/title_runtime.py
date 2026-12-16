@@ -327,9 +327,24 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
             env.pop("GCNLLR_HANDHELD_LAYOUT", None)
             return
         with disc.open("rb") as image:
-            client = read_client(image, image.read(0x440), disc.stat().st_size, spec)
+            header, total = image.read(0x440), disc.stat().st_size
+            client = read_client(image, header, total, spec)
+            program = program_image(client, spec, image, header, total)
+        if spec.get("cartridge"):
+            import gba_client
+            env["GCNLLR_READER_PYTHON"] = sys.executable
+            env["GCNLLR_READER_TOOL"] = str(Path(gba_client.__file__).resolve())
+            card_file = profile / "reader-card.txt"
+            env["GCNLLR_READER_CARD_FILE"] = str(card_file)
+            remembered = os.environ.get("GCNLLR_READER_CARD")
+            if not remembered and card_file.is_file() and card_file.stat().st_size < 4096:
+                try:
+                    remembered = card_file.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    remembered = None
+            if remembered and "\0" not in remembered:
+                env["GCNLLR_READER_CARD"] = remembered
         source = profile / "handheld-program.bin"
-        program = program_image(client, spec)
         if not source.is_file() or source.stat().st_size != len(program) or source.read_bytes() != program:
             source.write_bytes(program)
         env["GCNLLR_HANDHELD_PROGRAM"] = str(source)

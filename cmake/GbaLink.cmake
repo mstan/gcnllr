@@ -7,7 +7,7 @@ if(NOT GCNLLR_GBA_ROOT)
     include(FetchContent)
     FetchContent_Declare(gcnllr_gba
         GIT_REPOSITORY https://github.com/mstan/gbarecomp.git
-        GIT_TAG 1795f99959c7a247eea6b0fe8e84a1f4ccd03ed3
+        GIT_TAG dfb5bbdb452af9eca297c8ff57e4d1b30939edd3
         GIT_SUBMODULES external/arm-recomp-core
             external/shared-cores/recomp-audio-core external/shared-cores/recomp-input-core
             external/shared-cores/recomp-persistence-core external/shared-cores/recomp-mod-core
@@ -22,6 +22,8 @@ endif()
 function(gcnllr_add_handhelds)
     set(GBARECOMP_EMBEDDED ON CACHE BOOL "Embed the handheld runtime" FORCE)
     set(GBARECOMP_BUILD_PROFILE release CACHE STRING "Optimized linked handhelds" FORCE)
+    set(GBARECOMP_READER_UI_ROOT "${CMAKE_CURRENT_LIST_DIR}/../external/recomp-ui")
+    set(GBARECOMP_LINK_CARTRIDGE "${GCNLLR_GBA_CARTRIDGE}")
     set(GBARECOMP_MULTIBOOT_DIR "${GCNLLR_GBA_PROGRAM}")
     add_subdirectory("${GCNLLR_GBA_ROOT}" "${CMAKE_BINARY_DIR}/handheld" EXCLUDE_FROM_ALL)
 endfunction()
@@ -38,6 +40,10 @@ endif()
 set(_licenses "${CMAKE_BINARY_DIR}/handheld-notices")
 foreach(_name IN ITEMS LICENSE THIRD_PARTY_ATTRIBUTION.md)
     configure_file("${GCNLLR_GBA_ROOT}/${_name}" "${_licenses}/gbarecomp-${_name}" COPYONLY)
+endforeach()
+# Ship the existing MPL text and the corresponding adapted sources.
+foreach(_file IN ITEMS third_party/MPL-2.0.txt src/runtime/bios_hle.h src/runtime/bios_hle.cpp src/gba/gba_ereader.cpp)
+    configure_file("${GCNLLR_GBA_ROOT}/${_file}" "${_licenses}/${_file}" COPYONLY)
 endforeach()
 foreach(_provider IN ITEMS arm-recomp-core shared-cores/recomp-mod-core shared-cores/recomp-input-core
                            shared-cores/recomp-audio-core shared-cores/recomp-persistence-core

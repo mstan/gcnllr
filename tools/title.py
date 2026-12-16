@@ -44,6 +44,8 @@ def main(argv=None):
     ports=play.add_mutually_exclusive_group()
     ports.add_argument('--handheld-mask',type=int,choices=range(16),help='Local GBA ports (bit 0 = Player 1)')
     ports.add_argument('--solo-pad',action='store_const',dest='handheld_mask',const='pad',help='Standard controller on port 1 only')
+    play.add_argument('--gba-rom',type=Path)
+    play.add_argument('--reader-card',type=Path)
     play.add_argument('--handheld-scale',type=int,choices=(1,2,3,4),default=1)
     play.add_argument('--handheld-interpolation',action='store_true')
     play.add_argument('--handheld-aspect',choices=('off','fit','16:9','21:9','32:9'),default='fit')
@@ -103,6 +105,13 @@ def main(argv=None):
         profile=json.loads(args.title.read_text(encoding='utf-8'))
         if not profile.get('annotation_commit'):raise SystemExit('This title declares no decompilation to export')
         print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
+    if args.command=='play':
+        import os
+        for key, path in [('GCNLLR_GBA_ROM', args.gba_rom), ('GCNLLR_READER_CARD', args.reader_card)]:
+            if path:
+                os.environ[key] = str(path.resolve())
+            else:
+                os.environ.pop(key, None)
     if args.command=='replay':
         title_runtime.configure(args.title)
         try:
