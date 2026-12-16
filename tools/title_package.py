@@ -156,7 +156,10 @@ def package(title,work,output,*,purpose='release'):
     if profile['build'].get('gba_link') != host['configuration'].get('gba_link'):
         raise ValueError('Rebuild the title with the declared handheld configuration')
     if profile['build'].get('gba_link'):
-        shutil.copytree(work/'native/app/handheld-notices',notices/'handheld')
+        handheld=work/'native/app/handheld-notices'
+        shutil.copytree(handheld,notices/'handheld',ignore=shutil.ignore_patterns('src'))
+        # Keep the corresponding MPL sources in the release's source tree.
+        shutil.copytree(handheld/'src',stage/'source/handheld/src')
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
