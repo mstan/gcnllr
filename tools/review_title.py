@@ -62,6 +62,11 @@ def main():
     observations=profile/'owner-observations.json'
     records=json.loads(observations.read_text()) if observations.exists() else {}
     cases=manifest['cases']
+    # Multiple games can share one review window and control port.
+    targets=manifest.get('targets',{})
+    def target(case):
+        return targets[case['target']] if 'target' in case else manifest
+    active=None
     # A production (development OFF) runtime has no debug transport: omit the
     # port and leave the game controls to the game window itself.
     port=manifest.get('port') or 0
@@ -85,9 +90,12 @@ def main():
 
     def save(result=None):
         case=cases[selected]
+        if result and process is not None and process.poll() is None and active is not target(case):
+            status.set('Close the other game before recording a result for this one.')
+            return
         row=records.setdefault(case['id'],{'status':'Pending'})
         row.update(notes=notes.get('1.0','end').strip(),at=datetime.now(timezone.utc).isoformat(),
-                   build=manifest['build'])
+                   build=target(case)['build'])
         if result:row['status']=result
         write_json(observations,records)
         if result:status.set(case['name']+': '+result)
@@ -97,6 +105,12 @@ def main():
         if event:save()
         selected=picker.current()
         case=cases[selected];row=records.get(case['id'],{})
+        if port:
+            setup=target(case).get('setup')
+            if setup:
+                scene.configure(text=setup['label'])
+                scene.pack(before=results,fill='x',padx=14,pady=(0,8))
+            else:scene.pack_forget()
         steps.set(case['steps']+'\n\nExpected: '+case['expected'])
         notes.delete('1.0','end');notes.insert('1.0',row.get('notes',''))
         status.set(case['name']+': '+row.get('status','Pending'))
@@ -110,7 +124,7 @@ def main():
             client.close();client=None;status.set(str(error));return None
 
     def open_launcher():
-        nonlocal process,log,profile
+        nonlocal process,log,profile,active,client
         if process is not None and process.poll() is None:
             status.set('The current launcher/game is still open.');return
         if port:
@@ -118,19 +132,32 @@ def main():
                 with socket.create_connection(('127.0.0.1',port),timeout=0.2):
                     messagebox.showerror('Review port busy','Another session is using this review port.');return
             except OSError:pass
-        if digest(Path(manifest['launcher']))!=manifest['launcher_sha256']:
+        game=target(cases[selected])
+        if digest(Path(game['launcher']))!=game['launcher_sha256']:
             messagebox.showerror('Build changed','Prepare a review manifest for the current build.');return
         # Choose the save/controller profile at launch only. Browsing other
         # checks cannot redirect captures or pause commands on a live run.
-        profile=Path(cases[selected].get('profile',manifest['profile']))
+        if targets:
+            host=Path(game['work_root'])/'recompcore-system/native-build.json'
+            if json.loads(host.read_text(encoding='utf-8'))['sha256']!=game['build']:
+                messagebox.showerror('Runtime changed','Prepare a review manifest for the current game build.')
+                return
+        if client:
+            client.close()
+            client=None
+        active=game
+        profile=Path(cases[selected].get('profile',game['profile']))
         profile.mkdir(parents=True,exist_ok=True)
         if log:log.close()
         log=(profile/'review-launcher.log').open('ab')
         env=environment(profile,playback=True)
         for name in ('LNG_SCRIPT','LNG_TEST_HIDDEN','SDL_AUDIODRIVER','SDL_AUDIO_DRIVER'):
             env.pop(name,None)
-        process=subprocess.Popen([manifest['launcher'],'--work-root',manifest['work_root'],
-            '--disc',manifest['disc'],'--bios',manifest['bios'],'--profile',str(profile),
+        if port and targets:
+            env['RECOMP_REVIEW_ENDPOINT_FILE']=str(profile/'review-endpoint.json')
+        process=subprocess.Popen([game['launcher'],'--work-root',game['work_root'],
+            '--disc',game['disc'],*(('--bios',game['bios']) if game.get('bios') else ()),
+            '--profile',str(profile),
             *(('--port',str(port)) if port else ())],env=env,cwd=profile,
             stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         status.set('Press Play in the launcher. The game will pause when it connects.' if port else
@@ -178,7 +205,10 @@ def main():
             status.set('Open the launcher and press Play first.')
             return
         try:
-            apply_setup(client, profile, manifest)
+            if active is not target(cases[selected]):
+                status.set('Open the selected game first.')
+                return
+            apply_setup(client, profile, active)
         except (OSError, RuntimeError, KeyError, ValueError, TypeError) as error:
             status.set(str(error))
             return
@@ -191,8 +221,7 @@ def main():
         # These drive the debug transport, which a production build lacks.
         if not port:control.state(['disabled'])
         control.pack(side='left',padx=2)
-    if port and manifest.get('setup'):
-        ttk.Button(root, text=manifest['setup']['label'], command=setup_scene).pack(fill='x', padx=14, pady=(0,8))
+    scene=ttk.Button(root,command=setup_scene)
     if not port:
         ttk.Label(buttons,text='(debug controls need a development build)').pack(side='left',padx=4)
     results=ttk.Frame(root);results.pack(fill='x',padx=12,pady=(0,12))

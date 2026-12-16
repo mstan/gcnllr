@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/native_firmware.h"
+#if !GCNLLR_HLE_BOOT
 #if !GCNLLR_FIRMWARE_CPU_MODULE
 #include "generated.h"
 #endif
 #include "firmware_identity.h"
+#endif
 
 u32 gcn_firmware_crc32(const u8* bytes, u32 size) {
     u32 crc = 0xFFFFFFFFu;
@@ -14,6 +16,7 @@ u32 gcn_firmware_crc32(const u8* bytes, u32 size) {
     return ~crc;
 }
 
+#if !GCNLLR_HLE_BOOT
 bool gcn_native_firmware_identity(const GcnRecompcoreFirmware* firmware) {
     const u8* bytes;
     return gcn_recompcore_firmware_rom(firmware, 0x100, 0x700, &bytes) &&
@@ -41,3 +44,8 @@ int gcn_native_firmware_dispatch(CPUState* cpu) {
 const char* gcn_native_firmware_ipl_hash(void) {
     return GCN_FIRMWARE_IPL_SHA256;
 }
+#else
+/* This build links no IPL CPU dispatch. Session identity must distinguish
+ * its initialization contract from every original firmware revision. */
+const char* gcn_native_firmware_ipl_hash(void) { return "hle-disc-v2"; }
+#endif

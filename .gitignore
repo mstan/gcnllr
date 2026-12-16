@@ -16,6 +16,8 @@ __pycache__/
 *.gci
 *.gcnsnap
 *.bin
+!/third_party/droid-gc/font_western.bin
+!/third_party/droid-gc/font_japanese.bin
 *.exe
 *.dll
 *.o

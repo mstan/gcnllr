@@ -64,6 +64,7 @@ def firmware_identity(generated: Path,receipt_name='firmware-native.json',_seen=
 
 def machine_sources() -> dict:
     files = list((ROOT/'src/recompcore').glob('*'))
+    files += list((ROOT/'third_party/droid-gc').glob('font_*.bin'))
     files += list((ROOT/'include/gcnllr').glob('recompcore*.h'))
     files += [ROOT/'include/gcnllr/native_card.h',ROOT/'include/gcnllr/memory_watch.h',
               ROOT/'include/gcnllr/memory_access.h',ROOT/'include/gcnllr/resident_memory.h',ROOT/'include/gcnllr/gx_fifo_owner.h']
@@ -314,7 +315,7 @@ def copy_ownership(graphics='aurora', gx_copies='auto', *, direct_display_copy=F
             'gpu_owned_textures':mode=='gpu-owned'}
 
 
-def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
+def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
     shared_objects=resolve_object_cache(object_cache,object_cache_size)
@@ -397,7 +398,12 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if firmware_services=='module-native' and firmware_cpu!='module':raise ValueError('Local firmware services require the native CPU module')
     if firmware_cpu not in ('reference','module'):raise ValueError('Unknown firmware CPU provider')
     if firmware_blocks in ('lean','lean-memory','behaviour','behaviour-memory') and firmware_cpu!='module':raise ValueError('Lean blocks require the native CPU module')
-    before = firmware_identity(generated)
+    hle_boot=generated is None
+    if hle_boot and (not apploader or firmware_cpu!='reference' or firmware_services!='original' or
+                     firmware_blocks!='reference' or dsp!='hle' or firmware_timing!='strict' or
+                     firmware_access!='checked' or firmware_sampler!='reference'):
+        raise ValueError('HLE boot needs a disc apploader, HLE DSP and no IPL-specific providers')
+    before = {'identity':{'ipl':None}} if hle_boot else firmware_identity(generated)
     if before.get('caller_services') or before.get('identity',{}).get('block_preparation'):
         raise ValueError('Pass the original firmware generation; build selections prepare derived sources')
     native_gx_before=None;native_gx_dir=None
@@ -470,8 +476,9 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         '-DGCNLLR_RESIDENT_XFB='+('ON' if resident_xfb else 'OFF'),
         '-DFETCHCONTENT_BASE_DIR='+str(directory/'_deps'),
         '-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES='+str(ROOT/'src/recompcore/attach.cmake'),
-        '-DGCNLLR_FIRMWARE_NATIVE_DIR='+str(generated.resolve()),
-        '-DGCNLLR_FIRMWARE_HEADER_DIR='+str(Path(before.get('caller_services',{}).get('header_directory',generated)).resolve()),
+        '-DGCNLLR_HLE_BOOT='+('ON' if hle_boot else 'OFF'),
+        '-DGCNLLR_FIRMWARE_NATIVE_DIR='+(str(generated.resolve()) if generated else ''),
+        '-DGCNLLR_FIRMWARE_HEADER_DIR='+(str(Path(before.get('caller_services',{}).get('header_directory',generated)).resolve()) if generated else ''),
         '-DGCNLLR_FIRMWARE_CHUNK_MANIFEST='+(str((generated/'chunk-sources.json').resolve()) if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else ''),
         '-DGCNLLR_FIRMWARE_PROVIDER_DIR='+str(provider_root(False) or ''),
         '-DGCNLLR_FIRMWARE_SERVICES='+('ON' if firmware_services in ('sdk','native-gx','native-gx-inline','module-native') else 'OFF'),
@@ -553,7 +560,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
         env=env,log=logs/'build-native-system.log')
     if object_cache_record:
         object_cache_record['result']=object_cache_summary(object_cache_record['stats_log'])
-    if firmware_identity(generated) != before:
+    if generated and firmware_identity(generated) != before:
         raise RuntimeError('Firmware identity changed during compilation')
     if apploader and firmware_identity(apploader,'apploader-native.json')!=app_before:
         raise RuntimeError('Apploader identity changed during compilation')
@@ -625,20 +632,21 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
             'firmware_access':firmware_access,
             'firmware_timing':firmware_timing,
             'firmware_preparation':'owned-layout' if firmware_timing=='bounded' else 'repeated-layout',
+            'boot':'hle' if hle_boot else 'ipl',
             'firmware_cpu':firmware_cpu,
             'scheduler':scheduler,'native_rel':native_rel,'dsp':dsp,'sdk':'hle' if sdk_hle else 'lle',
             'title_math':title_math,'memory_cache':'watch' if memory_watch else 'visible' if gpu_visible_cache else 'hash'},
         'native_cycle_cap':cycle_cap,'native_device_deadlines':True,'native_boot_chassis':True,'native_inline_boundary':True,
         'providers':{'cpu':'RecompCore native ABI6','clock':'BlueWake cycle_domain',
-            'firmware_cpu':'shared fixed CPU/MEM1 native module' if firmware_cpu=='module' else 'reference native bodies',
+            'firmware_cpu':'none' if hle_boot else 'shared fixed CPU/MEM1 native module' if firmware_cpu=='module' else 'reference native bodies',
             'native_rel':'observed-native-v1' if native_rel=='observed' else 'checked-host',
-            'firmware':'real ROM/EXI','audio':'common AI/ARAM/AID; DSP='+dsp,
-            'firmware_execution':('native block-budget timing, observed lean RAM/deadlines, return ranges and coalesced coverage' if firmware_blocks=='behaviour-memory' else
+            'firmware':'HLE disc boot/EXI' if hle_boot else 'real ROM/EXI','audio':'common AI/ARAM/AID; DSP='+dsp,
+            'firmware_execution':'native disc bootstrap' if hle_boot else ('native block-budget timing, observed lean RAM/deadlines, return ranges and coalesced coverage' if firmware_blocks=='behaviour-memory' else
                 'native block-budget timing, return ranges and coalesced coverage' if firmware_blocks=='behaviour' else
                 'native prepaid blocks with observed lean RAM/deadlines' if firmware_blocks=='lean-memory' else
                 'native prepaid blocks with observation/exit PC' if firmware_blocks=='lean' else
                 'PC-preserving prepaid native blocks' if firmware_blocks=='prepared' else 'original static native bodies'),
-            'firmware_services':'native SDK/GX group inside fixed CPU/MEM1 module' if firmware_services=='module-native' else 'verified whole-function local-register GX plus native BIOS caller group' if firmware_services in ('native-gx','native-gx-inline') else 'guarded native BIOS font/GX/math caller group' if firmware_services in ('sdk','native-gx','native-gx-inline') else 'original native BIOS bodies',
+            'firmware_services':'none' if hle_boot else 'native SDK/GX group inside fixed CPU/MEM1 module' if firmware_services=='module-native' else 'verified whole-function local-register GX plus native BIOS caller group' if firmware_services in ('native-gx','native-gx-inline') else 'guarded native BIOS font/GX/math caller group' if firmware_services in ('sdk','native-gx','native-gx-inline') else 'original native BIOS bodies',
             'firmware_access':'observed direct MEM1 spans and native stores' if firmware_access=='spans' else 'checked general memory access',
             'graphics':('native GX/Aurora with device GP/CP/PE and VI scanout' if graphics=='aurora' else
                         'software-gx-abi10-serial-eager-v1 with sdl3-display2-owner-yuy2-v1 and machine CP/PE/VI'),
@@ -743,7 +751,7 @@ def selection_keywords(args) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-root', required=True)
-    parser.add_argument('--firmware-native', type=Path, required=True)
+    parser.add_argument('--firmware-native', type=Path)
     parser.add_argument('--apploader-native', type=Path)
     parser.add_argument('--function-native-sources', type=Path,
                         help='Build the host-function DOL and REL manifest produced by the title')

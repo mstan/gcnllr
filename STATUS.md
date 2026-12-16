@@ -1,7 +1,8 @@
 # Implementation status
 
-The normal player uses native firmware/apploader and title code generated from
-original inputs, host DSP HLE for supported microcodes, and the shared native
+The normal disc player uses HLE boot, the disc apploader and title code
+generated from original disc inputs. The original IPL remains a separate
+build choice. Both use host DSP HLE for supported microcodes and the shared native
 GX/Aurora service. Static native code retains low-level instruction semantics;
 that label alone does not prove a whole subsystem is HLE.
 

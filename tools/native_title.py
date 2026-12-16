@@ -221,16 +221,17 @@ def host_configuration(providers):
 
 
 def complete_native_build(a,b,providers,firmware,module_path,compiler,image,result,stable):
-    work,bios=a.work_root.resolve(),a.bios.resolve()
+    work,bios=a.work_root.resolve(),a.bios.resolve() if a.bios else None
     output=work/'integrated-title/build.json'
     stable()
     from recompcore_apploader import prepare
     app=prepare(work,compiler,image,a.jobs)
-    argv = ['--work-root', work, '--firmware-native', firmware, '--apploader-native', app,
+    argv = ['--work-root', work, '--apploader-native', app,
             '--jobs', a.jobs, '--graphics', a.graphics, '--gx-copies', forwarded_gx_copies(a,providers),
-            '--scheduler', a.scheduler, '--dsp', a.dsp, '--bios', bios,
+            '--scheduler', a.scheduler, '--dsp', a.dsp,
             '--memory-cache', a.memory_cache, '--sdk', a.sdk,
             '--native-rel', providers['native_rel']]
+    if bios:argv += ['--bios',bios,'--firmware-native',firmware]
     argv += ['--service-stack',providers['service_stack']]
     argv += ['--gx-worker',providers['gx_worker']]
     argv += ['--render-pipeline',providers['render_pipeline']]
@@ -276,8 +277,10 @@ def build(a, boundary_type=Boundary):
         raise ValueError('Positive build parallelism required')
     if a.dsp not in ('hle', 'aot') or (a.dsp == 'aot') != bool(a.dsp_aot_dir):
         raise ValueError('Candidate requires HLE or AOT with its explicit prepared catalog')
-    bios, disc = a.bios.resolve(), a.disc.resolve()
-    bios_files=[('ipl.bin',0x200000)]
+    bios, disc = a.bios.resolve() if a.bios else None, a.disc.resolve()
+    if not bios and (a.dsp!='hle' or providers['firmware_cpu']=='module'):
+        raise ValueError('Original firmware and DSP providers need --bios')
+    bios_files=[('ipl.bin',0x200000)] if bios else []
     if a.dsp!='hle':bios_files += [('dsp_rom.bin',8192),('dsp_coef.bin',4096)]
     for name, size in bios_files:
         if (bios / name).stat().st_size != size:
@@ -345,12 +348,14 @@ def build(a, boundary_type=Boundary):
             if read(rel_out/'native-rels.json').get('module_memory',{}).get('mode')!=a.memory_mode:
                 raise ValueError('Prepared CPU memory policy differs from requested provider group')
             step('prepared-module',rel_out/'native-rels.json')
-        _,descrambler=b.bootstrap(bios)
+        if bios:_,descrambler=b.bootstrap(bios)
         import title_generation
         title_generation.configure(profile_path)
         title_generation.prepare(disc,work,include_rels=True)
         image=work/'apploader.img'
         if image.stat().st_size<32:raise ValueError('Truncated original apploader')
+        if not bios:
+            return complete_native_build(a,b,providers,None,module_path,compiler,image,result,stable)
         b.tool('recompcore_firmware.py', ['--work-root', work, '--ipl', bios / 'ipl.bin',
                '--compiler', compiler, '--descrambler', descrambler, '--jobs', a.jobs], 'native-firmware')
         firmware = Path(read(work / 'recompcore-system/firmware.json')['generated']).resolve()
@@ -382,7 +387,7 @@ def parser():
     p.add_argument('--work-root', type=Path, required=True)
     p.add_argument('--cache', type=Path)
     p.add_argument('--disc', type=Path, required=True)
-    p.add_argument('--bios', type=Path, required=True)
+    p.add_argument('--bios', type=Path)
     p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--quality',choices=('quick','release'),default='quick')
     p.add_argument('--development',action='store_true')

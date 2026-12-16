@@ -249,6 +249,9 @@ typedef struct GcnNativeMachine {
 } GcnNativeMachine;
 _Static_assert(offsetof(GcnNativeMachine,ppc_native_instructions)==0,"Generated native retirement counter must be the first host member");
 static GcnNativeMachine machine;
+#if GCNLLR_HLE_BOOT
+#include "disc_boot.inc"
+#endif
 static bool services_observe(GcnNativeMachine*,u32);
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
@@ -407,11 +410,19 @@ static int boot_dispatch(CPUState* cpu,u32 address) {
 #endif
     }
 #endif
+#if GCNLLR_HLE_BOOT
+    return 0;
+#else
     return !machine.title_entered && gcn_native_firmware_dispatch(cpu);
+#endif
 }
 static bool boot_boundary(void* user,CPUState* cpu,u32 address) {
-    /* Real BS1 DMA handoff must return to the owner for its full byte check. */
+    /* Return to the selected provider at its handoff address. */
+#if GCNLLR_HLE_BOOT
+    return address==DISC_BOOT_RETURN || module_boundary(user,cpu,address);
+#else
     return address==0x81300000u || module_boundary(user,cpu,address);
+#endif
 }
 #if GCNLLR_FIRMWARE_NATIVE_GX && !GCNLLR_FIRMWARE_INLINE_GX
 static bool firmware_boundary(void* user,CPUState* cpu,u32 address) {
@@ -1896,7 +1907,7 @@ int main(int argc, char** argv) {
 #endif
     GcnSessionArgs session={0};
     if (argc<2) return 2;
-    for (int i=2;i<argc;i++) {
+    for (int i=GCNLLR_HLE_BOOT ? 1:2;i<argc;i++) {
         if (!strcmp(argv[i],"--boot")) boot=true;
         else if (!strcmp(argv[i],"--play")) play=boot=true;
         else if (!strcmp(argv[i],"--menu")) menu=boot=true;
@@ -1976,8 +1987,15 @@ int main(int argc, char** argv) {
 #endif
     if (replay_pad_read && (!debug_port || !title_provider || !disc)) return 2;
     if (play && (!disc || !title_provider || !data || !cache)) return 2;
+#if GCNLLR_HLE_BOOT
+    if(!play || menu) {
+        fprintf(stderr,"[system-boot] this build requires a game disc\n");
+        return 2;
+    }
+    show_bios=false;
+#endif
     machine.skip_bios=play && !show_bios;
-    if(play)fprintf(stderr,"[system-boot] BIOS presentation %s\n",machine.skip_bios ? "skipped":"enabled");
+    if(play && !GCNLLR_HLE_BOOT)fprintf(stderr,"[system-boot] BIOS presentation %s\n",machine.skip_bios ? "skipped":"enabled");
 #ifdef GCNLLR_GAME_STATE
     if(start_state && !checkpoint_id)return 2;
     if(checkpoint_id) {
@@ -2061,14 +2079,17 @@ int main(int argc, char** argv) {
         if (!dispatch_limit) dispatch_limit=5000000u;
         if (!guest_seconds) guest_seconds=8;
     }
+    u8* raw = NULL;
+#if !GCNLLR_HLE_BOOT
     FILE* file = fopen(argv[1], "rb");
     if (!file) return 2;
-    u8* raw = malloc(0x200000u);
+    raw = malloc(0x200000u);
     if (!raw) { fclose(file); return 2; }
     size_t count = fread(raw, 1, 0x200000u, file);
     int extra = fgetc(file);
     fclose(file);
     if (count != 0x200000u || extra != EOF) {free(raw);return 2;}
+#endif
 #if GCNLLR_FIRMWARE_CPU_MODULE
     if(!module_path) {
         fprintf(stderr,"[system-native] this build requires its native firmware module\n");
@@ -2116,7 +2137,8 @@ int main(int argc, char** argv) {
     GcnFirmwareConfig config = {0};
     config.cpu = machine.cpu;
     config.scrambled_ipl = raw;
-    config.ipl_size = 0x200000u;
+    config.hle_boot = GCNLLR_HLE_BOOT;
+    config.ipl_size = raw ? 0x200000u:0;
     config.user = &machine;
     config.exi_irq = exi_irq;
     config.written = image_written;
@@ -2139,7 +2161,11 @@ int main(int argc, char** argv) {
     }
     machine.firmware = gcn_recompcore_firmware_create(&config);
     free(raw);
-    if (!machine.firmware || !gcn_native_firmware_identity(machine.firmware)) {
+    if (!machine.firmware
+#if !GCNLLR_HLE_BOOT
+        || !gcn_native_firmware_identity(machine.firmware)
+#endif
+    ) {
         fprintf(stderr, "[system-native] firmware identity mismatch\n");
         gcn_recompcore_firmware_destroy(machine.firmware);
         machine_cpu_free(&machine);
@@ -2316,7 +2342,7 @@ int main(int argc, char** argv) {
     machine.spr[287] = 0x00083214u;
     gcn_native_clock_init(&machine.clock_registers);
     bluewake_cycle_domain_init(&machine.clock, GCNLLR_NATIVE_CYCLE_CAP, advance, deadline, &machine);
-    if(!audio_start(&machine,argv[1])) {
+    if(!audio_start(&machine,GCNLLR_HLE_BOOT ? NULL:argv[1])) {
         fprintf(stderr,"[system-native] common audio/DSP initialization failed\n");
         write_session_records(&machine);
         gcn_native_peripherals_close(&machine.peripherals);
@@ -2335,7 +2361,7 @@ int main(int argc, char** argv) {
         gcn_native_scheduler_identity(&machine.scheduler));
 #endif
     fprintf(stderr,"[system-native] audio-provider=common-AI/ARAM/AID dsp=%s\n",GCNLLR_DSP_PROVIDER_NAME);
-    fprintf(stderr, "[system-native] reset pc=%08X ipl=%s cpu-abi=%u\n",
+    fprintf(stderr, "[system-native] initial pc=%08X boot=%s cpu-abi=%u\n",
             cpu->pc, gcn_native_firmware_ipl_hash(), GXRUNTIME_CPU_ABI_VERSION);
     fprintf(stderr,"[system-clock] cap=%u deadlines=VI/SI,DSP,PCM,DEC,GPU native-boot-chassis=1\n",GCNLLR_NATIVE_CYCLE_CAP);
     const GcnNativeModuleFastConfig fast={&machine.failed,&machine.clock_registers.decrementer_pending,
@@ -2491,6 +2517,13 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+#if GCNLLR_HLE_BOOT
+    DiscBoot loader={0};
+    if(!machine.failed && !disc_boot_start(&machine,&loader)) {
+        fprintf(stderr,"[system-boot] disc initialization failed\n");
+        machine.failed=true;
+    }
+#endif
     while (!machine.failed && !machine.quit &&
            (!dispatch_limit || machine.dispatches < dispatch_limit) &&
            (!guest_seconds || machine.clock.absolute_cycles < 486000000ull * guest_seconds)) {
@@ -2526,6 +2559,13 @@ int main(int argc, char** argv) {
         if(machine.rollback && (cpu->pc&~0x40000000u)==machine.rollback->entry &&
            !rollback_admit(&machine))break;
 #endif
+#if GCNLLR_HLE_BOOT
+        if(!loader.done && cpu->pc==DISC_BOOT_RETURN && !disc_boot_next(&machine,&loader)) {
+            fprintf(stderr,"[system-boot] failed apploader stage %u, result %08X\n",loader.stage,cpu->gpr[3]);
+            machine.failed=true;
+            break;
+        }
+#else
         if (!machine.bs1_transferred && cpu->pc == 0x81300000u) {
             const u8* bytes;
             if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,cpu->ram+0x1300000u,0x16ffe0u,false))break;
@@ -2537,6 +2577,7 @@ int main(int argc, char** argv) {
             if (!machine.bs1_transferred) machine.failed = true;
             if (!boot || machine.failed) break;
         }
+#endif
         /* Exception helpers have already installed SRR/MSR/vector state.
          * This flag only unwinds the emitting native body; carrying it into
          * the vector would repeatedly abort otherwise valid guest handlers. */
@@ -2572,7 +2613,7 @@ int main(int argc, char** argv) {
             dispatched=true;
             if(!machine.title_entered) {
                 begin_title_presentation(&machine);
-                fprintf(stderr,"[system-native] real-boot-native-title entered through verified live code\n");
+                fprintf(stderr,"[system-native] native title entered through verified live code\n");
             }
         }
 #endif
@@ -2701,13 +2742,13 @@ int main(int argc, char** argv) {
     }
     gcn_native_debug_stop(machine.debug);machine.debug=NULL;
 #endif
-    bool passed = !machine.failed && machine.bs1_transferred &&
+    bool passed = !machine.failed && (GCNLLR_HLE_BOOT || machine.bs1_transferred) &&
                   (play ? machine.title_entered : !boot && cpu->pc == 0x81300000u);
     printf("{\"route\":\"%s\",\"passed\":%s,\"pc\":%u,"
            "\"native_dispatches\":%llu,\"cycles\":%llu,\"cpu_interpreter_instructions\":%llu,"
            "\"native_misses\":%llu,\"interpreted_addresses\":%llu,\"unsupported_instructions\":%llu,\"unsupported_io\":%llu,"
            "\"exi_dma_bytes\":%llu,\"dma_matches_original\":%s,\"dma_crc32\":%u}\n",
-           play ? "native-title-play" : boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
+           GCNLLR_HLE_BOOT ? "hle-disc-play" : play ? "native-title-play" : boot ? "native-bios-diagnostic" : "real-reset-to-bs1-handoff",
            passed ? "true" : "false", cpu->pc, (unsigned long long)machine.native_dispatches,
            (unsigned long long)machine.clock.absolute_cycles,(unsigned long long)machine.fallback.instructions,
            (unsigned long long)machine.native_misses,(unsigned long long)machine.interpreted.count,

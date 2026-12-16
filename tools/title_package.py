@@ -30,7 +30,7 @@ def require_player_build(configuration,executable,*,purpose='release'):
         if listener:
             raise ValueError('Release executable contains the private debug listener')
 
-def declared_selections(profile,work,host):
+def declared_selections(profile,work,host,*,review=False):
     """The packaged runtime must be the build of the title's current declaration."""
     import title_selections
     recorded=json.loads((work/profile['application']['receipt']).read_text(encoding='utf-8')).get('selections')
@@ -40,13 +40,18 @@ def declared_selections(profile,work,host):
         raise ValueError('The title build selections differ from this build; rebuild through the title build entry')
     if recorded.get('overrides'):
         raise ValueError('This build replaced title selections on the build entry; rebuild with the title declaration')
-    honoured=title_selections.verify(declared,host)
+    boot=host['configuration'].get('boot','ipl')
+    if boot!=recorded.get('boot','ipl') or (not review and boot!=title_selections.boot_provider(profile)):
+        raise ValueError('The runtime boot provider differs from the title declaration')
+    effective=title_selections.for_boot(declared,boot)
+    honoured=title_selections.verify(effective,host)
     if any(recorded.get('honoured',{}).get(key)!=value for key,value in honoured.items()):
         raise ValueError('The packaged runtime differs from the selections its build honoured')
     for name,wanted in generation.items():
         if recorded.get('honoured',{}).get(name,False)!=wanted:
             raise ValueError('The packaged runtime was not built with the declared '+name)
-    return title_selections.receipt(declared,recorded['honoured'],generation,host=host)
+    return {**title_selections.receipt(declared,recorded['honoured'],generation,host=host),
+            'boot':boot,'inactive_ipl':{k:v for k,v in declared.items() if k not in effective}}
 
 def stage_pipeline_cache(title_root,profile,binary,*,runtime_abi=None):
     """Ship the title's declared initial pipeline cache where Aurora and the
@@ -88,7 +93,7 @@ def package(title,work,output,*,purpose='release'):
     configuration=host['configuration']
     path_policy=release_paths(title,work,output,receipt)
     require_player_build(configuration,Path(host['executable']),purpose=purpose)
-    selections=declared_selections(profile,work,host)
+    selections=declared_selections(profile,work,host,review=purpose=='review')
     # A branch prerelease still requires clean source, the compiled revision,
     # player settings and the ordinary payload/closure checks.
     source_policy='review' if purpose=='prerelease' else purpose
@@ -176,6 +181,8 @@ def package(title,work,output,*,purpose='release'):
             toolchain=toolchain_directories(cmake_compilers(launcher)))
         closures['runtime']=artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
     notices=stage/'LICENSES';notices.mkdir()
+    if configuration.get('boot')=='hle':
+        shutil.copy2(ROOT/'third_party/droid-gc/font-licenses.txt',notices/'font-licenses.txt')
     if profile['build'].get('gba_link') != host['configuration'].get('gba_link'):
         raise ValueError('Rebuild the title with the declared handheld configuration')
     if profile['build'].get('gba_link'):
