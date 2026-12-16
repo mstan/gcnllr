@@ -324,7 +324,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     # One copy-ownership resolution for every caller (common.resolve_gx_copies):
     # auto is GPU-owned display and texture copies wherever the rest of this
     # selection allows them. Explicit choices are validated below, never replaced.
-    copies=copy_ownership(graphics,gx_copies,direct_display_copy=direct_display_copy,game_state=game_state)
+    copies=copy_ownership(graphics,gx_copies,direct_display_copy=direct_display_copy,game_state=game_state and not function_manifest)
     gx_copies,gx_copies_source=copies['mode'],copies['source']
     resident_xfb,streamed_copies,composed_scanout=copies['resident_xfb'],copies['streamed_copies'],copies['composed_scanout']
     gpu_owned_display,gpu_owned_textures=copies['gpu_owned_display'],copies['gpu_owned_textures']
@@ -338,7 +338,7 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
     if firmware_sampler=='native' and firmware_services not in ('native-gx','native-gx-inline'):
         raise ValueError('Native sampler requires the verified native GX caller provider')
     if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
-    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and not game_state else 'packet'
+    if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and (not game_state or function_manifest) else 'packet'
     if gx_one_copy and (not gpu_frame_packets or protected_xfb_memory or render_pipeline!='retail'):
         raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
     if gpu_frame_packets and not gpu_owned_textures:
@@ -614,7 +614,8 @@ def build(work: Path, generated: Path, jobs: int = 2,apploader:Path|None=None,cy
                 'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE ' in function_manifest.read_text(encoding='utf-8')),
             'gba_link':gba_link,
             'netplay':netplay,
-            'netplay_input_replay':netplay and not game_state,
+            'netplay_input_replay':netplay and bool(function_manifest),
+            'local_rollback':bool(netplay and function_manifest and game_state),
             'gx_completion':gx_completion,
             'service_stack':service_stack,
             'gx_worker':'threaded' if fifo_worker else 'synchronous',

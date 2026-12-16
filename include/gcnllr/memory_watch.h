@@ -23,7 +23,7 @@ typedef struct {
 } GcnMemoryWatchStats;
 /* Optional host optimization. A NULL watcher/false epoch means compare actual
  * bytes. The portable implementation always supplies that functioning path.
- * One page-aligned, writable MEM1 region per process; backing storage and its
+ * Up to two disjoint page-aligned, writable regions per process; backing storage and its
  * protection must remain owned by the caller until close succeeds.
  * Queries run at boundaries without concurrent writers. Native CPU kernels
  * may write in parallel between those boundaries. No guest code is changed. */
@@ -35,6 +35,17 @@ bool gcn_memory_watch_epoch(GcnMemoryWatch*,uint32_t offset,uint32_t size,uint64
  * delivering a user-mode fault. Notify before passing MEM1 to such an API.
  * CPU-side stores/memcpy need no notification. No queries run during the write. */
 bool gcn_memory_watch_prepare_write(GcnMemoryWatch*,uint32_t offset,uint32_t size);
+/* Snapshot owner: sticky writes survive ordinary epoch/cache rearming. Query
+ * while all writers are parked; commit only after the complete image exists.
+ * Every page is armed on commit. Errors refuse the tracked image; they never
+ * authorize reusing unchecked bytes. One canonical view must cover all writers. */
+bool gcn_memory_watch_snapshot_dirty(GcnMemoryWatch*,uint8_t* pages,uint32_t count);
+/* Map an aligned interior watch to a logical4096-byte image whose first byte
+ * precedes the watch by prefix. Unprotected edge pages are always dirty;
+ * every interior image page includes all OS pages overlapping its bytes. */
+bool gcn_memory_watch_snapshot_dirty_range(GcnMemoryWatch*,uint32_t prefix,uint32_t size,
+    uint8_t* pages,uint32_t count);
+bool gcn_memory_watch_snapshot_commit(GcnMemoryWatch*);
 GcnMemoryWatchStats gcn_memory_watch_stats(const GcnMemoryWatch*);
 bool gcn_memory_watch_close(GcnMemoryWatch*);
 

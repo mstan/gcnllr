@@ -27,7 +27,9 @@ typedef struct GcnNativeDebugState {
     u32 cp_status,cp_control,cp_distance,pe_control,pe_finish,vi_di0;
     u64 vi_interrupts,external_interrupts;
     u64 native_resume[GCN_RESUME_EVENT_COUNT];
+    u64 native_sdk_calls[5];
     u32 rollback_tick,rollback_confirmed,rollback_desyncs;
+    u64 rollback_loads,rollback_replay_ticks;
     bool rollback_active,rollback_held;
     u64 disc_reads,last_disc_offset;
     u32 last_disc_size;
@@ -66,6 +68,7 @@ typedef struct GcnNativeDebugConfig {
     const GcnLinkEvents* link_events;
     bool (*reader_card)(void*,const char* path);
     int (*reader)(void*,unsigned action,u8* pixels);
+    bool (*snapshot)(void*,u32 slot,bool load,bool release);
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);

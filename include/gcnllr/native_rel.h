@@ -20,6 +20,12 @@ typedef bool (*GcnNativeRelResolver)(void*,CPUState*,u32,u32* canonical,u32* bia
  * Reads real linked words; must not modify guest memory or CPU state. */
 typedef int (*GcnNativeRelOperandBinder)(u32 module_id,u32 section,const u8* code,u32 size);
 typedef struct GcnNativeRel GcnNativeRel;
+typedef struct GcnNativeRelCheckpoint GcnNativeRelCheckpoint;
+/* Same-owner state; restore the paired guest memory first. Generated dispatch
+ * bindings/operands remain the function-native caller's responsibility. */
+GcnNativeRelCheckpoint* gcn_native_rel_capture(GcnNativeRel*);
+bool gcn_native_rel_restore(GcnNativeRel*,const GcnNativeRelCheckpoint*);
+void gcn_native_rel_checkpoint_close(GcnNativeRelCheckpoint*);
 typedef struct GcnNativeRelStats {u64 bindings,verifications,rejections,resolutions;} GcnNativeRelStats;
 typedef struct {
     const GcnNativeRelSection* section;

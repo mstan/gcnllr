@@ -26,6 +26,10 @@ typedef struct GcnCoreCheckpoint {
     u8* audio;
     u32 mem1_size;
     size_t audio_size;
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    GcnMemoryImage* mem1_image;
+    GcnMemoryImage* aram_image;
+#endif
 } GcnCoreCheckpoint;
 
 static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
@@ -33,9 +37,30 @@ static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
     free(state->mem1);
     free(state->aram);
     free(state->audio);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    gcn_memory_image_release(state->mem1_image);
+    gcn_memory_image_release(state->aram_image);
+#endif
     free(state);
 }
 
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static u64 gcn_core_page_hash(const void* bytes,size_t size) {return XXH3_64bits(bytes,size);}
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static bool gcn_core_aram_current(GcnNativeMachine* m,const GcnMemoryImage* image) {
+    if(!m->aram_watch)return gcn_memory_image_matches(image,aram_buffer(),ARAM_SIZE);
+    if(!gcn_memory_watch_snapshot_dirty_range(m->aram_watch,m->aram_watch_prefix,ARAM_SIZE,
+            m->aram_snapshot_dirty,ARAM_SIZE/4096u))return false;
+    for(u32 i=0;i<ARAM_SIZE/4096u;++i)if(m->aram_snapshot_dirty[i]) {
+        // Protecting unaligned allocation edges would touch allocator-owned
+        // bytes. Compare their actual contents instead of skipping them.
+        if(i && i+1<ARAM_SIZE/4096u)return false;
+        if(!gcn_memory_image_matches_range(image,aram_buffer(),ARAM_SIZE,i*4096u,4096u))return false;
+    }
+    return true;
+}
+#endif
 static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!m->title_entered || m->failed || m->quit || !m->cpu ||
        !m->aram_live || !aram_buffer() || !m->native_audio ||
@@ -46,21 +71,78 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(!state)return NULL;
 
     state->mem1_size=m->cpu->ram_size;
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
     state->mem1=malloc(state->mem1_size);
     state->aram=malloc(ARAM_SIZE);
-    if(!state->mem1 || !state->aram ||
+    if(!state->mem1 || !state->aram) {gcn_core_checkpoint_close(state);return NULL;}
+#endif
+    if(
        !gcn_recompcore_firmware_capture(m->firmware,&state->firmware) ||
        !gcn_vi_capture(&m->video,&state->vi) ||
        !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size) ||
        !gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
-                                          state->mem1_size,false)) {
+                                          state->mem1_size,false)
+       ) {
         gcn_core_checkpoint_close(state);
         return NULL;
     }
 
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(!m->snapshot_watch_decided) {
+        // The embedded module and native/HLE/mod writers share one MEM1 view.
+        // Alias mappings and independent guards use the complete scan provider.
+        m->snapshot_watch_decided=true;
+        if(!m->function_memory.base && !m->graphics.memory_guards) {
+            if(!m->memory_watch)m->memory_watch=gcn_memory_watch_open(m->cpu->ram,state->mem1_size);
+            m->snapshot_watch=m->memory_watch!=NULL;
+        }
+        if(!m->graphics.memory_guards && gcn_memory_watch_available()) {
+            const uintptr_t base=(uintptr_t)aram_buffer();
+            const uintptr_t begin=(base+4095u)&~(uintptr_t)4095u;
+            const uintptr_t end=(base+ARAM_SIZE)&~(uintptr_t)4095u;
+            m->aram_watch_prefix=(u32)(begin-base);
+            m->aram_watch=gcn_memory_watch_open((void*)begin,(u32)(end-begin));
+            if(!m->aram_watch) {
+                m->snapshot_watch_decided=false;gcn_core_checkpoint_close(state);return NULL;
+            }
+        }
+        fprintf(stderr,"[system-snapshot-memory] MEM1=%s ARAM=%s\n",
+            m->snapshot_watch ? "tracked-pages":"complete-scan",
+            m->aram_watch ? "tracked-pages+edge-bytes":"complete-scan");
+    }
+    if(m->snapshot_watch) {
+        if(!gcn_memory_watch_snapshot_dirty(m->memory_watch,m->snapshot_dirty,state->mem1_size/4096u)) {
+            gcn_core_checkpoint_close(state);return NULL;
+        }
+        state->mem1_image=gcn_memory_image_capture_dirty(m->cpu->ram,state->mem1_size,
+            m->last_mem1_image,gcn_core_page_hash,m->snapshot_dirty,state->mem1_size/4096u);
+    } else state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
+    if(m->aram_watch) {
+        if(!gcn_memory_watch_snapshot_dirty_range(m->aram_watch,m->aram_watch_prefix,ARAM_SIZE,
+                m->aram_snapshot_dirty,ARAM_SIZE/4096u)) {
+            gcn_core_checkpoint_close(state);return NULL;
+        }
+        state->aram_image=gcn_memory_image_capture_dirty(aram_buffer(),ARAM_SIZE,m->last_aram_image,
+            gcn_core_page_hash,m->aram_snapshot_dirty,ARAM_SIZE/4096u);
+    } else state->aram_image=gcn_memory_image_capture_hashed(aram_buffer(),ARAM_SIZE,m->last_aram_image,gcn_core_page_hash);
+    if(!state->mem1_image || !state->aram_image) {gcn_core_checkpoint_close(state);return NULL;}
+    if(m->aram_watch && !gcn_memory_watch_snapshot_commit(m->aram_watch)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
+    if(m->snapshot_watch && !gcn_memory_watch_snapshot_commit(m->memory_watch)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
+    // Fresh images each have one reference. Keep a comparison ancestor even
+    // after its containing history slot is evicted or a branch is truncated.
+    (void)gcn_memory_image_retain(state->mem1_image);
+    (void)gcn_memory_image_retain(state->aram_image);
+    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=state->mem1_image;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=state->aram_image;
+#else
     memcpy(state->mem1,m->cpu->ram,state->mem1_size);
     memcpy(state->aram,aram_buffer(),ARAM_SIZE);
+#endif
     memcpy(state->locked_cache,m->locked_cache,sizeof(state->locked_cache));
     memcpy(state->pi,m->pi,sizeof(state->pi));
     memcpy(state->spr,m->spr,sizeof(state->spr));
@@ -90,18 +172,46 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 
 /* Called with both the current checkpoint and target validated and resident
  * GX copies drained. The outer owner restores its backup on rejection. */
-static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpoint* state) {
+static bool gcn_core_checkpoint_prepare(void* user,size_t offset,size_t size) {
+    return image_writing(user,(u32)offset,(u32)size) && dma_memory_written(user,(u32)offset,(u32)size);
+}
+static bool gcn_core_checkpoint_restore_from(GcnNativeMachine* m,const GcnCoreCheckpoint* state,
+                                            const GcnCoreCheckpoint* current) {
     if(!state || !m->cpu || m->cpu->ram_size!=state->mem1_size || !m->aram_live ||
        !gcn_recompcore_firmware_restore(m->firmware,&state->firmware) ||
        !gcn_vi_restore(&m->video,&state->vi) ||
-       !gcn_native_peripherals_restore(&m->peripherals,&state->peripherals) ||
-       !gcn_native_audio_restore(m->native_audio,state->audio,state->audio_size))
+       !gcn_native_peripherals_restore(&m->peripherals,&state->peripherals)
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
+       || !gcn_native_audio_restore(m->native_audio,state->audio,state->audio_size)
+#endif
+       )
         return false;
     const u32 size=state->mem1_size;
-    if(!image_writing(m,0,size) || !dma_memory_written(m,0,size))return false;
-
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(!gcn_memory_image_restore_from(state->mem1_image,current ? current->mem1_image:NULL,
+           m->cpu->ram,size,gcn_core_checkpoint_prepare,m,NULL) ||
+       !gcn_memory_image_restore_from(state->aram_image,current ? current->aram_image:NULL,
+           aram_buffer(),ARAM_SIZE,NULL,NULL,NULL))return false;
+    if(m->snapshot_watch) {
+        if(!gcn_memory_image_retain(state->mem1_image))return false;
+        if(!gcn_memory_watch_snapshot_commit(m->memory_watch)) {
+            gcn_memory_image_release(state->mem1_image);return false;
+        }
+        // Rebase tracking to the restored branch. Subsequent HLE/mod writes
+        // stay dirty rather than being compared with an abandoned future.
+        gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=state->mem1_image;
+    }
+#else
+    (void)current;
+    if(!gcn_core_checkpoint_prepare(m,0,size))return false;
     memcpy(m->cpu->ram,state->mem1,size);
     memcpy(aram_buffer(),state->aram,ARAM_SIZE);
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(m->aram_watch && !gcn_memory_watch_snapshot_commit(m->aram_watch))return false;
+    if(!gcn_memory_image_retain(state->aram_image))return false;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=state->aram_image;
+#endif
     memcpy(m->cpu,state->cpu_registers,sizeof(state->cpu_registers));
     memcpy(m->locked_cache,state->locked_cache,sizeof(state->locked_cache));
     memcpy(m->pi,state->pi,sizeof(m->pi));
@@ -131,6 +241,10 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
     return true;
 }
 
+#ifndef GCNLLR_FUNCTION_NATIVE_CPU
+static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpoint* state) {
+    return gcn_core_checkpoint_restore_from(m,state,NULL);
+}
 typedef struct GcnGraphicsCheckpoint {
     u8 cp[offsetof(GcnCp,irq)],pe[offsetof(GcnPe,irq)];
     u8 gather[sizeof(((GcnNativeGraphics*)0)->gather)];
@@ -270,3 +384,4 @@ static bool gcn_machine_checkpoint_load_file(GcnNativeMachine* m,const GcnllrNat
     bw_state_reader_close(&reader);
     return ok;
 }
+#endif

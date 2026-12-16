@@ -5,6 +5,8 @@
 #include "gcnllr/native_gx.h"
 #include "recomp_net/packet_pipe.h"
 #include "recomp_net/session_driver.h"
+#include "recomp_net/local_rollback.h"
+#include "gcnllr/netplay_input.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -21,6 +23,10 @@ typedef struct GcnNetplay {
     unsigned char count, local_slot;
     unsigned char aspect_width, aspect_height;
     bool local_override;
+    bool local_connected,local_mouse_override,input_failed;
+    unsigned char connected_slots;
+    RNetSyncMode mode;
+    const char* recording_path;
     bool local_mouse_enabled;
     bool input_playback; /* Gameplay Diagnostics session playback supplies every seat */
     /* Online: the launcher keeps the lobby's ICE links and carries the match
@@ -57,7 +63,7 @@ int gcn_netplay_ready(GcnNetplay*);
 int gcn_netplay_admit(GcnNetplay*);
 void gcn_netplay_advance(GcnNetplay*);
 void gcn_netplay_wait(GcnNetplay*);
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
 bool gcn_netplay_pump(GcnNetplay*);
 #endif
 

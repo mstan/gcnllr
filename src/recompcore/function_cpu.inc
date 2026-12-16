@@ -27,7 +27,11 @@ static bool keyboard_mouse_source(DrNativeCpu* native,u32 port,u32 consume,
     if(gcn_netplay_active(net)) {
         // Arm the selected local device from gameplay, then consume only the
         // input published for this simulation tick, including for the owner.
-        if(!net->input_playback && port==net->ports[net->local_slot] && !net->local_override) {
+        if(!net->input_playback && port==net->ports[net->local_slot] && !net->local_override
+#ifdef GCNLLR_RECOMP_LOCAL
+           && !m->replaying
+#endif
+           ) {
             GcnllrKeyboardMouseInput local;
             gcnllr_native_gx_keyboard_mouse(0,consume & (GCNLLR_MOUSE_NO_ACTIVATE |
                                            GCNLLR_MOUSE_COMBAT | GCNLLR_MOUSE_MORPH_BALL),&local);
@@ -251,6 +255,9 @@ static u32 function_run_native(GcnNativeMachine* m,u32 pc) {
 
 #include "function_floating.inc"
 #include "function_threads.inc"
+#ifdef GCNLLR_GAME_STATE
+#include "function_state.inc"
+#endif
 
 static bool function_code_matches(GcnNativeMachine* m, u32 offset, u32 size, u64 expected) {
     const u8* bytes=function_ram(m,offset,size);
@@ -565,17 +572,38 @@ static void function_deliver_interrupt(DrNativeCpu* native, u32 pc) {
     native->frame=interrupted_frame;
 }
 
+#if defined(GCNLLR_NATIVE_DEBUG) || defined(GCNLLR_GAME_STATE)
+static void function_sync_cpu(DrNativeCpu* native) {
+    GcnNativeMachine* m=native->host;
+    function_publish_state(native,m->cpu->pc);
+}
+#endif
 #ifdef GCNLLR_NATIVE_DEBUG
 static void function_debug_pump(DrNativeCpu* native) {
     GcnNativeMachine* m=native->host;
-    function_publish_state(native,m->cpu->pc);
+    function_sync_cpu(native);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEBUG);
     gcn_native_debug_pump(m->debug);
+#ifdef GCNLLR_GAME_STATE
+    // Pause at the next input boundary, where every guest stack is parked.
+    // Device service callbacks may receive requests but cannot own snapshots.
+    if(m->function_fibers &&
+       gcn_native_fibers_current(m->function_fibers)!=gcn_native_fibers_root(m->function_fibers)) {
+        gcn_frame_phase(&m->frame_cost,previous);
+        if(gcn_native_debug_quit(m->debug)){m->quit=true;function_leave(m);}
+        return;
+    }
+#endif
     if(gcn_native_debug_paused(m->debug) && !gcn_native_audio_host_pause()) {
         m->failed=true;
         function_leave(m);
     }
     while(gcn_native_debug_paused(m->debug) && !gcn_native_debug_quit(m->debug)) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+        // A paused simulation still owns a live connection. Do not sample or
+        // admit guest inputs here; only service the existing packet session.
+        if(m->netplay.session)rnet_session_pump(m->netplay.session);
+#endif
         gcn_native_debug_idle();
         gcn_native_debug_pump(m->debug);
     }
@@ -782,6 +810,54 @@ void dr_native_netplay_scoreboard_split(DrNativeCpu* native,float split,float sh
 }
 #endif
 
+#ifdef GCNLLR_RECOMP_LOCAL
+/* Run input admission on the host controller. Every native guest continuation,
+ * including the SDK's initial/root thread, is parked on an owned fiber here. */
+static void function_input_admit(GcnNativeMachine* m) {
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(gcn_netplay_active(&m->netplay)) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        // Finish measured simulation before a deliberate host/debug pause.
+        // Service controls at every owned boundary, including unstalled play.
+        if(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4 &&
+           !function_local_complete(m)) {m->failed=true;return;}
+#endif
+        netplay_pump_host(m);
+    }
+#endif
+#ifdef GCNLLR_NATIVE_DEBUG
+    if(m->function_replay) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(!(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4))
+#endif
+        debug_replay_tick(m);
+    }
+    if(m->debug && (gcn_native_debug_paused(m->debug) || gcn_native_debug_quit(m->debug))) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        function_local_dirty(m);
+#endif
+        function_debug_pump(&m->function_cpu);
+    }
+#endif
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(gcn_netplay_active(&m->netplay)) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(m->netplay.mode==RNET_SYNC_LOCAL_V4 && m->netplay.session) {
+            if(!function_local_admit(m))m->failed=true;
+        } else
+#endif
+        netplay_pads(m);
+    }
+#endif
+}
+
+static void function_park_input(GcnNativeMachine* m) {
+    m->function_input_boundary=true;
+    if(!gcn_native_fiber_switch_to(m->function_fibers,gcn_native_fibers_root(m->function_fibers)))
+        m->failed=true;
+    if(m->failed || m->quit)function_leave(m);
+}
+#endif
 static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
 #ifdef GCNLLR_NETPLAY_OVERLAY_ENTRY
@@ -804,6 +880,16 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
     }
 #endif
     if(pc!=dr_native_dol_observed_entry)return;
+#ifdef GCNLLR_RECOMP_LOCAL
+#ifndef GCNLLR_NETPLAY_FIELD_INPUT
+    if(m->function_controlled) {
+        m->cpu->pc=pc;
+        function_clock_commit(m,NATIVE_TIME_REPLAY);
+        function_park_input(m);
+        return;
+    }
+#endif
+#endif
 #ifdef GCNLLR_NATIVE_DEBUG
     if(m->function_replay) {
         debug_replay_tick(m);
@@ -825,6 +911,7 @@ static void function_observe_entry(DrNativeCpu* native,u32 pc) {
          * callbacks, so peer waits can service the window and debugger. */
         netplay_pads(m);
         if(m->failed || m->quit)function_leave(m);
+        return;
     }
 #endif
 }
@@ -847,6 +934,12 @@ static void function_service(DrNativeCpu* native, u32 pc) {
     ++m->function_services;++m->function_service_serial;
     m->cpu->pc=pc;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
+#if defined(GCNLLR_RECOMP_LOCAL) && defined(GCNLLR_NETPLAY_FIELD_INPUT)
+    if(m->function_controlled && m->input_due && !m->domains.active && !m->scheduler.servicing) {
+        m->input_due=false;
+        function_park_input(m);
+    }
+#endif
     if((m->cpu->msr&PPC_MSR_EE) && (m->clock_registers.decrementer_pending ||
            dol_interrupts_external_pending(&m->interrupts)))
         function_deliver_interrupt(native,pc);
@@ -1058,6 +1151,12 @@ static u32 function_system(DrNativeCpu* native, u32 pc, DrNativeSystemOp operati
     const bool in_horizon=native->work<native->deadline;
     const bool timebase_read=(operation==DR_NATIVE_TB_READ || operation==DR_NATIVE_SPR_READ)
         && (selector==268u || selector==269u);
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->function_timing_probe && timebase_read && selector==268u)fprintf(stderr,"[netplay-time-read] replay=%u pc=%08x lr=%08x work=%llu committed=%llu deadline=%llu cycles=%llu tb=%llu remainder=%u\n",
+        (u32)m->replaying,pc,native->lr,(unsigned long long)native->work,(unsigned long long)m->function_work,
+        (unsigned long long)native->deadline,(unsigned long long)m->clock.absolute_cycles,
+        (unsigned long long)m->cpu->timebase,(unsigned)m->clock_registers.remainder);
+#endif
     if(timebase_read && in_horizon) {
         const u64 delta=native->work-m->function_work;
         const u64 timebase=m->cpu->timebase+delta/12u+(delta%12u+m->clock_registers.remainder)/12u;
@@ -1275,6 +1374,34 @@ static bool function_can_enter(GcnNativeMachine* m) {
     return function_native_at(m,m->cpu->pc,NULL)!=NULL;
 }
 
+#ifdef GCNLLR_RECOMP_LOCAL
+static void function_main_entry(void* user) {
+    GcnNativeThread* root=user;
+    GcnNativeMachine* m=root->machine;
+    if(setjmp(root->exit)==0) {
+        (void)setjmp(m->function_restart);
+        const u32 end=function_run_native(m,m->cpu->pc);
+        function_clock_commit(m,NATIVE_TIME_SHUTDOWN);
+        function_publish_state(&m->function_cpu,end);
+    }
+    m->function_done=true;
+}
+/* Resume exactly one owned continuation to the next input boundary. Input
+ * admission remains with the caller, including before-match qualification. */
+static bool function_step_boundary(GcnNativeMachine* m) {
+    if(!gcn_native_fiber_switch_to(m->function_fibers,m->function_thread->fiber)) {
+        m->failed=true;return false;
+    }
+    if(m->function_done)return false;
+    if(!m->function_input_boundary) {
+        fprintf(stderr,"[system-function-native] unexpected controller return\n");
+        m->failed=true;return false;
+    }
+    m->function_input_boundary=false;
+    return true;
+}
+
+#endif
 static bool function_cpu_run(GcnNativeMachine* m) {
     if(!m->function_entries) {
     const u32 base=0x80000000u;
@@ -1398,15 +1525,36 @@ static bool function_cpu_run(GcnNativeMachine* m) {
             m->cpu->pc,(unsigned long long)m->function_entries_run);
     const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_GUEST);
     if(setjmp(m->function_exit)==0) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(m->netplay.session && m->netplay.mode==RNET_SYNC_LOCAL_V4) {
+            if(!function_threads_open(m,function_main_entry))m->failed=true;
+            while(!m->failed && !m->quit && !m->function_done) {
+                if(!function_step_boundary(m))break;
+                function_input_admit(m);
+            }
+        } else
+#endif
+        {
         /* A restart of the root fiber re-enters here with the guest state
          * already published in the native bank and m->cpu->pc. */
         (void)setjmp(m->function_restart);
         const u32 end=function_run_native(m,m->cpu->pc);
         function_clock_commit(m,NATIVE_TIME_SHUTDOWN);
         function_publish_state(&m->function_cpu,end);
+        }
     }
     gcn_frame_phase(&m->frame_cost,previous);
     m->function_running=false;
+#ifdef GCNLLR_RECOMP_LOCAL
+    function_local_close(m);
+#endif
+#ifdef GCNLLR_GAME_STATE
+    for(unsigned i=0;i<4;++i) {
+        function_machine_checkpoint_close(m->function_snapshots[i]);m->function_snapshots[i]=NULL;
+    }
+    gcn_memory_image_release(m->last_mem1_image);m->last_mem1_image=NULL;
+    gcn_memory_image_release(m->last_aram_image);m->last_aram_image=NULL;
+#endif
     function_threads_close(m);
     m->function_interrupt=NULL;
     m->function_cpu.frame=NULL;

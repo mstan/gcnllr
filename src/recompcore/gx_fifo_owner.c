@@ -6,6 +6,34 @@
 
 enum { PAGE_SHIFT=12 };
 
+void gcn_gx_fifo_owner_release(GcnGxFifoOwner* fifo) {
+    free(fifo->storage);free(fifo->locations);free(fifo->slots);free(fifo->page_counts);
+    *fifo=(GcnGxFifoOwner){0};
+}
+bool gcn_gx_fifo_owner_clone(GcnGxFifoOwner* out,const GcnGxFifoOwner* from) {
+    if(!out || !from || out->storage)return false;
+    if(!from->storage){*out=*from;return true;}
+    const uint32_t pages=((from->start+from->size-1u)>>PAGE_SHIFT)-(from->start>>PAGE_SHIFT)+1u;
+    GcnGxFifoOwner copy=*from;
+    copy.storage=malloc(copy.capacity);
+    copy.locations=malloc((size_t)(copy.size/GCN_GX_FIFO_BLOCK)*sizeof(*copy.locations));
+    copy.slots=malloc((size_t)(copy.capacity/GCN_GX_FIFO_BLOCK)*sizeof(*copy.slots));
+    copy.page_counts=malloc(pages);
+    if(!copy.storage || !copy.locations || !copy.slots || !copy.page_counts) {
+        gcn_gx_fifo_owner_release(&copy);return false;
+    }
+    memcpy(copy.storage,from->storage,copy.capacity);
+    memcpy(copy.locations,from->locations,(size_t)(copy.size/GCN_GX_FIFO_BLOCK)*sizeof(*copy.locations));
+    memcpy(copy.slots,from->slots,(size_t)(copy.capacity/GCN_GX_FIFO_BLOCK)*sizeof(*copy.slots));
+    memcpy(copy.page_counts,from->page_counts,pages);*out=copy;return true;
+}
+void gcn_gx_fifo_owner_restore_flags(const GcnGxFifoOwner* fifo,uint8_t* flags) {
+    if(!fifo->storage)return;
+    const uint32_t first=fifo->start>>PAGE_SHIFT,last=(fifo->start+fifo->size-1u)>>PAGE_SHIFT;
+    for(uint32_t p=first;p<=last;++p)
+        flags[p]=(uint8_t)((flags[p]&~GCN_GX_FIFO_PAGE_FLAG)|(fifo->page_counts[p-first]?GCN_GX_FIFO_PAGE_FLAG:0u));
+}
+
 bool gcn_gx_fifo_owner_open(GcnGxFifoOwner* fifo,uint32_t start,uint32_t end,uint32_t first) {
     if(fifo->storage || end>=UINT32_MAX-GCN_GX_FIFO_BLOCK*2u || start>end ||
        first<start || first>end || ((start|end|first)&(GCN_GX_FIFO_BLOCK-1u)))return false;
@@ -84,7 +112,6 @@ uint32_t gcn_gx_fifo_owner_observe(GcnGxFifoOwner* fifo,uint8_t* mem,uint8_t* fl
 
 uint32_t gcn_gx_fifo_owner_close(GcnGxFifoOwner* fifo,uint8_t* mem,uint8_t* flags) {
     const uint32_t observed=gcn_gx_fifo_owner_observe(fifo,mem,flags,fifo->start,fifo->size);
-    free(fifo->storage);free(fifo->locations);free(fifo->slots);free(fifo->page_counts);
-    *fifo=(GcnGxFifoOwner){0};
+    gcn_gx_fifo_owner_release(fifo);
     return observed;
 }

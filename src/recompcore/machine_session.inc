@@ -102,6 +102,9 @@ static bool admit_pads(GcnNativeMachine* m,char tick,GcnSessionInput* input) {
     }
 #endif
     if(gcn_session_active() &&
+#ifdef GCNLLR_RECOMP_LOCAL
+       !m->replaying &&
+#endif
        !gcn_session_admit(tick,gcn_vi_get_field_count(),m->clock.absolute_cycles,input))
         session_stop_machine(m);
     bool ok=true;

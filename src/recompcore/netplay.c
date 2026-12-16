@@ -41,6 +41,15 @@ static float get_float(const rnet_u8* bytes) {
 
 static void sample_local(rnet_u32 tick,RNetInputSample* sample,void* context) {
     const GcnNetplay* net=context;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(net->mode==RNET_SYNC_LOCAL_V4) {
+        memset(sample,0,sizeof(*sample));
+        sample->tick=tick;sample->valid=1;sample->size=GCN_NETPLAY_ROW_BYTES;
+        if(!gcn_netplay_row_pack(sample->bytes,&net->local_pad,net->local_connected,
+                               &net->local_mouse,net->local_mouse_enabled))net->input_failed=true;
+        return;
+    }
+#endif
     const GcnllrPad* pad=&net->local_pad;
     sample->tick=tick;
     sample->valid=1;
@@ -162,12 +171,30 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
     config.slot_count=net->count;
     config.local_slot=net->local_slot;
     config.input_delay=(rnet_u8)delay;
+#ifdef GCNLLR_RECOMP_LOCAL
+    config.input_delay=2;
+#endif
     config.session_id=id;
     const RNetHostVTable host={.sample_local=sample_local,.publish=publish,.ctx=net};
     const RNetProfileCaps caps=execution_capabilities();
     net->session=rnet_session_create(&config,&host);
     if(!net->session)return false;
-    if(rnet_session_profiles_begin(net->session,identity ? identity : 1,&caps)) {
+    int profile_result;
+#ifdef GCNLLR_RECOMP_LOCAL
+    net->mode=RNET_SYNC_LOCAL_V4;
+    rnet_u8 digest[32]={0};
+    if(identity_length==64)for(unsigned i=0;i<32;i++) {
+        unsigned byte;
+        if(sscanf(args[6]+2*i,"%2x",&byte)!=1)goto failed;
+        digest[i]=(rnet_u8)byte;
+    }
+    identity=(identity^GCN_NETPLAY_ROW_VERSION)*16777619u;
+    profile_result=rnet_experiment_profiles_begin_full(net->session,identity ? identity : 1,&caps,
+                                                       net->mode,identity_length==64?digest:NULL);
+#else
+    profile_result=rnet_session_profiles_begin(net->session,identity ? identity : 1,&caps);
+#endif
+    if(profile_result) {
         fprintf(stderr,"[netplay] simulation profile registration failed\n");
         goto failed;
     }
@@ -188,7 +215,7 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         }
         const RNetPacketTransport transport=rnet_packet_pipe_transport(net->pipe);
         opened=rnet_session_start_external(net->session,&transport);
-        if(!opened) {
+        if(!opened && net->mode!=RNET_SYNC_LOCAL_V4) {
             net->driver=rnet_driver_start(net->session,1);
             if(!net->driver) {
                 fprintf(stderr,"[netplay] could not start match network thread\n");
@@ -207,6 +234,10 @@ bool gcn_netplay_open(GcnNetplay* net,const char* const args[7],bool blank_card,
         goto failed;
     }
 
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(!rnet_local_enable_packet_worker(net->session))goto failed;
+    fprintf(stderr,"[netplay] local rollback enabled, input lead=2 fields\n");
+#endif
     fprintf(stderr,"[netplay] seat=%u port=%u players=%u input-delay=%u\n",
             net->local_slot+1,net->ports[slot]+1,net->count,config.input_delay);
     if(blank_card)fprintf(stderr,"[netplay] Slot A: formatted volatile 251-block card\n");
@@ -365,7 +396,7 @@ void gcn_netplay_wait(GcnNetplay* net) {
     else rnet_session_wait_recv(net->session,2);
 }
 
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
 bool gcn_netplay_pump(GcnNetplay* net) {
     if(!net->driver)rnet_session_pump(net->session);
     RNetDriverStatus st=snapshot(net);

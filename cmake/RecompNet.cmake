@@ -21,7 +21,7 @@ function(gcnllr_add_recomp_net)
     include(FetchContent)
     FetchContent_Declare(gcnllr_recomp_net
       GIT_REPOSITORY https://github.com/RetroPortingToolKit/recomp-net.git
-      GIT_TAG ee93f6d3471ff54779bf7dc3ba4951d5ac9e4e52)
+      GIT_TAG f9d3403131c14bf64cb2ed0cd40b3ea1e84c84d1)
     FetchContent_MakeAvailable(gcnllr_recomp_net)
   endif()
   # libjuice logs with __FILE__: without a prefix map every player executable

@@ -16,6 +16,11 @@ typedef struct {
 } GcnGxFifoOwner;
 
 bool gcn_gx_fifo_owner_open(GcnGxFifoOwner*,uint32_t start,uint32_t end,uint32_t first);
+/* Clone the owned storage/indexes at a quiescent machine boundary. The
+ * destination must be empty. Does not touch RAM or publish page flags. */
+bool gcn_gx_fifo_owner_clone(GcnGxFifoOwner*,const GcnGxFifoOwner*);
+void gcn_gx_fifo_owner_release(GcnGxFifoOwner*);
+void gcn_gx_fifo_owner_restore_flags(const GcnGxFifoOwner*,uint8_t* page_flags);
 uint32_t gcn_gx_fifo_owner_close(GcnGxFifoOwner*,uint8_t* memory,uint8_t* page_flags);
 bool gcn_gx_fifo_owner_matches(const GcnGxFifoOwner*,uint32_t start,uint32_t end);
 bool gcn_gx_fifo_owner_contiguous(const GcnGxFifoOwner*);

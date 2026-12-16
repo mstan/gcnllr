@@ -27,6 +27,16 @@ struct GcnNativeRel {
      * caller-owned, but the descriptor must live as long as this tracker. */
     GcnNativeRelCatalog owned_catalog;
 };
+struct GcnNativeRelCheckpoint {
+    const GcnNativeRel* owner;
+    Binding bindings[MAX_SECTIONS];
+};
+GcnNativeRelCheckpoint* gcn_native_rel_capture(GcnNativeRel* r) {
+    if(!r || r->failed)return NULL;
+    GcnNativeRelCheckpoint* saved=malloc(sizeof(*saved));
+    if(saved){saved->owner=r;memcpy(saved->bindings,r->bindings,sizeof(saved->bindings));}
+    return saved;
+}
 static bool range(const CPUState* c,u32 p,u32 n) {
     return p>=0x80000000u && p-0x80000000u<c->ram_size && n<=c->ram_size-(p-0x80000000u);
 }
@@ -180,6 +190,18 @@ bool gcn_native_rel_prepare_write(GcnNativeRel* r,u32 address,u32 size) {
     }
     return true;
 }
+bool gcn_native_rel_restore(GcnNativeRel* r,const GcnNativeRelCheckpoint* saved) {
+    if(!r || !saved || saved->owner!=r || r->failed ||
+       !gcn_native_rel_prepare_write(r,0x80000000u,r->cpu->ram_size))return false;
+    memcpy(r->bindings,saved->bindings,sizeof(r->bindings));
+    memset(r->owners,0,sizeof(r->owners));memset(r->occupied,0,sizeof(r->occupied));
+    for(u32 i=0;i<r->catalog->count;++i) {
+        r->bindings[i].metadata_valid=false;
+        index_binding(r,i,true);
+    }
+    return true;
+}
+void gcn_native_rel_checkpoint_close(GcnNativeRelCheckpoint* saved){free(saved);}
 bool gcn_native_rel_resolve(void* user,CPUState* c,u32 address,u32* canonical,u32* bias) {
     GcnNativeRel* r=user;if(!r || r->failed || c!=r->cpu || !canonical || !bias || (address&3u) || !range(c,address,4))return false;
     const u32 p=(address-0x80000000u)/4096u;int found=-1;

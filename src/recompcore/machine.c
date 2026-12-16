@@ -56,6 +56,7 @@
 #endif
 #ifdef GCNLLR_GAME_STATE
 #include "save_state.h"
+#include "gcnllr/memory_image.h"
 enum {GCN_CHECKPOINT_BUILD_ID_SIZE=32};
 extern const GcnllrNativeGxCheckpointApi* gcnllr_native_gx_get_checkpoint_api(u32 abi);
 #endif
@@ -64,8 +65,13 @@ extern const GcnllrNativeGxCheckpointApi* gcnllr_native_gx_get_checkpoint_api(u3
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
 #include "recomp_net/rb_driver.h"
-#include <xxhash.h>
 typedef struct GcnRollback GcnRollback;
+#endif
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+#include <xxhash.h>
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+typedef struct GcnFunctionLocal GcnFunctionLocal;
 #endif
 #ifndef GCNLLR_PROTECTED_XFB_MEMORY
 #define GCNLLR_PROTECTED_XFB_MEMORY 0
@@ -80,6 +86,8 @@ typedef enum {
     NATIVE_TIME_SERVICE, NATIVE_TIME_READ, NATIVE_TIME_WRITE, NATIVE_TIME_GATHER,
     NATIVE_TIME_SYSTEM, NATIVE_TIME_REPLAY, NATIVE_TIME_SHUTDOWN, NATIVE_TIME_COUNT,
 } GcnNativeTimeOrigin;
+typedef struct GcnFunctionCheckpoint GcnFunctionCheckpoint;
+typedef struct GcnFunctionMachineCheckpoint GcnFunctionMachineCheckpoint;
 #endif
 
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
@@ -121,6 +129,8 @@ typedef struct GcnNativeMachine {
 #endif
     GcnllrNativeGxStatus host_graphics;
     GcnFrameCostRing frame_cost;
+    // Host work-clock offset. Never part of a rewindable machine checkpoint.
+    u64 presentation_wait_ticks;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     DrNativeCpu function_cpu;
     GcnNativeAddressSpace function_memory;
@@ -132,8 +142,28 @@ typedef struct GcnNativeMachine {
     struct GcnNativeThread* function_root;
     struct GcnNativeThread* function_threads;
     struct GcnNativeThread* function_retired;
+    struct GcnNativeThread* function_allocations;
     GcnNativeFibers* function_fibers;
     u64 function_switches,function_entries_run;
+    bool function_input_boundary;
+    bool function_done;
+    bool function_controlled;
+#ifdef GCNLLR_GAME_STATE
+    GcnFunctionMachineCheckpoint* function_snapshots[4];
+    GcnMemoryImage* last_mem1_image;
+    GcnMemoryImage* last_aram_image;
+    bool snapshot_watch_decided,snapshot_watch;
+    GcnMemoryWatch* aram_watch;
+    u32 aram_watch_prefix;
+    u8 aram_snapshot_dirty[ARAM_SIZE/4096];
+    u8 snapshot_dirty[GCN_NATIVE_MEMORY_PAGE_COUNT];
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+    GcnFunctionLocal* function_local;
+    bool function_timing_probe;
+#endif
+    bool input_due;
+    u64 function_sdk_calls[5];
     u64 function_resume_events[GCN_RESUME_EVENT_COUNT];
     u64 function_resume_serial,function_resume_started;
     u64 function_resume_samples,function_resume_ticks;
@@ -188,6 +218,8 @@ typedef struct GcnNativeMachine {
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
     GcnRollback* rollback;
+#endif
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
     bool replaying;
 #endif
     GcnNativeAudio* native_audio;
@@ -249,7 +281,28 @@ typedef struct GcnNativeMachine {
 } GcnNativeMachine;
 _Static_assert(offsetof(GcnNativeMachine,ppc_native_instructions)==0,"Generated native retirement counter must be the first host member");
 static GcnNativeMachine machine;
+#if defined(GCNLLR_GAME_STATE) && defined(GCNLLR_FUNCTION_NATIVE_CPU)
+static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine*);
+static const DrNativeCpu* function_checkpoint_registers(const GcnFunctionCheckpoint*,u64* work);
+static void function_sync_cpu(DrNativeCpu*);
+static bool function_checkpoint_restore(GcnNativeMachine*,const GcnFunctionCheckpoint*);
+static void function_checkpoint_close(GcnFunctionCheckpoint*);
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+static bool function_step_boundary(GcnNativeMachine*);
+static bool function_local_admit(GcnNativeMachine*);
+static bool function_local_complete(GcnNativeMachine*);
+static void function_local_dirty(GcnNativeMachine*);
+static void function_local_close(GcnNativeMachine*);
+static void function_local_debug(GcnNativeMachine*,GcnNativeDebugState*);
+#endif
 static bool services_observe(GcnNativeMachine*,u32);
+#ifdef GCNLLR_NATIVE_DEBUG
+static void debug_replay_tick(void* user);
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+static void function_debug_pump(DrNativeCpu*);
+#endif
+#endif
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
     if(gcn_native_graphics_prepare_memory(&m->graphics,offset,size,writing))return true;
@@ -287,6 +340,9 @@ static bool image_writing(void* user,u32 address,u32 size) {
 }
 static bool dma_memory_written(void* user,u32 offset,u32 size) {
     GcnNativeMachine* m=user;CPUState* cpu=m->cpu;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(size)function_local_dirty(m);
+#endif
     if(!cpu || offset>cpu->ram_size || size>cpu->ram_size-offset ||
        !gcn_memory_watch_prepare_write(m->memory_watch,offset,size)) {
         m->failed=true;if(cpu)cpu->exception|=PPC_EXC_PROGRAM;return false;
@@ -518,6 +574,12 @@ static void machine_cpu_free(GcnNativeMachine* m) {
         cpu_free(m->cpu);
     }
     m->cpu=NULL;
+#if defined(GCNLLR_FUNCTION_NATIVE_CPU) && defined(GCNLLR_GAME_STATE)
+    if(!gcn_memory_watch_close(m->aram_watch)) {
+        fprintf(stderr,"[system-snapshot-memory] ARAM protection restoration failed\n");m->failed=true;return;
+    }
+    m->aram_watch=NULL;
+#endif
     if(m->aram_live) {aram_free();m->aram_live=false;}
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     gcn_native_audio_host_stop();
@@ -608,7 +670,15 @@ static void apply_host_pads(GcnNativeMachine* m) {
 #ifdef GCNLLR_NETPLAY_FIELD_INPUT
         // Linked input is consumed by the handhelds every field, even
         // while the title is not polling GameCube controllers.
-        if(m->title_entered && !m->failed && !m->quit)netplay_pads(m);
+        if(m->title_entered && !m->failed && !m->quit) {
+#ifdef GCNLLR_RECOMP_LOCAL
+            if(m->netplay.mode==RNET_SYNC_LOCAL_V4 && m->netplay.session) {
+                m->input_due=true;
+                return;
+            }
+#endif
+            netplay_pads(m);
+        }
 #endif
         return;
     }
@@ -650,9 +720,11 @@ static bool netplay_wait_for_start(GcnNativeMachine* m) {
 
 static void netplay_sample_host(GcnNativeMachine* m) {
     GcnNetplay* net=&m->netplay;
+    net->local_connected=true;
     net->local_mouse_enabled=false;
     if(!net->local_override) {
         GcnllrGameCubeInput input;
+        net->local_connected=false;
         net->local_pad=gcn_netplay_neutral_pad();
         /* Hidden scenarios sample only our own port. Remote controls must
          * still arrive through the ordinary session and admission path. */
@@ -673,8 +745,9 @@ static void netplay_sample_host(GcnNativeMachine* m) {
         }
         if(gcnllr_native_gx_gamecube_input(GCNLLR_GAMECUBE_INPUT_ABI,&input) &&
            (input.connected&1u)) {
+            net->local_connected=true;
             net->local_pad=input.ports[0];
-            net->local_mouse_enabled=gcnllr_native_gx_keyboard_mouse(0,
+            if(!net->local_mouse_override)net->local_mouse_enabled=gcnllr_native_gx_keyboard_mouse(0,
                 GCNLLR_MOUSE_TAKE_AIM|GCNLLR_MOUSE_TAKE_VISOR|GCNLLR_MOUSE_NO_ACTIVATE,
                 &net->local_mouse)!=0;
         }
@@ -720,7 +793,7 @@ static void si_poll(void* user, u32 halfline, int field) {
 }
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
 static bool update_pixel_aspect(GcnNativeMachine* m,u32 scanout_width,u32 scanout_height) {
-#ifdef GCNLLR_RECOMP_ROLLBACK
+#ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay))return true;
 #endif
     if(!m->pixel_aspect_address || !m->title_entered || !scanout_width || !scanout_height)return true;
@@ -977,6 +1050,9 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
     }
     u32 address,width,height,stride;
     if (gcn_vi_xfb_info(&address,&width,&height,&stride) && field_scanout_visible(m)) {
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(m->replaying)return;
+#endif
 #if defined(GCNLLR_RECOMP_NETPLAY) && !defined(GCNLLR_NETPLAY_FIELD_INPUT)
         if(gcn_netplay_active(&m->netplay)) {
             const GcnNetplayView view=gcn_vi_get_field_count()-m->netplay_view_field<=3u
@@ -999,6 +1075,9 @@ static void present_field(GcnNativeMachine* m,u64 native_ns,bool retrace) {
                 (unsigned long long)gcn_vi_get_field_count());
         }
     }
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+    if(m->replaying)return;
+#endif
     m->graphics.renderer->status(&m->host_graphics);
     if (m->host_graphics.failed) m->failed=true;
     m->quit |= m->host_graphics.quit;
@@ -1017,6 +1096,12 @@ static void scanout_observed(GcnNativeMachine* m) {
 
 static void scanout_present(void* user) {
     GcnNativeMachine* m=user;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->replaying) {
+        if(!gcn_native_graphics_service_display(&m->graphics))m->failed=true;
+        scanout_observed(m);return;
+    }
+#endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
     // Replayed fields are guest scanouts too; only host presentation stops.
     if(m->replaying) {scanout_observed(m);return;}
@@ -1041,8 +1126,17 @@ static void begin_title_presentation(GcnNativeMachine* m) {
 
 static void field_present(void* user,double seconds) {
     GcnNativeMachine* m=user;
-#ifdef GCNLLR_RECOMP_ROLLBACK
-    if(m->replaying)return;
+#if defined(GCNLLR_RECOMP_ROLLBACK) || defined(GCNLLR_RECOMP_LOCAL)
+    if(m->replaying) {
+        field_service(m);
+#ifdef GCNLLR_GBA_LINK
+        if(m->handhelds && !m->failed && !m->quit)handheld_field(m);
+#endif
+#ifdef GCNLLR_NETPLAY_FIELD_INPUT
+        m->input_due=true;
+#endif
+        return;
+    }
 #endif
     gcn_hitch_context(gcn_vi_get_field_count(),m->host_graphics.presents);
     u32 edge_address,edge_width,edge_height,edge_stride;
@@ -1053,7 +1147,13 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     if(m->graphics.renderer && !m->failed && !m->quit && (!m->skip_bios || m->title_entered)) {
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_PACING);
+#ifdef GCNLLR_RECOMP_LOCAL
+        const u64 wait_begin=gcn_frame_now();
+#endif
         gcn_native_wait_presentation(seconds);
+#ifdef GCNLLR_RECOMP_LOCAL
+        m->presentation_wait_ticks+=gcn_frame_now()-wait_begin;
+#endif
         gcn_frame_phase(&m->frame_cost,GCN_FRAME_PRESENT);
     }
 #endif
@@ -1161,6 +1261,9 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
 #ifdef GCNLLR_RECOMP_ROLLBACK
     rollback_debug(m,s);
 #endif
+#ifdef GCNLLR_RECOMP_LOCAL
+    function_local_debug(m,s);
+#endif
     s->disc_reads=m->peripherals.disc_reads;
     s->last_disc_offset=m->peripherals.last_disc_offset;s->last_disc_size=m->peripherals.last_disc_size;
     for (u32 port=0;port<GCN_SI_CHANNELS;port++)
@@ -1182,6 +1285,7 @@ static void debug_state(void* user,GcnNativeDebugState* s) {
     s->vi_interrupts=m->vi_interrupts;s->external_interrupts=m->external_interrupts;s->last_interrupt=m->last_interrupt;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     memcpy(s->native_resume,m->function_resume_events,sizeof(s->native_resume));
+    memcpy(s->native_sdk_calls,m->function_sdk_calls,sizeof(s->native_sdk_calls));
 #endif
     s->pe_finish_signals=m->graphics.finish_signals;s->pe_finish_interrupts=m->pe_finish_interrupts;
     GcnNativeAudioStats a=gcn_native_audio_stats(m->native_audio);
@@ -1202,6 +1306,7 @@ static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(gcn_netplay_active(&m->netplay)) {
         m->netplay.local_override=enabled;
+        m->netplay.local_connected=enabled;
         m->netplay.local_pad=enabled ? *pad:gcn_netplay_neutral_pad();
         return;
     }
@@ -1221,7 +1326,13 @@ static void debug_input(void* user,const GcnllrPad* pad,bool enabled) {
 static bool debug_keyboard_mouse(void* user,u32 port,const GcnllrKeyboardMouseInput* input) {
     GcnNativeMachine* m=user;
 #ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&m->netplay))return false;
+    if(gcn_netplay_active(&m->netplay)) {
+        if(port!=m->netplay.ports[m->netplay.local_slot])return false;
+        m->netplay.local_mouse_override=input!=NULL;
+        m->netplay.local_mouse_enabled=input!=NULL;
+        m->netplay.local_mouse=input ? *input:(GcnllrKeyboardMouseInput){0};
+        return true;
+    }
 #endif
     if(port >= 4)return false;
     const u32 bit=1u<<port;
@@ -1241,6 +1352,7 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     if(gcn_netplay_active(&m->netplay)) {
         if(port!=m->netplay.ports[m->netplay.local_slot])return false;
         m->netplay.local_override=pad!=NULL;
+        m->netplay.local_connected=connected && pad;
         m->netplay.local_pad=pad && connected ? *pad:gcn_netplay_neutral_pad();
         return true;
     }
@@ -1260,6 +1372,12 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
 }
 #ifdef GCNLLR_GAME_STATE
 #include "machine_state.inc"
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+#include "function_machine_state.inc"
+#ifdef GCNLLR_RECOMP_LOCAL
+#include "function_local_rollback.inc"
+#endif
+#else
 #ifdef GCNLLR_RECOMP_ROLLBACK
 #include "machine_rollback.inc"
 #endif
@@ -1295,9 +1413,6 @@ static bool debug_state_file(void* user,const char* path,bool load) {
     return saved;
 }
 #endif
-static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
-#ifdef GCNLLR_RECOMP_NETPLAY
-    if(gcn_netplay_active(&((GcnNativeMachine*)user)->netplay))return false;
 #endif
     /* The write proceeds; a recording cannot place it at a guest position. */
     session_intervention("development guest RAM write");
@@ -1979,6 +2094,9 @@ int main(int argc, char** argv) {
     machine.skip_bios=play && !show_bios;
     if(play)fprintf(stderr,"[system-boot] BIOS presentation %s\n",machine.skip_bios ? "skipped":"enabled");
 #ifdef GCNLLR_GAME_STATE
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    if(start_state) {fprintf(stderr,"[system-native] native continuations require same-process snapshots\n");return 2;}
+#endif
     if(start_state && !checkpoint_id)return 2;
     if(checkpoint_id) {
         const size_t digits=2u*sizeof(machine.checkpoint_build);
@@ -2238,6 +2356,12 @@ int main(int argc, char** argv) {
 #ifndef GCNLLR_SOFTWARE_GRAPHICS
         // This executable owns provider selection; the shared graphics library
         // is deliberately compiled without a native-renderer selection macro.
+#ifdef GCNLLR_RECOMP_LOCAL
+        if(netplay_args[0] && !session.replay) {
+            extern int gcnllr_native_gx_request_rollback(u32);
+            if(!gcnllr_native_gx_request_rollback(GCNLLR_NATIVE_GX_ROLLBACK_ABI))return 2;
+        }
+#endif
         gcnllr_native_gx_set_hitch_sink(gcn_hitch_record,gcn_hitch_count);
 #endif
         if (!gcn_native_graphics_start(&machine.graphics,gcnllr_native_gx_get_api(GCNLLR_NATIVE_GX_ABI),data,cache,hidden)) {
@@ -2382,7 +2506,7 @@ int main(int argc, char** argv) {
 #endif
     ,&machine)){fprintf(stderr,"[system-native] required firmware execution module is unavailable\n");machine.failed=true;}
 #endif
-#ifdef GCNLLR_GAME_STATE
+#if defined(GCNLLR_GAME_STATE) && !defined(GCNLLR_FUNCTION_NATIVE_CPU)
     if(start_state && !machine.failed &&
        !machine_load_checkpoint(&machine,gcnllr_native_gx_get_checkpoint_api(GCNLLR_NATIVE_GX_CHECKPOINT_ABI),start_state,true)) {
         fprintf(stderr,"[system-native] startup checkpoint could not be loaded\n");
@@ -2397,10 +2521,17 @@ int main(int argc, char** argv) {
         dc.keyboard_mouse=debug_keyboard_mouse;
 #endif
 #ifdef GCNLLR_GAME_STATE
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+        dc.snapshot=debug_function_snapshot;
+#else
         if(checkpoint_id)dc.state_file=debug_state_file;
+#endif
 #endif
 #ifdef GCNLLR_RECOMP_ROLLBACK
         dc.rollback_hold=rollback_hold;
+#endif
+#ifdef GCNLLR_RECOMP_LOCAL
+        dc.rollback_hold=function_local_hold;
 #endif
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
         dc.request_present=debug_request_present;dc.take_present=debug_take_present;dc.fullscreen=debug_fullscreen;
@@ -2473,6 +2604,7 @@ int main(int argc, char** argv) {
             fprintf(stderr,"[netplay] could not open the match input provider\n");
             machine.failed=true;
         } else {
+            machine.netplay.recording_path=session.record;
             machine.netplay_view=(GcnNetplayView){0,0,1,1,0};
 #if !defined(GCNLLR_FUNCTION_NATIVE_CPU) || defined(GCNLLR_RECOMP_ROLLBACK)
             netplay_wait_for_start(&machine);
