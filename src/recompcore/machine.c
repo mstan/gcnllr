@@ -1370,6 +1370,8 @@ static bool debug_controller(void* user,u32 port,const GcnllrPad* pad,bool conne
     session_set_port(&input,port,connected ? pad:NULL,false);
     return session_debug_admit(m,&input,"development controller override");
 }
+#endif /* GCNLLR_NATIVE_DEBUG */
+// Local matches own in-process checkpoints without a debug transport.
 #ifdef GCNLLR_GAME_STATE
 #include "machine_state.inc"
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
@@ -1414,6 +1416,8 @@ static bool debug_state_file(void* user,const char* path,bool load) {
 }
 #endif
 #endif
+#ifdef GCNLLR_NATIVE_DEBUG
+static bool debug_write_ram(void* user,u32 offset,const u8* data,u32 size) {
     /* The write proceeds; a recording cannot place it at a guest position. */
     session_intervention("development guest RAM write");
     return host_write_ram(user,offset,data,size);

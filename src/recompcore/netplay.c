@@ -40,7 +40,7 @@ static float get_float(const rnet_u8* bytes) {
 }
 
 static void sample_local(rnet_u32 tick,RNetInputSample* sample,void* context) {
-    const GcnNetplay* net=context;
+    GcnNetplay* net=context;
 #ifdef GCNLLR_RECOMP_LOCAL
     if(net->mode==RNET_SYNC_LOCAL_V4) {
         memset(sample,0,sizeof(*sample));
