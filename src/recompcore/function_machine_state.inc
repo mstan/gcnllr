@@ -6,6 +6,10 @@ extern const GcnllrNativeGxRollbackApi* gcnllr_native_gx_get_rollback_api(u32 ab
 struct GcnFunctionMachineCheckpoint {
     GcnNativeMachine* owner;
     GcnCoreCheckpoint* core;
+    GcnSessionInput admitted;
+#ifdef GCNLLR_GBA_LINK
+    GbaHostCheckpoint* handhelds;
+#endif
     GcnFunctionCheckpoint* function;
     const GcnllrNativeGxRollbackApi* renderer;
     void* gpu;
@@ -30,6 +34,9 @@ static bool function_machine_checkpoint_boundary(GcnNativeMachine* m) {
 }
 static void function_machine_checkpoint_close(GcnFunctionMachineCheckpoint* saved) {
     if(!saved)return;
+#ifdef GCNLLR_GBA_LINK
+    gba_host_checkpoint_close(saved->handhelds);
+#endif
     function_checkpoint_close(saved->function);
     if(saved->renderer)saved->renderer->release(saved->gpu);
     gcn_resident_memory_checkpoint_close(saved->resident);
@@ -45,6 +52,13 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
     GcnFunctionMachineCheckpoint* saved=calloc(1,sizeof(*saved));
     if(!saved)return NULL;
     saved->owner=m;
+    saved->admitted=m->admitted;
+#ifdef GCNLLR_GBA_LINK
+    if(m->handheld_in_transfer || (m->handhelds && !(saved->handhelds=gba_host_capture(m->handhelds)))) {
+        function_machine_checkpoint_close(saved);
+        return NULL;
+    }
+#endif
     saved->renderer=gcnllr_native_gx_get_rollback_api(GCNLLR_NATIVE_GX_ROLLBACK_ABI);
     // Audio capture joins its HLE writers before RAM/ARAM and device values
     // are copied. Retain the renderer and row map only after those writers
@@ -106,6 +120,11 @@ static bool function_machine_checkpoint_apply(GcnNativeMachine* m,const GcnFunct
     // Restore it only after both target RAM and its GPU-owned versions exist.
     if(!gcn_native_audio_restore(m->native_audio,saved->core->audio,saved->core->audio_size) ||
        !function_checkpoint_restore(m,saved->function))return false;
+#ifdef GCNLLR_GBA_LINK
+    if((m->handhelds || saved->handhelds) && !gba_host_restore(m->handhelds,saved->handhelds))return false;
+#endif
+    m->admitted=saved->admitted;
+    m->input_due=false;
     m->controller_overrides=saved->controller_overrides;
 #ifdef GCNLLR_NATIVE_DEBUG
     m->keyboard_mouse_overrides=saved->keyboard_mouse_overrides;

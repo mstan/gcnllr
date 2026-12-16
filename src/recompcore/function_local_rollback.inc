@@ -175,6 +175,9 @@ static void function_local_publish(void* user,u32 tick,const RNetInputSample* ro
 }
 static void function_local_resim_begin(void* user) {
     GcnNativeMachine* m=user;m->replaying=true;
+#ifdef GCNLLR_GBA_LINK
+    gba_host_replaying(m->handhelds,true);
+#endif
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     // Keep the existing host queue while the guest DSP replays internally.
     gcn_native_audio_host_replay(true,0);
@@ -182,6 +185,9 @@ static void function_local_resim_begin(void* user) {
 }
 static void function_local_resim_end(void* user) {
     GcnNativeMachine* m=user;m->replaying=false;
+#ifdef GCNLLR_GBA_LINK
+    gba_host_replaying(m->handhelds,false);
+#endif
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     gcn_native_audio_host_replay(false,gcn_native_audio_output_rate(m->native_audio));
 #endif
@@ -254,6 +260,10 @@ static u32 function_local_digest_checkpoint(GcnNativeMachine* m,const GcnFunctio
     GCN_LOCAL_HASH(native->ctr);GCN_LOCAL_HASH(native->xer);
     GCN_LOCAL_HASH(native->fpscr);GCN_LOCAL_HASH(work);
     GCN_LOCAL_HASH(peripherals);
+#ifdef GCNLLR_GBA_LINK
+    const u32 handheld_hash=gba_host_checkpoint_digest(saved->handhelds);
+    GCN_LOCAL_HASH(handheld_hash);
+#endif
     GCN_LOCAL_HASH(core->clocks);GCN_LOCAL_HASH(core->interrupts);
     GCN_LOCAL_HASH(saved->graphics.cp.reg);GCN_LOCAL_HASH(saved->graphics.pe.reg);
 #undef GCN_LOCAL_HASH

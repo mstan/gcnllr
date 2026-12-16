@@ -23,6 +23,12 @@ struct GcnFunctionCheckpoint {
     GcnNativeThread* retired;
     GcnNativeInterruptFrame* interrupt;
     u64 work,debug_field;
+    jmp_buf restart;
+    float ui_view_scale,ui_view_anchor,ui_view_stack[64][2];
+    u32 ui_view_depth;
+    bool ui_view_ready;
+    float copy_view_ax,copy_view_bx,copy_view_stack[8][2];
+    u32 copy_view_depth;
     u8 vectors;
     bool scoreboard;
 };
@@ -69,6 +75,16 @@ static GcnFunctionCheckpoint* function_checkpoint_capture(GcnNativeMachine* m) {
         saved->threads[saved->count++]=(GcnFunctionThreadImage){t,*t};
         ++t->checkpoint_refs;
     }
+    memcpy(saved->restart,m->function_restart,sizeof(jmp_buf));
+    saved->ui_view_scale=m->ui_view_scale;
+    saved->ui_view_anchor=m->ui_view_anchor;
+    memcpy(saved->ui_view_stack,m->ui_view_stack,sizeof(m->ui_view_stack));
+    saved->ui_view_depth=m->ui_view_depth;
+    saved->ui_view_ready=m->ui_view_ready;
+    saved->copy_view_ax=m->copy_view_ax;
+    saved->copy_view_bx=m->copy_view_bx;
+    memcpy(saved->copy_view_stack,m->copy_view_stack,sizeof(m->copy_view_stack));
+    saved->copy_view_depth=m->copy_view_depth;
     saved->native=m->function_cpu;saved->work=m->function_work;
     saved->debug_field=m->function_debug_field;
     saved->active=m->function_thread;saved->list=m->function_threads;
@@ -91,6 +107,8 @@ static bool function_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionChe
         const GcnNativeThread* from=&saved->threads[i].state;
         t->next=from->next;t->interrupt=from->interrupt;t->saved_interrupt=from->saved_interrupt;
         t->context=from->context;t->resume_pc=from->resume_pc;t->saved=from->saved;
+        t->frame=from->frame;t->floating=from->floating;
+        memcpy(t->restart,from->restart,sizeof(t->restart));
         memcpy(t->exit,from->exit,sizeof(t->exit));t->inactive=false;
     }
     for(GcnNativeThread* t=m->function_allocations;t;) {
@@ -109,6 +127,16 @@ static bool function_checkpoint_restore(GcnNativeMachine* m,const GcnFunctionChe
         if(image->bias)for(size_t j=0;j<code->entry_count;++j)
             m->function_entries[(code->entries[j].address+image->bias-0x80000000u)/4u]=code->entries[j].run;
     }
+    memcpy(m->function_restart,saved->restart,sizeof(jmp_buf));
+    m->ui_view_scale=saved->ui_view_scale;
+    m->ui_view_anchor=saved->ui_view_anchor;
+    memcpy(m->ui_view_stack,saved->ui_view_stack,sizeof(m->ui_view_stack));
+    m->ui_view_depth=saved->ui_view_depth;
+    m->ui_view_ready=saved->ui_view_ready;
+    m->copy_view_ax=saved->copy_view_ax;
+    m->copy_view_bx=saved->copy_view_bx;
+    memcpy(m->copy_view_stack,saved->copy_view_stack,sizeof(m->copy_view_stack));
+    m->copy_view_depth=saved->copy_view_depth;
     m->function_cpu=saved->native;m->function_work=saved->work;
     // The guest-field observation marker follows restored execution. The
     // physical input queue and its sampling clock remain host-owned.
