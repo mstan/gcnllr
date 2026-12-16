@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gamecube_input.hpp"
+#include "../gba/reader_controls.hpp"
 #include "recomp_launcher.h"
 
 #include <string_view>
@@ -33,7 +34,7 @@ inline input::Binding decode_pad(int value) {
 }
 
 inline void read(RecompLauncherCSettings& settings, const input::Profile& profile,
-                 const std::vector<input::Device>& devices) {
+                 const std::vector<input::Device>& devices, int reader_port=-1) {
     static_assert(input::ControlCount <= RECOMP_LAUNCHER_MAX_BINDINGS);
     for (size_t i = 0; i < profile.size(); ++i) {
         const auto& port = profile[i];
@@ -51,21 +52,31 @@ inline void read(RecompLauncherCSettings& settings, const input::Profile& profil
             if (pad != devices.end())
                 settings.player_gamepad_instance[i] = pad->id + 1;
         }
-        for (size_t b = 0; b < port.keyboard.size(); ++b) {
-            settings.player_key_bind[i][b] = port.keyboard[b].code;
-            settings.player_pad_bind[i][b] = encode_pad(port.gamepad[b]);
+        const bool handheld = int(i) == reader_port;
+        const auto count = handheld ? reader::controls.size() : port.keyboard.size();
+        for (size_t b = 0; b < count; ++b) {
+            const size_t index = handheld ? size_t(reader::controls[b]) : b;
+            settings.player_key_bind[i][b] = port.keyboard[index].code;
+            settings.player_pad_bind[i][b] = encode_pad(port.gamepad[index]);
         }
     }
 }
 
 inline void apply(input::Profile& profile, const RecompLauncherCSettings& settings,
-                  const std::vector<input::Device>& devices) {
+                  const std::vector<input::Device>& devices, int reader_port=-1) {
     for (size_t i = 0; i < profile.size(); ++i) {
         auto& port = profile[i];
-        for (size_t b = 0; b < port.keyboard.size(); ++b) {
+        const bool handheld = int(i) == reader_port;
+        const auto count = handheld ? reader::controls.size() : port.keyboard.size();
+        if (handheld) {
+            port.keyboard={};
+            port.gamepad={};
+        }
+        for (size_t b = 0; b < count; ++b) {
+            const size_t index = handheld ? size_t(reader::controls[b]) : b;
             const int key = settings.player_key_bind[i][b];
-            port.keyboard[b] = key ? input::Binding{input::Kind::Key, key} : input::Binding{};
-            port.gamepad[b] = decode_pad(settings.player_pad_bind[i][b]);
+            port.keyboard[index] = key ? input::Binding{input::Kind::Key, key} : input::Binding{};
+            port.gamepad[index] = decode_pad(settings.player_pad_bind[i][b]);
         }
 
         const std::string_view selected_guid = settings.player_gamepad_guid[i];

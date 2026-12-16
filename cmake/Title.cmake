@@ -61,6 +61,13 @@ function(gcnllr_add_title title_directory)
   endif()
   # Titles using the generic pad + native relative aim layout name the
   # actions here. Keep their UI labels out of the shared input backend.
+  string(JSON GCN_TITLE_mouse_sensitivity ERROR_VARIABLE _missing GET "${_title}" application mouse_sensitivity)
+  if(_missing)
+    set(GCN_TITLE_mouse_sensitivity 100)
+  elseif(NOT GCN_TITLE_mouse_sensitivity MATCHES "^[1-9][0-9]*$" OR
+         GCN_TITLE_mouse_sensitivity LESS 25 OR GCN_TITLE_mouse_sensitivity GREATER 400)
+    message(FATAL_ERROR "application.mouse_sensitivity must be an integer from 25 to 400")
+  endif()
   set(GCN_TITLE_mouse_count 0)
   set(GCN_TITLE_mouse_rows "")
   set(GCN_TITLE_mouse_help "Click in gameplay to capture mouse aim. Press Escape for aim settings.")

@@ -583,6 +583,7 @@ static void host_pads_into(GcnNativeMachine* m,GcnSessionInput* input) {
 #ifdef GCNLLR_GBA_LINK
 #include "../gba/link.inc"
 #ifdef GCNLLR_READER
+extern bool gcn_reader_input(unsigned,int*);
 extern int gcn_reader_load(const char*,u8*,unsigned,char*,unsigned,char*,unsigned);
 #if GCNLLR_DEVELOPMENT
 static bool reader_card(void* user,const char* path) {
@@ -2263,7 +2264,9 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_GBA_ACCESSORY_PORT
             machine.handhelds=gba_host_create_accessory(accessory,GCNLLR_GBA_ID,hidden,muted);
 #ifdef GCNLLR_READER
-            gba_host_reader_files(machine.handhelds,gcn_reader_load);
+            int reader_keys[10]={0};
+            const bool reader_pad=gcn_reader_input(accessory,reader_keys);
+            gba_host_reader_files(machine.handhelds,gcn_reader_load,reader_keys,reader_pad);
 #endif
 #else
             machine.handhelds=gba_host_create_ports(port_mask,GCNLLR_GBA_ID,hidden,muted);

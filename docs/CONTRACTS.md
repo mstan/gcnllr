@@ -646,13 +646,16 @@ to receive or restore the actual program and expand it into RAM.
 Compiled code reads live literal pools, including image-specific data
 addresses. Backup filenames use the cartridge hash alone.
 
-Player 2 selects the cartridge. The handheld Esc menu selects cards. With None
+Player 2 selects the cartridge, physical input and ten GBA bindings.
+Keyboard input follows handheld focus. A separate gamepad uses the linked
+port's admitted samples. The Esc menu and Windows menu bar share a card
+picker, five recent cards per profile and one-strip scan commands. With None
 selected no image is required or attached. An enabled reader starts
 its own display immediately. It accepts one card at a time via a raw
 strip or a ZIP with matching numbered raw strips. The file decoder
 returns bounded bytes in memory. Scan inserts one strip in the optical
 sensor when enabled by the cartridge. F5 scans, F6 selects and F7 resets
-the strip index. The handheld keyboard uses arrows, Z, X, Enter and
+the strip index. The handheld keyboard defaults to arrows, Z, X, Enter and
 Backspace. Closing it disconnects until the next launch. A separate
 profile flash file is keyed by the verified cartridge identity.
 

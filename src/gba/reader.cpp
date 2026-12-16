@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <SDL3/SDL.h>
+#include "reader_controls.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -15,6 +16,23 @@ void SDLCALL picked(void*, const char* const* paths, int) {
     selected=paths && paths[0] ? paths[0] : "";
     waiting=false;
 }
+}
+
+// Local keyboard scans come from the SDL window that owns focus. Physical
+// controllers still arrive through the regular per-field hardware samples.
+extern "C" bool gcn_reader_input(unsigned port, int* keys) {
+    auto bindings=gcnllr::reader::defaults();
+    if (const char* file=std::getenv("GCNLLR_CONTROLLER_PROFILE"); file && *file) {
+        gcnllr::gamecube_input::Profile profile;
+        if (!gcnllr::gamecube_input::load(std::filesystem::u8path(file),profile) || port>=profile.size())
+            return false;
+        bindings=profile[port];
+    }
+    if (bindings.device=="keyboard") {
+        for (size_t i=0;i<gcnllr::reader::controls.size();++i)
+            keys[i]=bindings.keyboard[gcnllr::reader::controls[i]].code;
+    }
+    return !bindings.device.empty() && bindings.device!="keyboard";
 }
 
 extern "C" int gcn_reader_load(const char* path,uint8_t* bytes,unsigned capacity,

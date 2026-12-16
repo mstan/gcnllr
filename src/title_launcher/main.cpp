@@ -57,6 +57,7 @@ const auto& mouse_actions() {
 mk::Settings mouse_defaults() {
     mk::Settings result;
     result.pad_layout = pad_aim;
+    result.sensitivity = title_mouse_sensitivity;
     for (int i = 0; i < mouse_action_count; ++i)
         result.bindings[i] = mouse_actions()[i].initial;
     return result;
@@ -129,6 +130,7 @@ struct Profile {
     bool solo_pad = false;
     bool accessory_enabled = false;
     std::string reader_rom;
+    bool reader_controls_saved=false;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = true;
     bool supersampling = true;
@@ -178,6 +180,10 @@ struct Profile {
                 std::istringstream encoded(bindings);
                 mk::Settings saved = mouse_defaults();
                 if (saved.load(encoded) && saved.pad_layout == pad_aim) {
+                    // An explicit slider choice has its own file, including
+                    // when the player deliberately chooses the old default.
+                    if (saved.sensitivity == mk::default_sensitivity)
+                        saved.sensitivity = title_mouse_sensitivity;
                     keyboard_mouse = saved;
                     use_keyboard_mouse = mouse;
                 }
@@ -194,6 +200,10 @@ struct Profile {
             }
             std::string tag, id;
             while (file >> tag >> id) {
+                if (tag == "reader" && id == "controls") {
+                    reader_controls_saved = true;
+                    continue;
+                }
                 if (tag == "reader" && id == "files") {
                     file >> std::quoted(reader_rom);
                     std::string former_card;
@@ -257,6 +267,7 @@ struct Profile {
             file << "title-mod " << id << '\n';
         if (optional_handheld)
             file << "accessory " << accessory_enabled << '\n';
+        if (reader_supported && reader_controls_saved) file << "reader controls\n";
         if (reader_supported)
             file << "reader files " << std::quoted(reader_rom) << '\n';
         if (solo_pad_supported)
@@ -354,8 +365,11 @@ struct ReaderSettings {
 
     void bind(RecompLauncherCGameInfo& game) {
         static const RecompLauncherCPeripheralKind kinds[]={{"None",0},{"e-Reader",0}};
-        // Use the normal physical-port tabs without adding a second
-        // configurable pad or another gameplay input source.
+        // The reader has a physical input assignment but never adds a
+        // second GameCube pad or an extra network seat.
+        game.num_players=handheld_ports;
+        device.binding_labels=gcnllr::reader::labels;
+        device.binding_count=int(gcnllr::reader::controls.size());
         device.port=handheld_ports-1;
         tab_name="Player "+std::to_string(handheld_ports);
         device.name=tab_name.c_str();
@@ -627,7 +641,7 @@ int mod_option(void* context, const char* package, int index, RecompLauncherCMod
             copy(out->label, "Aim sensitivity");
             copy(out->group, "Mouse aim");
             copy(out->value, std::to_string(settings.sensitivity));
-            copy(out->default_value, std::to_string(mk::default_sensitivity));
+            copy(out->default_value, std::to_string(title_mouse_sensitivity));
             out->type = RECOMP_MOD_OPTION_INTEGER;
             out->min_value = mk::min_sensitivity;
             out->max_value = mk::max_sensitivity;
@@ -1181,7 +1195,10 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         throw std::runtime_error("This title was built without netplay.");
 #endif
     }
-    auto pads = gcnllr::gamecube_input::defaults();
+    constexpr int reader_port = reader_supported ? int(handheld_ports) - 1 : -1;
+    auto initial_pads = gcnllr::gamecube_input::defaults();
+    if constexpr (reader_supported) initial_pads[reader_port] = gcnllr::reader::defaults();
+    auto pads = initial_pads;
     RecompLauncherCSettings defaults = settings;
     if (optional_handheld && !reader_supported) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
     if (solo_pad_supported) settings.pad_mode[0] = profile.solo_pad ? 1 : 0;
@@ -1192,8 +1209,12 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         recomp_launcher_set_preserve_sdl(1);
         if (fs::exists("controllers.cfg") && !gcnllr::gamecube_input::load("controllers.cfg", pads))
             throw std::runtime_error("The controller settings could not be read.");
-        gcnllr::controllers::read(defaults, gcnllr::gamecube_input::defaults(), {});
-        gcnllr::controllers::read(settings, pads, gcnllr::gamecube_input::connected_devices());
+        if constexpr (reader_supported) {
+            if (!profile.reader_controls_saved && pads[reader_port].device.empty())
+                pads[reader_port] = initial_pads[reader_port];
+        }
+        gcnllr::controllers::read(defaults, initial_pads, {}, reader_port);
+        gcnllr::controllers::read(settings, pads, gcnllr::gamecube_input::connected_devices(), reader_port);
         game.default_settings = &defaults;
     }
     recomp_launcher_set_window_hidden(background);
@@ -1209,7 +1230,8 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
             if (optional_handheld && !reader_supported) profile.accessory_enabled = settings.pad_mode[title_players - 1] == 1;
             if (solo_pad_supported) profile.solo_pad = settings.pad_mode[0] == 1;
             const auto devices = gcnllr::gamecube_input::connected_devices();
-            gcnllr::controllers::apply(pads, settings, devices);
+            gcnllr::controllers::apply(pads, settings, devices, reader_port);
+            profile.reader_controls_saved = reader_supported;
             if (solo_pad_supported) {
                 // Freeze local cabling at launch. Reconnecting the same pad during
                 // play must not reset a handheld or change the recorded topology.
