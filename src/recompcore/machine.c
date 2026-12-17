@@ -1071,6 +1071,10 @@ static void scanout_present(void* user) {
 }
 
 static void begin_title_presentation(GcnNativeMachine* m) {
+    /* A native re-entry after interpreter fallback is still the same title.
+     * Advancing the boot boundary here can hide every game copy before VI
+     * observes it, leaving pending display work without a scanout. */
+    if(m->title_entered)return;
     m->title_entered=true;
     m->firmware_xfb_generation=m->graphics.xfb_generation;
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
