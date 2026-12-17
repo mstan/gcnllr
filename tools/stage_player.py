@@ -11,7 +11,7 @@ def stage(engine,core,destination,*,handheld=None,compression=None):
     for source,names,relative in ((engine,engine_tools,'tools'),(core,CORE_TOOLS,'third_party/lle/runtime/tools')):
         folder=destination/relative;folder.mkdir(parents=True,exist_ok=True)
         for name in names:shutil.copy2(source/'tools'/name,folder/name)
-    if handheld and ('expand' in handheld or 'reader_download' in handheld):
+    if handheld and ('expand' in handheld or 'reader_download' in handheld or 'archive' in handheld):
         if compression is None:
             raise ValueError('Build the linked handheld program before staging the launcher')
         library = {'win32': 'recomp_compression_core.dll', 'darwin': 'librecomp_compression_core.dylib'}.get(

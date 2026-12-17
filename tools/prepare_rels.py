@@ -11,15 +11,15 @@ from rel_format import archive_files, decompress, executable_sections
 VIRTUAL_BASE = 0x10000000
 
 
-def collect(files: Path):
+def collect(files: Path, *, work=None):
     result = {}
     for path in sorted((files / "rels").glob("*.rel")):
-        result[path.name] = decompress(path.read_bytes())
+        result[path.name] = decompress(path.read_bytes(), work=work)
     archive = files / "RELS.arc"
     if archive.is_file():
-        for name, data in archive_files(archive.read_bytes()):
+        for name, data in archive_files(archive.read_bytes(), work=work):
             if name.endswith(".rel"):
-                data = decompress(data)
+                data = decompress(data, work=work)
                 if name in result and result[name] != data:
                     raise ValueError(f"Conflicting REL inputs: {name}")
                 result[name] = data
@@ -34,7 +34,7 @@ def array(name, values):
 
 
 def prepare(work, compiler, files, jobs=2):
-    modules = collect(files)
+    modules = collect(files, work=work)
     return prepare_modules(work, compiler, modules, jobs)
 
 

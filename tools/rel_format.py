@@ -16,41 +16,20 @@ def extent(data, offset, size):
     return data[offset:offset + size]
 
 
-def decompress(data):
+def decompress(data, *, work=None):
     if data[:4] != b"Yaz0":
         return data
-    size = u32(data, 4)
-    if size > 32 * 1024 * 1024:
-        raise ValueError("Excessive Yaz0 output")
-    cursor, out = 16, bytearray()
-    while len(out) < size:
-        control = extent(data, cursor, 1)[0]
-        cursor += 1
-        for bit in range(7, -1, -1):
-            if len(out) == size:
-                break
-            if control & (1 << bit):
-                out += extent(data, cursor, 1)
-                cursor += 1
-            else:
-                first, second = extent(data, cursor, 2)
-                cursor += 2
-                distance = ((first & 15) << 8 | second) + 1
-                length = first >> 4
-                if length:
-                    length += 2
-                else:
-                    length = extent(data, cursor, 1)[0] + 18
-                    cursor += 1
-                if distance > len(out) or length > size - len(out):
-                    raise ValueError("Invalid Yaz0 back reference")
-                for _ in range(length):
-                    out.append(out[-distance])
-    return bytes(out)
+    if work is not None:
+        # Only source preparation supplies a work directory. Players use
+        # the binding already staged with the handheld client.
+        from prepare_decoder import prepare_decoder
+        prepare_decoder(work)
+    from recomp_compression import YAZ0, decode
+    return decode(YAZ0, data, 32 << 20, allow_empty=True)[0]
 
 
-def archive_files(data):
-    data = decompress(data)
+def archive_files(data, *, work=None):
+    data = decompress(data, work=work)
     if data[:4] != b"RARC" or u32(data, 4) != len(data):
         raise ValueError("Invalid RARC header/size")
     info = u32(data, 8)

@@ -679,7 +679,7 @@ def prepare(composite:Path,files:Path,out:Path,modules:set[int],cpu_header:Path,
     memory=(retained['memory_ownership'] if retained else
             prepare_memory_ownership(cpu_header,ROOT/'third_party/bluewake/cmake/composite',out/'memory'))
     metadata=(composite/'rel_modules.inc').read_text()
-    originals=collect(files)
+    originals=collect(files, work=out)
     prior_path=out/'native-rels.json'
     prior=json.loads(prior_path.read_text()) if prior_path.is_file() else {}
     prior_files={row['path']:row for row in prior.get('files',[])}

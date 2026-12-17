@@ -64,7 +64,7 @@ console starts without an adapter.
 
 ## Building a title
 
-Linked clients with LZ10 expansion or VPK0 reader downloads use the pinned
+Yaz0-compressed RELs, linked client archives, LZ10 expansion and VPK0 reader downloads use the pinned
 [compression core](https://github.com/RetroPortingToolKit/recomp-compression-core).
 Install stable Rust and Cargo on the build host and initialize submodules
 recursively. Title generation builds the decoder in the work directory.

@@ -52,7 +52,7 @@ def disc_content(image, prepared):
             "sha256": content_digest(image, ranges)}
 
 
-def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
+def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, bytes]:
     from rel_format import archive_files, decompress, executable_sections
 
     _, table, count = file_table(image, header, disc_size)
@@ -75,7 +75,7 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
     def add(name,payload):
         if not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name):
             raise ValueError('Invalid archived REL filename')
-        payload=decompress(payload)
+        payload=decompress(payload, work=work)
         if name in variants:
             if len(payload)<4 or name in alternate_ids:
                 raise ValueError('Invalid or duplicate alternate REL: '+name)
@@ -110,7 +110,7 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
             if name in archives:
                 if name in found_archives:raise ValueError('Ambiguous REL archive: '+name)
                 found_archives.add(name)
-                for member,data in archive_files(payload):
+                for member,data in archive_files(payload, work=work):
                     if member.endswith('.rel'):add(member,data)
             else:add(name,payload)
         except ValueError as error:
@@ -125,13 +125,9 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
 
 
 def prepare_handheld(image, header, total, spec, work):
-    if 'expand' in spec or 'reader_download' in spec:
-        decoder = Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-compression-core'
-        bindings = work / 'compression'
-        subprocess.run([sys.executable, '-B', str(decoder / 'tools/build_decoder.py'),
-                        '--target-dir', str(work / 'cache/compression'),
-                        '--python-dir', str(bindings)], check=True)
-        sys.path.insert(0, str(bindings))
+    if 'expand' in spec or 'reader_download' in spec or 'archive' in spec:
+        from prepare_decoder import prepare_decoder
+        prepare_decoder(work)
     from gba_client import read_client, program_image
     client = read_client(image, header, total, spec)
     path = work / "gba" / "client.bin"
@@ -211,7 +207,7 @@ def prepare_handheld(image, header, total, spec, work):
 def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     prepared = workflow.read_original_disc(disc, PROFILE)
     with disc.open('rb') as image:
-        modules = retail_rels(image, prepared['header'],prepared['disc']['size']) if include_rels else {}
+        modules = retail_rels(image, prepared['header'],prepared['disc']['size'], work=work) if include_rels else {}
         if include_rels:
             content = disc_content(image, prepared)
         spec = PROFILE.get("build", {}).get("gba_link")
