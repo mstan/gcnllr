@@ -678,6 +678,12 @@ u32 dr_native_ui_view_begin(DrNativeCpu* native,float pixel_aspect,float anchor)
     return token;
 }
 
+u32 dr_native_ui_view_begin_default(DrNativeCpu* native,float pixel_aspect,float anchor) {
+    const GcnNativeMachine* m=native->host;
+    if(m->ui_view_depth)return UINT32_MAX;
+    return dr_native_ui_view_begin(native,pixel_aspect,anchor);
+}
+
 /* Texture-copy source columns for a 2D effect drawn in a widened space:
  * EFB x = ax * guest x + bx. Restore in reverse order, as UI views. */
 static void function_copy_view(DrNativeCpu* native,float ax,float bx) {

@@ -27,6 +27,9 @@ void gcn_ui_view_latch(uint32_t mode,uint32_t width,uint32_t height);
  * Every returned token must be ended, including identity UINT32_MAX. */
 uint32_t dr_native_ui_view_begin(DrNativeCpu*,float pixel_aspect,float anchor);
 void dr_native_ui_view_end(DrNativeCpu*,uint32_t token);
+/* Apply a default view only to standalone draws. Nested text, sprite and
+ * panel helpers inherit their parent transform. End even a no-op token. */
+uint32_t dr_native_ui_view_begin_default(DrNativeCpu*,float pixel_aspect,float anchor);
 /* Texture-copy source columns for a 2D effect the title draws in a widened
  * space: EFB x = ax * guest x + bx; destinations keep their size. Display
  * copies are unaffected. Every token must be ended, like UI views. */
