@@ -193,6 +193,10 @@ def package(title,work,output,*,purpose='release'):
     for source,label in ((ROOT,'gcnllr'),(title.parent,'title'),(ROOT/'third_party/lle/runtime','gc-wii-core')):
         for filename in ('LICENSE','LICENSING.md','THIRD_PARTY_NOTICES.md'):
             if (source/filename).is_file():shutil.copy2(source/filename,notices/(label+'-'+filename))
+    # Pinned RetroPortingToolKit host cores linked into the launcher/runtime.
+    for core in sorted((ROOT/'external/shared-cores').iterdir()):
+        for notice in [core/'LICENSE',core/'LICENSE-SCOPE.md',*sorted((core/'LICENSES').glob('*'))]:
+            if notice.is_file():shutil.copy2(notice,notices/(core.name+'-'+notice.name))
     write_json(stage/'PACKAGE-RECEIPT.json',provenance)
     expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+('.review' if purpose=='review' else '')+'.zip')

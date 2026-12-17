@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Exercise the actual local TCP transport; fixture counters are synthetic."""
-import json,os,socket,subprocess,sys,tempfile,time
+import json,os,socket,struct,subprocess,sys,tempfile,time,zlib
 from pathlib import Path
 child=subprocess.Popen([sys.argv[1]],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
@@ -72,10 +72,12 @@ try:
                    and row['sampled_resumes']==1 and row['resume_sample_ns']==75 for row in costs['samples'])
         assert not call('frame_costs',limit=0)['ok']
         with tempfile.TemporaryDirectory(prefix='gcnllr-debug-') as directory:
-            path=Path(directory)/'frame.ppm';capture=call('screenshot',path=str(path))
-            assert capture['ok'] and capture['format']=='PPM',capture
-            data=path.read_bytes();assert data.startswith(b'P6\n2 1\n255\n') and len(data)==17
-            assert data[-6:]==bytes([255,1,0,255,1,0]),data
+            path=Path(directory)/'frame.png';capture=call('screenshot',path=str(path))
+            assert capture['ok'] and capture['format']=='PNG',capture
+            data=path.read_bytes();assert data.startswith(b'\x89PNG\r\n\x1a\n'),data
+            assert struct.unpack('>II',data[16:24])==(2,1) and data[24:26]==bytes([8,2]),data
+            idat=data.index(b'IDAT');size=struct.unpack('>I',data[idat-4:idat])[0]
+            assert zlib.decompress(data[idat+4:idat+4+size])==bytes([0,255,1,0,255,1,0]),data
             assert not call('screenshot',path=str(path))['ok'] # never overwrite
         assert call('quit')['ok']
     assert child.wait()==0

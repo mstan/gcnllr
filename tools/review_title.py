@@ -197,7 +197,7 @@ def main():
         else:status.set('Close the existing launcher normally, then open it again.')
 
     def capture():
-        capture=profile/('capture-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.ppm')
+        capture=profile/('capture-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'.png')
         if command('screenshot',path=str(capture)) is not None:status.set('Captured '+capture.name)
 
     def setup_scene():

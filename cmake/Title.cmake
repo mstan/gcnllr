@@ -235,7 +235,13 @@ function(gcnllr_add_title title_directory)
   target_include_directories(gcnllr-title-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${_GCNLLR_TITLE_ENGINE}/include" "${GCNLLR_CORE_SOURCE_DIR}/native/gx"
     "${GCNLLR_CORE_SOURCE_DIR}/include")
-  target_link_libraries(gcnllr-title-app PRIVATE SDL3::SDL3)
+  # Controller selection, transfer and reconnect policy: pinned recomp-input-core.
+  if(NOT TARGET recomp-input::core)
+    set(RECOMP_INPUT_BUILD_TESTS OFF CACHE BOOL "Standalone input tests" FORCE)
+    add_subdirectory("${_GCNLLR_TITLE_ENGINE}/external/shared-cores/recomp-input-core"
+      "${CMAKE_BINARY_DIR}/shared-input" EXCLUDE_FROM_ALL)
+  endif()
+  target_link_libraries(gcnllr-title-app PRIVATE SDL3::SDL3 recomp-input::core)
   string(JSON _cover ERROR_VARIABLE _error GET "${_title}" application cover)
   set(_art "")
   if(NOT _error AND EXISTS "${title_directory}/${_cover}")

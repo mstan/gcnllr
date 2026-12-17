@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 get_filename_component(_gcn_engine "../.." ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 include("${_gcn_engine}/cmake/SharedHostServices.cmake")
+include("${_gcn_engine}/cmake/SharedHostCores.cmake")
 gcnllr_add_shared_host_service(persistence)
 gcnllr_add_shared_host_service(diagnostics)
 if(NOT TARGET recomp-audio::core)

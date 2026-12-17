@@ -8,7 +8,7 @@ if(GCNLLR_GAME_STATE AND GCNLLR_RECOMP_NETPLAY)
 endif()
 target_include_directories(gcnllr_native_audio_host PUBLIC "${GCNLLR_ROOT}/include"
   PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${_gxr}/include" "${_gxr}/backends/aurora")
-target_link_libraries(gcnllr_native_audio_host PUBLIC recomp-audio::aurora-gpl PRIVATE SDL3::SDL3)
+target_link_libraries(gcnllr_native_audio_host PUBLIC recomp-audio::aurora-gpl PRIVATE SDL3::SDL3 retro-runtime::presentation)
 if(BUILD_TESTING)
   add_executable(test_native_audio_host "${GCNLLR_ROOT}/tests/test_native_audio_host.cpp")
   target_compile_features(test_native_audio_host PRIVATE cxx_std_20)

@@ -8,7 +8,8 @@ add_library(gcnllr_native_debug STATIC "${CMAKE_CURRENT_LIST_DIR}/debug.cpp"
   "${RECOMP_SHARED_CORE_ROOT}/recomp-diagnostics-core/src/review_png.cpp")
 target_compile_definitions(gcnllr_native_debug PRIVATE RECOMP_DIAGNOSTICS_REVIEW_DEV=1)
 target_compile_features(gcnllr_native_debug PRIVATE cxx_std_20)
-target_link_libraries(gcnllr_native_debug PRIVATE gcnllr_memory_access recomp-diagnostics-core::core)
+target_link_libraries(gcnllr_native_debug PRIVATE gcnllr_memory_access recomp-diagnostics-core::core
+  retro-runtime::presentation)
 target_include_directories(gcnllr_native_debug PUBLIC "${GCNLLR_ROOT}/include" "${_gxr}/include"
   PRIVATE "${GCNLLR_RECOMPCORE}/Externals/picojson" "${GCNLLR_CORE_SOURCE_DIR}/include")
 if(BUILD_TESTING)

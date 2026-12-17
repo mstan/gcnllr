@@ -1,7 +1,7 @@
 {
   "version": 1,
   "powerpc_core": {
-    "url": "https://github.com/mstan/powerpc-recomp-core.git",
+    "url": "https://github.com/RetroPortingToolKit/powerpc-recomp-core.git",
     "path": "third_party/lle/recompiler",
     "license": "GPL-3.0-or-later",
     "role": "Shared PowerPC compiler, extracted without source changes from gcnllr f07bfb9",
@@ -35,7 +35,7 @@
     ]
   },
   "machine_core": {
-    "url": "https://github.com/mstan/gc-wii-core.git",
+    "url": "https://github.com/RetroPortingToolKit/gc-wii-core.git",
     "path": "third_party/lle/runtime",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level machine and device floor",
@@ -46,6 +46,20 @@
     "path": "third_party/lle/runtime/dsp_lle",
     "license": "GPL-3.0-or-later with retained imported notices",
     "role": "Shared low-level DSP interpreter and static AOT",
+    "pin": "gitlink"
+  },
+  "input_core": {
+    "url": "https://github.com/RetroPortingToolKit/recomp-input-core.git",
+    "path": "external/shared-cores/recomp-input-core",
+    "license": "MIT (see LICENSE-SCOPE.md)",
+    "role": "Shared controller selection, transfer, reconnect identity, bindings and held state",
+    "pin": "gitlink"
+  },
+  "presentation_core": {
+    "url": "https://github.com/RetroPortingToolKit/recomp-presentation-core.git",
+    "path": "external/shared-cores/recomp-presentation-core",
+    "license": "MIT (see LICENSE-SCOPE.md; Genesis pacing notice retained for provenance)",
+    "role": "Shared scanout fit, pointer mapping, field pacing and PNG capture",
     "pin": "gitlink"
   }
 }

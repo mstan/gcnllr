@@ -9,16 +9,24 @@ Disc-only builds embed these fonts and ship the notice. The original IPL
 provider reads its fonts from the supplied firmware.
 
 
-`third_party/lle/recompiler` is the pinned `mstan/powerpc-recomp-core` source
+`third_party/lle/recompiler` is the pinned `RetroPortingToolKit/powerpc-recomp-core` source
 package, extracted from this repository at `f07bfb9` without instruction or
 code-generation changes. Its GPL license, DolRecomp ancestry, upstream notices
 and extraction provenance are preserved in the package. It is not covered by
 this repository's MIT license.
 
-`third_party/lle/runtime` is the pinned `mstan/gc-wii-core` package. Its DSP
+`third_party/lle/runtime` is the pinned `RetroPortingToolKit/gc-wii-core` package. Its DSP
 submodule comes from `mstan/gc-dsp-core`; shared IPL descrambler and trace-format
 sources are included in the machine package. Original source notices and GPL
 terms remain in effect. Extraction does not relicense the imported code.
+
+`external/shared-cores` pins RetroPortingToolKit host cores: recomp-audio-core
+(audio delivery), recomp-input-core (controller selection, physical transfer,
+reconnect identity, bindings and held state), recomp-presentation-core
+(scanout fit, pointer mapping, field pacing and PNG capture),
+recomp-diagnostics-core and recomp-persistence-core. Each keeps its own
+`LICENSE` and `LICENSE-SCOPE.md`; player packages ship them under `LICENSES/`.
+The presentation core's historical Genesis pacing notice is retained for provenance.
 
 `tools/firmware_direct_calls.py` and its generated runtime adapt the generic
 call/return preparation from BlueWake `scripts/windows/direct_calls.py` and

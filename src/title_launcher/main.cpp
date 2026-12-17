@@ -1303,7 +1303,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     auto initial_pads = gcnllr::gamecube_input::defaults();
     if constexpr (reader_supported) initial_pads[reader_port] = gcnllr::reader::defaults();
     auto pads = initial_pads;
-    gcnllr::gamecube_input::Profile second_pads{};
+    auto second_pads = gcnllr::gamecube_input::unassigned_profile();
     const auto second_path=fs::path("GameCube2") / "controllers.cfg";
     RecompLauncherCSettings defaults = settings;
     if (optional_handheld && !reader_supported) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
@@ -1316,7 +1316,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         if (fs::exists("controllers.cfg") && !gcnllr::gamecube_input::load("controllers.cfg", pads))
             throw std::runtime_error("The controller settings could not be read.");
         if constexpr (reader_supported) {
-            if (!profile.reader_controls_saved && pads[reader_port].device.empty())
+            if (!profile.reader_controls_saved && pads[reader_port].sources == RI_SOURCE_NONE)
                 pads[reader_port] = initial_pads[reader_port];
         }
         gcnllr::controllers::read(defaults, initial_pads, {}, reader_port);
@@ -1355,9 +1355,9 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
                 // play must not reset a handheld or change the recorded topology.
                 profile.local_handheld_mask = 0;
                 for (int i = 0; i < handheld_ports; ++i) {
-                    const auto& key = pads[i].device;
+                    const auto key = gcnllr::gamecube_input::device_key(pads[i]);
                     if (key == "keyboard" || std::any_of(devices.begin(), devices.end(),
-                            [&](const auto& d) { return key == d.key; }))
+                            [&](const auto& d) { return key == gcnllr::gamecube_input::device_key(d); }))
                         profile.local_handheld_mask |= 1u << i;
                 }
             }

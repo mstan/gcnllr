@@ -60,9 +60,16 @@ if(GCNLLR_SOFTWARE_GX_SDL_DISPLAY)
     enable_language(CXX)
   endif()
   add_library(gcnllr-software-display-sdl SHARED "${CMAKE_CURRENT_LIST_DIR}/sdl_display.cpp")
-  target_include_directories(gcnllr-software-display-sdl PRIVATE "${_root}/include")
+  foreach(_core IN ITEMS recomp-input::core retro-runtime::presentation)
+    if(NOT TARGET ${_core})
+      message(FATAL_ERROR "The software presenter requires the pinned ${_core} target")
+    endif()
+  endforeach()
+  target_include_directories(gcnllr-software-display-sdl PRIVATE "${_root}/include"
+    "${_root}/third_party/lle/runtime/native/gx" "${_root}/third_party/lle/runtime/include")
   target_compile_features(gcnllr-software-display-sdl PRIVATE cxx_std_20)
-  target_link_libraries(gcnllr-software-display-sdl PRIVATE SDL3::SDL3)
+  target_link_libraries(gcnllr-software-display-sdl PRIVATE SDL3::SDL3 recomp-input::core
+    retro-runtime::presentation)
   set_target_properties(gcnllr-software-display-sdl PROPERTIES CXX_VISIBILITY_PRESET hidden
     RUNTIME_OUTPUT_DIRECTORY "${GCNLLR_SOFTWARE_GX_BINARY_DIR}"
     LIBRARY_OUTPUT_DIRECTORY "${GCNLLR_SOFTWARE_GX_BINARY_DIR}")
