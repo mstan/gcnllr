@@ -1117,10 +1117,10 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.card_paths=&card_provider;
 #if GCNLLR_TITLE_NETPLAY
     RecompNetplayHostHooks netplay{};
-    netplay.game_name = title_name;
+    netplay.game_name = title_netplay_name;
     netplay.game_version = netplay_version;
     netplay.content_fingerprint = disc_sha256;
-    netplay.default_lobby_name = title_name;
+    netplay.default_lobby_name = title_netplay_name;
     netplay.platform = "gamecube";
     netplay.input_player = 0;
     netplay.netplay_max_players = handheld_ports ? handheld_ports : 4;

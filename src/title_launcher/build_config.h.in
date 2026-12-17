@@ -12,6 +12,7 @@ inline constexpr int title_mouse_sensitivity=@GCN_TITLE_mouse_sensitivity@;
 inline constexpr char title_mouse_help[]="@GCN_TITLE_mouse_help@";
 
 inline constexpr char title_name[]="@GCN_TITLE_name@";
+inline constexpr char title_netplay_name[]="@GCN_TITLE_netplay_name@";
 inline constexpr char profile_name[]="@GCN_TITLE_profile_name@";
 inline constexpr char disc_id[]="@GCN_TITLE_disc_id@";
 inline constexpr int disc_number=@GCN_TITLE_disc_number@;

@@ -25,6 +25,22 @@ function(gcnllr_add_title title_directory)
   foreach(key IN LISTS _identity_keys)
     string(JSON GCN_TITLE_${key} GET "${_title}" ${key})
   endforeach()
+  # Online presence and room discovery require an exact match after the
+  # lobby's 32-character name limit. A short identity leaves window, profile
+  # and display titles unchanged.
+  string(JSON _type ERROR_VARIABLE _missing TYPE "${_title}" application netplay_name)
+  if(_missing)
+    set(GCN_TITLE_netplay_name "${GCN_TITLE_name}")
+  else()
+    string(JSON GCN_TITLE_netplay_name GET "${_title}" application netplay_name)
+    string(LENGTH "${GCN_TITLE_netplay_name}" _bytes)
+    string(STRIP "${GCN_TITLE_netplay_name}" _clean)
+    if(NOT _type STREQUAL "STRING" OR _bytes GREATER 32 OR
+       NOT _clean STREQUAL GCN_TITLE_netplay_name OR
+       NOT GCN_TITLE_netplay_name MATCHES "^[A-Za-z0-9_. -]+$")
+      message(FATAL_ERROR "Use 1 to 32 plain characters for application.netplay_name")
+    endif()
+  endif()
   foreach(key IN ITEMS executable profile_name players widescreen)
     string(JSON GCN_TITLE_${key} GET "${_title}" application ${key})
   endforeach()
