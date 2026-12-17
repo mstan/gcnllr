@@ -2,6 +2,7 @@
 # Gameplay Diagnostics session recorder (beads-dvy.1.57). Linked into every
 # player product; it records only when the launcher passes --session-record.
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/DiscSource.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SharedHostServices.cmake")
 
 function(gcnllr_add_session_replay)
@@ -20,6 +21,8 @@ endfunction()
 function(_gcnllr_session_replay_sources target scope)
   get_filename_component(_gcnllr_session_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
   target_include_directories(${target} ${scope} "${_gcnllr_session_root}/src/recompcore")
+  gcnllr_add_disc_source()
+  target_link_libraries(${target} PRIVATE gcnllr_disc_source)
   target_compile_features(${target} PRIVATE cxx_std_17)
   target_link_libraries(${target} ${scope} recomp-diagnostics-core::core PRIVATE ZLIB::ZLIB)
   # XXH3 is used header-only (XXH_INLINE_ALL): the title's bundled copy when

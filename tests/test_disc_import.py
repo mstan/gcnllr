@@ -19,19 +19,17 @@ def title():
 
 
 class Reader:
-    """Stands in for gcnllr-disc-image: describes a container and writes its logical disc."""
-
     def __init__(self, container, logical):
-        self.container, self.logical, self.expansions = container, logical, 0
+        self.container, self.logical = container, logical
 
-    def __call__(self, command, path, *rest):
-        if command == "expand":
-            total, output, stamps = rest
-            self.stamps = stamps
-            self.expansions += 1
-            Path(output).write_bytes(self.logical[:total].ljust(total, b"\0"))
-        return {"container": self.container, "nkit": self.container.startswith("nkit"),
-                "size": len(self.logical)}
+    def __call__(self, command, path, *rest, ranges=()):
+        if command == "digest":
+            total, self.stamps = rest
+            data = self.logical[:total].ljust(total, b"\0")
+            return {"sha256": hashlib.sha256(data).hexdigest(),
+                    "content": hashlib.sha256(b"".join(data[a:b] for a,b in ranges)).hexdigest()}
+        assert command == "describe"
+        return {"container": self.container, "size": len(self.logical)}
 
 
 class DiscImport(unittest.TestCase):
@@ -56,10 +54,9 @@ class DiscImport(unittest.TestCase):
             mounted, identity = disc_import.import_disc(path, title(), None, self.profile)
         self.assertEqual(mounted, path)
         self.assertEqual(identity["sha256"], title()["disc_sha256"])
-        self.assertEqual(reader.expansions, 0)
         self.assertFalse((self.profile / "disc-cache").exists())
 
-    def test_container_expands_once_into_the_cache_as_the_same_disc(self):
+    def test_container_stays_in_place_with_logical_identity(self):
         for container in ("rvz", "gcz", "wia", "gamecube-ciso", "nkit-iso", "nkit-rvz"):
             with self.subTest(container=container):
                 path = self.image("game." + container, b"packed-" + container.encode())
@@ -67,31 +64,28 @@ class DiscImport(unittest.TestCase):
                 with patch.object(disc_import, "run_tool", reader):
                     mounted, identity = disc_import.import_disc(path, title(), None, self.profile)
                     again, _ = disc_import.import_disc(path, title(), None, self.profile)
-                self.assertEqual(mounted.parent, self.profile / "disc-cache")
+                self.assertEqual(mounted, path)
                 self.assertEqual(again, mounted)
-                self.assertEqual(reader.expansions, 1)
                 self.assertEqual(reader.stamps, self.profile / "disc-verification")
                 self.assertEqual(identity["sha256"], title()["disc_sha256"])
                 self.assertEqual(path.read_bytes(), b"packed-" + container.encode())
-                self.assertEqual(sorted(p.suffix for p in mounted.parent.iterdir()).count(".iso"),
-                                 len(list(mounted.parent.iterdir())))
+                self.assertFalse((self.profile / "disc-cache").exists())
 
-    def test_damaged_cache_entry_is_recreated_from_the_original(self):
+    def test_content_match_retains_actual_disc_identity(self):
+        data = ORIGINAL[:2048] + bytes(2048)
+        content = {"original": title()["disc_sha256"], "ranges": [[0, 2048]],
+                   "sha256": hashlib.sha256(ORIGINAL[:2048]).hexdigest()}
         path = self.image("game.rvz", b"packed")
-        reader = Reader("rvz", ORIGINAL)
-        with patch.object(disc_import, "run_tool", reader):
-            mounted, _ = disc_import.import_disc(path, title(), None, self.profile)
-            mounted.write_bytes(b"\0" * SIZE)
-            disc_import.import_disc(path, title(), None, self.profile)
-        self.assertEqual(reader.expansions, 2)
-        self.assertEqual(mounted.read_bytes(), ORIGINAL)
+        with patch.object(disc_import, "run_tool", Reader("rvz", data)):
+            _, identity = disc_import.import_disc(path, title(), content, self.profile)
+        self.assertEqual(identity["sha256"], hashlib.sha256(data).hexdigest())
 
     def test_other_disc_fails_and_leaves_no_partial_cache(self):
         path = self.image("other.rvz", b"packed")
         with patch.object(disc_import, "run_tool", Reader("rvz", bytes(SIZE))):
             with self.assertRaises(ValueError):
                 disc_import.import_disc(path, title(), None, self.profile)
-        self.assertEqual(list((self.profile / "disc-cache").iterdir()), [])
+        self.assertFalse((self.profile / "disc-cache").exists())
 
     def test_reader_failure_is_reported(self):
         path = self.image("broken.rvz", b"packed")

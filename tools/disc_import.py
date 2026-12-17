@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 CHUNK = 1 << 20
@@ -39,9 +38,10 @@ def image_tool():
     return tool
 
 
-def run_tool(*arguments):
+def run_tool(*arguments, ranges=()):
     """GCM, GameCube CISO, GCZ, WIA, RVZ and NKit are decoded by recomp-image-core."""
     result = subprocess.run([str(image_tool()), *map(str, arguments)], capture_output=True,
+                            input="".join(f"{a} {b}\n" for a, b in ranges),
                             text=True, encoding="utf-8", errors="replace",
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
@@ -56,52 +56,47 @@ def describe(path):
     return run_tool("describe", path)
 
 
-def verify(path, title, content):
-    import workflow_support as workflow
-    if not content:
-        return workflow.validate_original_identity(path, title)
-    if path.stat().st_size != title.get("disc_size", DISC_SIZE):
-        raise ValueError("Incomplete GameCube image.")
-    identity = workflow.identity(path)
-    if identity["sha256"] != title["disc_sha256"]:
-        with path.open("rb") as image:
-            if (content["original"] != title["disc_sha256"] or not content["ranges"] or
-                    content_digest(image, content["ranges"]) != content["sha256"]):
-                raise ValueError("The game files or revision differ from the supported disc.")
-    # Preserve the actual mounted SHA-256 for netplay and recordings.
-    return identity
+class LogicalDisc:
+    """Seekable reads of embedded client files, through the same decoder as Play."""
+    def __init__(self, path, total, profile):
+        self.path, self.total, self.stamps = path, total, profile / "disc-verification"
+        self.position = 0
+
+    def seek(self, offset):
+        if not 0 <= offset <= self.total:
+            raise ValueError("Invalid GameCube disc offset.")
+        self.position = offset
+
+    def read(self, size):
+        if not 0 <= size <= self.total - self.position:
+            raise ValueError("Invalid GameCube disc range.")
+        if not size:
+            return b""
+        result = subprocess.run([str(image_tool()), "read", str(self.path), str(self.total),
+                                 str(self.stamps), str(self.position), str(size)], capture_output=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode or len(result.stdout) != size:
+            raise ValueError(result.stderr.decode("utf-8", "replace").strip() or "Incomplete GameCube disc read.")
+        self.position += size
+        return result.stdout
 
 
 def import_disc(path, title, content, profile):
-    """Called under the profile lock. Never replace the player's input."""
+    """Validate the drive's logical bytes and preserve the selected path."""
     total = title.get("disc_size", DISC_SIZE)
-    info = path.stat()
     image = describe(path)
-    plain = image["container"] == "gcm"
-    if plain and (image["size"] == total or not content):
-        return path, verify(path, title, content)
-    if plain and image["size"] < content["ranges"][-1][1]:
-        raise ValueError("The image ends before the last game file.")
-    folder = profile / "disc-cache"
-    folder.mkdir(exist_ok=True)
-    key = hashlib.sha256(str((path, info.st_size, info.st_mtime_ns, total)).encode()).hexdigest()
-    cached = folder / (key + ".iso")
-    if cached.is_file():
-        try:
-            return cached, verify(cached, title, content)
-        except ValueError:
-            pass  # Recreate a damaged cache entry from the original.
-    descriptor, name = tempfile.mkstemp(dir=folder)
-    os.close(descriptor)
-    pending = Path(name)
-    try:
-        # NKit stamps are per user and shared with the launcher's admission check.
-        stamps = profile / "disc-verification"
-        stamps.mkdir(exist_ok=True)
-        run_tool("expand", path, total, pending, stamps)
-        identity = verify(pending, title, content)
-        pending.replace(cached)
-        identity["path"] = str(cached.resolve())
-        return cached, identity
-    finally:
-        pending.unlink(missing_ok=True)
+    ranges = content["ranges"] if content else ()
+    if image["container"] == "gcm" and image["size"] < total:
+        if not ranges or image["size"] < ranges[-1][1]:
+            raise ValueError("The image ends before the last game file.")
+    if image["container"] == "gcm" and not content and image["size"] != total:
+        raise ValueError("Incomplete GameCube image.")
+    stamps = profile / "disc-verification"
+    stamps.mkdir(exist_ok=True)
+    result = run_tool("digest", path, total, stamps, ranges=ranges)
+    if result["sha256"] != title["disc_sha256"]:
+        if (not ranges or content["original"] != title["disc_sha256"] or
+                result["content"] != content["sha256"]):
+            raise ValueError("The game files or revision differ from the supported disc.")
+    # Netplay and recordings identify all logical bytes, including padding.
+    return path, {"path": str(path.resolve()), "sha256": result["sha256"]}

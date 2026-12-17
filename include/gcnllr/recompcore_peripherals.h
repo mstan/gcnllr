@@ -4,6 +4,7 @@
 #include "gxruntime/di.h"
 #include "si/si.h"
 #include <gc_wii/di_read_timing.h>
+#include <gc_wii/disc_source.h>
 #include <stddef.h>
 #include <stdio.h>
 #ifdef __cplusplus
@@ -36,7 +37,7 @@ typedef struct GcnNativePeripherals {
     void (*link_observer)(void* user,u32 port,u32 kind);
     void* link_observer_user;
 #endif
-    FILE* disc;
+    GcnDiscSource disc;
     struct GcnDiscPreparation* disc_preparation;
     u64 disc_size;
     u64 disc_reads, disc_bytes, disc_io_ticks, pad_transfers, pad_polls;
