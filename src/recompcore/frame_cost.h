@@ -3,6 +3,7 @@
 #define GCNLLR_FRAME_COST_H
 #include "gcnllr/recompcore_frame_cost.h"
 #include "gcnllr/hitch_ring.h"
+#include <string.h>
 #ifndef _WIN32
 #include <time.h>
 #else
@@ -27,6 +28,39 @@ static inline uint64_t gcn_frame_now(void) {
 #endif
 }
 
+/* Query the calling thread only. Unsupported hosts leave the optional CPU
+ * observations at zero. Cycle counts are independent of elapsed QPC ticks. */
+static inline uint64_t gcn_main_cycles(void) {
+#ifdef _WIN32
+    ULONG64 cycles=0;
+    if(QueryThreadCycleTime(GetCurrentThread(),&cycles))return cycles;
+#endif
+    return 0;
+}
+static inline uint32_t gcn_main_switches(void) {
+#ifdef _WIN32
+    /* ThreadSystemThreadInformation (40), SYSTEM_THREAD_INFORMATION.
+     * Optional on older Windows. Do not enumerate threads at each field. */
+    typedef LONG (NTAPI *Query)(HANDLE,ULONG,void*,ULONG,ULONG*);
+    typedef struct {
+        LARGE_INTEGER kernel,user,created;
+        ULONG wait;
+        void *start,*process,*thread;
+        LONG priority,base;
+        ULONG switches,state,reason;
+    } Info;
+    static Query query;
+    static int tried;
+    if(!tried) {
+        query=(Query)(uintptr_t)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationThread");
+        tried=1;
+    }
+    Info info={0};
+    if(query && query(GetCurrentThread(),40,&info,sizeof(info),NULL)>=0)return info.switches;
+#endif
+    return 0;
+}
+
 static inline void gcn_frame_cost_init(GcnFrameCostRing* ring) {
 #ifdef _WIN32
     LARGE_INTEGER frequency;
@@ -36,10 +70,16 @@ static inline void gcn_frame_cost_init(GcnFrameCostRing* ring) {
     ring->ticks_per_second=1000000000ull;
 #endif
     ring->cursor=gcn_frame_now();
+    ring->cycle_cursor=gcn_main_cycles();
+    ring->switch_cursor=gcn_main_switches();
 }
 
 static inline void gcn_frame_account(GcnFrameCostRing* ring) {
     const uint64_t now=gcn_frame_now();
+    const uint64_t cycles=gcn_main_cycles();
+    if(ring->cycle_cursor && cycles>=ring->cycle_cursor)
+        ring->phase_cycles[ring->phase]+=cycles-ring->cycle_cursor;
+    ring->cycle_cursor=cycles;
     ring->ticks[ring->phase]+=now-ring->cursor;
     ring->cursor=now;
 }
@@ -181,10 +221,18 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     sample->field=field;
     sample->time_ns=gcn_frame_ns(ring,ring->cursor);
     sample->xfb_generation=xfb_generation;
+#ifdef _WIN32
+    sample->processor=GetCurrentProcessorNumber();
+#endif
+    const uint32_t switches=gcn_main_switches();
+    sample->context_switches=switches>=ring->switch_cursor ? switches-ring->switch_cursor : 0;
+    ring->switch_cursor=switches;
     sample->timeline=ring->timeline;
     ring->timeline=(GcnFieldTimeline){0};
     for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
         sample->phase_ns[phase]=gcn_frame_ns(ring,ring->ticks[phase]);
+        sample->phase_cycles[phase]=ring->phase_cycles[phase];
+        ring->phase_cycles[phase]=0;
         ring->ticks[phase]=0;
     }
     const GcnFrameWork* prev=&ring->work_cursor;
@@ -282,6 +330,13 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
         fputs(",\"split\":{",file);
         for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
             fprintf(file,"%s\"%s\":%llu",phase?",":"",gcn_frame_split_keys[phase],(unsigned long long)s->phase_ns[phase]);
+        fprintf(file,"},\"processor\":%u,\"context_switches\":%u,\"main_cycles\":{",
+                s->processor,s->context_switches);
+        for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase) {
+            const char* key=gcn_frame_split_keys[phase];
+            fprintf(file,"%s\"%.*s\":%llu",phase?",":"",(int)strlen(key)-3,key,
+                    (unsigned long long)s->phase_cycles[phase]);
+        }
         fputs("},\"stage\":",file);
         gcn_frame_stage_dump(file,&s->work.stage);
 #ifdef GCN_FRAME_TIMELINE_VERSION

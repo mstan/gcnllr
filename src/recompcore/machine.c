@@ -223,6 +223,7 @@ typedef struct GcnNativeMachine {
     bool title_entered;
     bool skip_bios;
     u64 firmware_xfb_generation;
+    u64 frame_wait[GCN_FRAME_WAIT_OUTCOME_COUNT],frame_wait_count,frame_wait_cycles;
     u64 scanout_native_ns;
     u64 field_native_ns;
     bool firmware_gx_edge;
@@ -237,7 +238,6 @@ typedef struct GcnNativeMachine {
     GcnMissTable dev_misses;
     GcnMissSite* dev_miss_current;
     u64 dev_enters,dev_function_services,dev_frame_slot_waits,dev_timebase_waits;
-    u64 dev_frame_wait[GCN_FRAME_WAIT_OUTCOME_COUNT];
     u32 dev_entries[GCN_DEV_ENTRY_HISTORY];
     u32 dev_entry_cursor;
     bool dev_miss_active,dev_exception_recorded;
@@ -904,7 +904,7 @@ static void dev_counters_publish(GcnNativeMachine* m,u64 field) {
     _Static_assert(NATIVE_TIME_COUNT<=sizeof(now.clock_commits)/sizeof(*now.clock_commits),"clock origins");
     for(unsigned i=0;i<NATIVE_TIME_COUNT;++i)now.clock_commits[i]=m->function_clock_commits[i];
 #endif
-    memcpy(now.frame_wait,m->dev_frame_wait,sizeof(now.frame_wait));
+    memcpy(now.frame_wait,m->frame_wait,sizeof(now.frame_wait));
     GcnDevCounterRing* ring=&m->dev_counters;
     GcnDevCounterSample* sample=&ring->samples[field%GCN_FRAME_COST_CAPACITY];
     const u64* after=(const u64*)&now;const u64* before=(const u64*)&ring->cursor;
@@ -947,6 +947,11 @@ static void field_service(GcnNativeMachine* m) {
 /* Cumulative stage counters for the frame ring (published per field). */
 static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     const GcnllrNativeGxStatus* gx=&m->host_graphics;
+    s->gx_reinterpret_count=gx->reinterpret_count;s->gx_reinterpret_ns=gx->reinterpret_ns;
+    s->render_cpu_ns=gx->render_cpu_ns;s->fifo_cpu_ns=gx->fifo_cpu_ns;
+    s->compile_cpu_ns=gx->compile_cpu_ns;s->cache_writer_cpu_ns=gx->cache_writer_cpu_ns;
+    s->session_writer_cpu_ns=gcn_session_writer_cpu_ns();
+    s->blob_writer_cpu_ns=gx->blob_writer_cpu_ns;
     s->gx_palette_hits=gx->palette_hits;s->gx_palette_conversions=gx->palette_conversions;
     s->gx_palette_convert_ns=gx->palette_convert_ns;s->gx_palette_create_ns=gx->palette_create_ns;
     s->gx_palette_uncached=gx->palette_uncached;
@@ -970,6 +975,19 @@ static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     handheld_counters(m,s);
 #endif
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    s->ppc_thread_saves=m->function_resume_events[GCN_RESUME_THREAD_SAVE];
+    s->ppc_frame_waits=m->frame_wait_count;
+    s->ppc_frame_wait_cycles=m->frame_wait_cycles;
+    s->ppc_wait_interrupt=m->frame_wait[GCN_FRAME_WAIT_BAIL_INTERRUPT];
+    s->ppc_wait_ee_off=m->frame_wait[GCN_FRAME_WAIT_BAIL_EE_OFF];
+    s->ppc_wait_not_thread=m->frame_wait[GCN_FRAME_WAIT_BAIL_NOT_THREAD];
+    s->ppc_wait_ready_queue=m->frame_wait[GCN_FRAME_WAIT_BAIL_READY_QUEUE];
+    s->ppc_wait_loop_ee_off=m->frame_wait[GCN_FRAME_WAIT_LOOP_EE_OFF];
+    s->ppc_wait_loop_ready_queue=m->frame_wait[GCN_FRAME_WAIT_LOOP_READY_QUEUE];
+    s->ppc_wait_resume=m->frame_wait[GCN_FRAME_WAIT_DONE_RESUME];
+    s->ppc_wait_slots=m->frame_wait[GCN_FRAME_WAIT_DONE_SLOTS];
+    s->ppc_wait_guard=m->frame_wait[GCN_FRAME_WAIT_BAIL_GUARD];
+    s->ppc_wait_deadline=m->frame_wait[GCN_FRAME_WAIT_DONE_DEADLINE];
     s->ppc_work_cycles=m->function_cpu.work;
     s->ppc_services=m->function_services;s->ppc_generated_services=m->function_generated_services;
     s->ppc_skipped_cycles=m->function_idle.skipped;
@@ -1152,6 +1170,7 @@ static void field_present(void* user,double seconds) {
         .gx_readback_ns=gx->readback_ns,.disc_io_ticks=m->peripherals.disc_io_ticks};
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     work.audio_submit_ns=gcn_native_audio_host_submit_ns();
+    work.stage.audio_cpu_ns=gcn_native_audio_worker_ns();
 #endif
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     memcpy(work.native_resume,m->function_resume_events,sizeof(work.native_resume));
@@ -2248,7 +2267,10 @@ int main(int argc, char** argv) {
     machine.host_graphics.pad.substick_x=machine.host_graphics.pad.substick_y=128;
     session_si_input(&machine,&machine.admitted);
     if(!session.replay)machine.session_script=session_script_open(getenv("GCNLLR_TEST_INPUT_SCRIPT"));
-    if(machine.session_script)machine.session_script->hidden_match=hidden && muted && session_netplay!=NULL;
+    if(machine.session_script) {
+        machine.session_script->hidden=hidden;
+        machine.session_script->hidden_match=hidden && muted && session_netplay!=NULL;
+    }
     if(getenv("GCNLLR_PREPARE_MEDIA") && !machine.session_script) {
         fprintf(stderr,"Unable to start the menu capture script.\n");
         gcn_recompcore_firmware_destroy(machine.firmware);

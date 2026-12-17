@@ -8,21 +8,6 @@
 #include <stdint.h>
 #include "gcnllr/recompcore_frame_cost.h"
 
-/* Outcomes of the native frame-slot wait. Bails return to the original SDK
- * yield; completions end the wait without it. */
-typedef enum GcnFrameWaitOutcome {
-    GCN_FRAME_WAIT_BAIL_INTERRUPT,     /* inside a native interrupt handler */
-    GCN_FRAME_WAIT_BAIL_EE_OFF,        /* MSR.EE clear on entry */
-    GCN_FRAME_WAIT_BAIL_NOT_THREAD,    /* no current thread, or context != thread */
-    GCN_FRAME_WAIT_BAIL_READY_QUEUE,   /* run queue nonzero on entry */
-    GCN_FRAME_WAIT_LOOP_EE_OFF,        /* MSR.EE cleared while waiting */
-    GCN_FRAME_WAIT_LOOP_READY_QUEUE,   /* a thread became ready while waiting */
-    GCN_FRAME_WAIT_DONE_RESUME,        /* a delivered interrupt switched/resumed */
-    GCN_FRAME_WAIT_DONE_SLOTS,         /* pending slots drained or abort flag set */
-    GCN_FRAME_WAIT_DONE_DEADLINE,      /* SDK abort deadline elapsed */
-    GCN_FRAME_WAIT_OUTCOME_COUNT
-} GcnFrameWaitOutcome;
-
 /* Monotonic machine counters. The ring stores the difference per present. */
 typedef struct GcnDevCounters {
     uint64_t native_instructions, interpreted_instructions;

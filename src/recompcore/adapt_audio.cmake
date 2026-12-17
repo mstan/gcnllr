@@ -38,7 +38,10 @@ string(REPLACE "${_audio_throttle}"
 string(REPLACE "${_audio_delay}"
   "${_audio_delay}\n        gcn_hitch_record(GCN_HITCH_AUDIO_THROTTLE,uint32_t(queued-max_queued),0,throttle_begin,gcn_hitch_now_ns(),0);"
   _audio_observed "${_audio_observed}")
-string(PREPEND _audio_observed "#include <gcnllr/hitch_ring.h>\n")
+string(REPLACE "    if (total>0) requested.fetch_add"
+  "    static thread_local gcnllr::WorkerClocks::Member observation(audio_workers);\n    if (total>0) requested.fetch_add"
+  _audio_observed "${_audio_observed}")
+string(PREPEND _audio_observed "#include <gcnllr/hitch_ring.h>\n#include <gcnllr/worker_clock.hpp>\nstatic gcnllr::WorkerClocks audio_workers;\nextern \"C\" uint64_t gcn_native_audio_worker_ns(void){return audio_workers.ns();}\n")
 set(_audio_observed_path "${CMAKE_CURRENT_BINARY_DIR}/audio_hitch_session.cpp")
 file(CONFIGURE OUTPUT "${_audio_observed_path}" CONTENT "${_audio_observed}" @ONLY)
 get_target_property(_audio_sources recomp_audio_aurora_gpl SOURCES)

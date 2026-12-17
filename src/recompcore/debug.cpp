@@ -155,7 +155,7 @@ Value dev_counters(const GcnDevCounters& c,bool native_collected) {
     static constexpr const char* clocks[]={"service","read","write","gather","system","replay","shutdown","unused"};
     static_assert(std::size(clocks)==sizeof(GcnDevCounters::clock_commits)/sizeof(uint64_t));
     static constexpr const char* waits[]={"bail_interrupt","bail_ee_off","bail_not_thread","bail_ready_queue",
-        "loop_ee_off","loop_ready_queue","done_resume","done_slots","done_deadline"};
+        "loop_ee_off","loop_ready_queue","done_resume","done_slots","done_deadline","bail_guard"};
     static_assert(std::size(waits)==GCN_FRAME_WAIT_OUTCOME_COUNT);
     Object clock,wait;
     for(unsigned i=0;i<std::size(clocks);++i)if(c.clock_commits[i])clock[clocks[i]]=number(c.clock_commits[i]);

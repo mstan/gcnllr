@@ -286,6 +286,10 @@ def native_functions(work,compiler,annotations,**options):
     identity={'title':title,'compiler':digest(compiler),'generator':digest(Path(__file__)),
               'hook_codegen':digest(Path(__file__).with_name('native_hook_codegen.py')),
               'hooks':digest(hook_path) if hook_path else None,'options':options,'rels':modules}
+    slot=PROFILE.get('native_frame_wait') or {}
+    simple_wait=options.get('native_frame_wait') and slot.get('yield_sha256')
+    if simple_wait:
+        identity['yield_loop']=digest(Path(__file__).with_name('native_frame_wait.py'))
     if overlay is not None:
         identity['annotation_overlay']=digest(Path(__file__).with_name('decomp_overlay.py'))
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
@@ -304,6 +308,9 @@ def native_functions(work,compiler,annotations,**options):
         # continuation state; misses continue from their published state.
         state=[] if options.get('native_instruction_state') else ['--no-instruction-state']
         subprocess.run([str(compiler),'function-native',*state,str(dol),str(symbols),str(output/'dol'),*arguments],check=True)
+        if simple_wait:
+            from native_frame_wait import bind_yield_loop
+            bind_yield_loop(output/'dol',dol,slot)
         if hooks is not None:
             with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
         if overlay is not None:

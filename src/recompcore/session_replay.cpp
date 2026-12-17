@@ -40,6 +40,39 @@
 #endif
 
 namespace {
+#ifdef _WIN32
+// The shared replay writer starts one private worker in create(). Sample
+// only this process, once either side of creation. Skip ambiguous starts.
+static std::vector<DWORD> process_threads() {
+    using Next=LONG (NTAPI*)(HANDLE,HANDLE,ACCESS_MASK,ULONG,ULONG,HANDLE*);
+    const auto next=reinterpret_cast<Next>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtGetNextThread"));
+    std::vector<DWORD> ids;
+    if(!next)return ids;
+    HANDLE last=nullptr,thread=nullptr;
+    while(next(GetCurrentProcess(),last,THREAD_QUERY_LIMITED_INFORMATION,0,0,&thread)>=0) {
+        if(last)CloseHandle(last);
+        ids.push_back(GetThreadId(thread));
+        last=thread;
+    }
+    if(last)CloseHandle(last);
+    return ids;
+}
+struct WriterClock {
+    HANDLE worker{};
+    void bind(const std::vector<DWORD>& before) {
+        if(worker)CloseHandle(worker);
+        worker=nullptr;
+        if(before.empty())return;
+        DWORD id=0;
+        for(auto tid:process_threads())if(std::find(before.begin(),before.end(),tid)==before.end()) {
+            if(id)return;
+            id=tid;
+        }
+        if(id)worker=OpenThread(THREAD_QUERY_LIMITED_INFORMATION,FALSE,id);
+    }
+    ~WriterClock(){if(worker)CloseHandle(worker);}
+} writer_clock;
+#endif
 using recomp::diagnostics::ReplayWriter;
 namespace fs = std::filesystem;
 
@@ -764,6 +797,17 @@ extern "C" bool gcn_session_failed(void) { return S.mode == Mode::Play && S.fail
 extern "C" bool gcn_session_finished(void) { return S.mode == Mode::Play && S.finished; }
 extern "C" bool gcn_session_diverged(void) { return S.mode == Mode::Play && S.diverged; }
 extern "C" const char* gcn_session_directory(void) { return S.dir.c_str(); }
+extern "C" uint64_t gcn_session_writer_cpu_ns(void) {
+#ifdef _WIN32
+    FILETIME start,exit,kernel,user;
+    if(writer_clock.worker && GetThreadTimes(writer_clock.worker,&start,&exit,&kernel,&user)) {
+        auto ticks=[](FILETIME t){return uint64_t(t.dwHighDateTime)<<32 | t.dwLowDateTime;};
+        return (ticks(kernel)+ticks(user))*100;
+    }
+#endif
+    return 0;
+}
+
 extern "C" GcnSessionStats gcn_session_stats(void) { return S.stats; }
 extern "C" const char* gcn_session_header(const char* key) {
     const auto found = S.header.find(key ? key : "");
@@ -870,7 +914,13 @@ extern "C" bool gcn_session_record_begin(const char* dir, const GcnSessionHeader
     }
     RS = RenderStart{};
     header += S.full ? "DIGEST full\n" : "DIGEST slice " + std::to_string(kSlice) + "\n";
+#ifdef _WIN32
+    const auto before=process_threads();
+#endif
     S.writer = ReplayWriter::create_with_capacity(ReplayWriter::Format::Hashed64, S.options.queue_bytes);
+#ifdef _WIN32
+    writer_clock.bind(before);
+#endif
     if (!S.writer || !S.writer->begin(S.path, header, {}, {})) {
         std::fprintf(stderr, "[session-record] cannot start the replay writer for %s; recording is off\n", S.dir.c_str());
         S.writer.reset();

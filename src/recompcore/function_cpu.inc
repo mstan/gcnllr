@@ -952,45 +952,78 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
 /* The caller has proved this is a frame slot wait. Other runnable threads use
  * the original SDK scheduling path. Only an idle main thread advances time
  * straight to the next real device event or the existing abort deadline. */
-#if GCNLLR_DEVELOPMENT
-#define FRAME_WAIT(outcome,value) (++m->dev_frame_wait[GCN_FRAME_WAIT_##outcome],(value))
-#else
-#define FRAME_WAIT(outcome,value) (value)
-#endif
-bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
-                              u32 pending_slots,u32 aborted,u64 started) {
+#define FRAME_WAIT(outcome,value) (++m->frame_wait[GCN_FRAME_WAIT_##outcome],(value))
+static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop) {
     GcnNativeMachine* m=native->host;
     if(m->function_interrupt)return FRAME_WAIT(BAIL_INTERRUPT,false);
-    if(!(m->cpu->msr&PPC_MSR_EE))return FRAME_WAIT(BAIL_EE_OFF,false);
-    const u8* current_context=function_ram(m,0xd4u,4);
-    const u8* current_thread=function_ram(m,0xe4u,4);
-    if(!current_context || !current_thread || !dr_native_read_be(current_thread,4) ||
-       dr_native_read_be(current_context,4)!=dr_native_read_be(current_thread,4))
+    if(!(m->cpu->msr&PPC_MSR_EE))
+        return loop ? FRAME_WAIT(LOOP_EE_OFF,false) : FRAME_WAIT(BAIL_EE_OFF,false);
+    const u8* context=dr_native_mem1(native,GC_RAM_BASE+0xd4u,4);
+    const u8* thread=dr_native_mem1(native,GC_RAM_BASE+0xe4u,4);
+    if(!context || !thread || !dr_native_read_be(thread,4) ||
+       dr_native_read_be(context,4)!=dr_native_read_be(thread,4))
         return FRAME_WAIT(BAIL_NOT_THREAD,false);
-    const u8* queue=function_ram(m,ready_queue&0x1fffffffu,4);
-    const u8* pending=function_ram(m,pending_slots&0x1fffffffu,4);
-    const u8* stop=function_ram(m,aborted&0x1fffffffu,1);
-    const u8* bus_clock=function_ram(m,0xf8u,4);
-    if(!queue || !pending || !stop || !bus_clock)
-        function_unsupported(native,pc,pending_slots);
-    const u64 abort_ticks=(u64)(dr_native_read_be(bus_clock,4)/4000u)*250u;
-    if(!abort_ticks)function_unsupported(native,pc,0xf8u);
-    if(dr_native_read_be(queue,4))return FRAME_WAIT(BAIL_READY_QUEUE,false);
+    const u8* queue=dr_native_mem1(native,queue_addr,4);
+    if(!queue || dr_native_read_be(queue,4))
+        return loop ? FRAME_WAIT(LOOP_READY_QUEUE,false) : FRAME_WAIT(BAIL_READY_QUEUE,false);
+    return true;
+}
 
-    ++m->function_waits;
-    GCN_DEV(++m->dev_frame_slot_waits);
-    function_service(native,pc);
-    while(!native->resume && (s32)dr_native_read_be(pending,4)>0 && !*stop) {
-        const u64 elapsed=m->cpu->timebase-started;
-        if(elapsed>=abort_ticks)return FRAME_WAIT(DONE_DEADLINE,true);
-        if(!(m->cpu->msr&PPC_MSR_EE))return FRAME_WAIT(LOOP_EE_OFF,false);
-        if(dr_native_read_be(queue,4))return FRAME_WAIT(LOOP_READY_QUEUE,false);
-        const u64 deadline=machine_device_deadline(m);
-        const u64 until_abort=(abort_ticks-elapsed)*12u-m->clock_registers.remainder;
-        function_advance_time(m,deadline<until_abort ? (deadline ? deadline : 1u) : until_abort);
-        function_service(native,pc);
+/* The caller's code guard is checked by function_service. The skipped SDK
+ * call and its callees must remain native, too, including after a mod write. */
+static bool frame_wait_entries(GcnNativeMachine* m,const u32* sdk) {
+    if(sdk)for(unsigned i=0;i<4;i++) {
+        const u32 offset=sdk[i]-GC_RAM_BASE;
+        if((offset&3u) || offset>=m->cpu->ram_size || !m->function_entries[offset/4u])return false;
     }
-    return native->resume ? FRAME_WAIT(DONE_RESUME,true) : FRAME_WAIT(DONE_SLOTS,true);
+    return true;
+}
+
+static bool frame_wait_impl(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending_slots,
+                            u32 aborted,u64 started,const u32* sdk) {
+    GcnNativeMachine* m=native->host;
+    if(!frame_wait_safe(native,ready_queue,false))return false;
+    if(!frame_wait_entries(m,sdk) || !dr_native_mem1(native,pending_slots,4))
+        return FRAME_WAIT(BAIL_GUARD,false);
+    u64 abort_ticks=0;
+    if(aborted) {
+        const u8* bus_clock=dr_native_mem1(native,GC_RAM_BASE+0xf8u,4);
+        if(!bus_clock || !dr_native_mem1(native,aborted,1))return FRAME_WAIT(BAIL_GUARD,false);
+        abort_ticks=(u64)(dr_native_read_be(bus_clock,4)/4000u)*250u;
+        if(!abort_ticks)return FRAME_WAIT(BAIL_GUARD,false);
+    }
+    ++m->function_waits;
+    ++m->frame_wait_count;
+    GCN_DEV(++m->dev_frame_slot_waits);
+    for(;;) {
+        function_service(native,pc);
+        if(native->resume)return FRAME_WAIT(DONE_RESUME,true);
+        if(!frame_wait_safe(native,ready_queue,true))return false;
+        const u8* pending=dr_native_mem1(native,pending_slots,4);
+        const u8* stop=aborted ? dr_native_mem1(native,aborted,1) : NULL;
+        if(!pending || (aborted && !stop) || !frame_wait_entries(m,sdk))
+            return FRAME_WAIT(BAIL_GUARD,false);
+        if((s32)dr_native_read_be(pending,4)<=0 || (stop && *stop))return FRAME_WAIT(DONE_SLOTS,true);
+        u64 advance=machine_device_deadline(m);
+        if(!advance)advance=1;
+        if(aborted) {
+            const u64 elapsed=m->cpu->timebase-started;
+            if(elapsed>=abort_ticks)return FRAME_WAIT(DONE_DEADLINE,true);
+            const u64 until_abort=(abort_ticks-elapsed)*12u-m->clock_registers.remainder;
+            if(advance>until_abort)advance=until_abort;
+        }
+        m->frame_wait_cycles+=advance;
+        function_advance_time(m,advance);
+    }
+}
+
+bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
+                              u32 pending_slots,u32 aborted,u64 started) {
+    return frame_wait_impl(native,pc,ready_queue,pending_slots,aborted,started,NULL);
+}
+
+bool dr_native_yield_wait(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending_slots,const u32* sdk) {
+    return frame_wait_impl(native,pc,ready_queue,pending_slots,0,0,sdk);
 }
 #undef FRAME_WAIT
 

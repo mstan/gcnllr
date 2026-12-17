@@ -318,6 +318,7 @@ typedef struct GcnSessionStats {
     uint64_t render_draws, render_transitions, render_waits, render_outcomes;
 } GcnSessionStats;
 GcnSessionStats gcn_session_stats(void);
+uint64_t gcn_session_writer_cpu_ns(void);
 
 #ifdef __cplusplus
 }

@@ -57,6 +57,22 @@ typedef enum GcnNativeResumeEvent {
  * - timeline.dropped_display_copies: copies the guest completed into a scanned
  *   framebuffer and then overwrote entirely before any scanout showed them.
  *   Only this counter (and the "dropped_frame" hitch event) records a lost frame. */
+/* Outcomes of the native frame-slot wait. Bails return to the original SDK
+ * yield; completions end the wait without it. */
+typedef enum GcnFrameWaitOutcome {
+    GCN_FRAME_WAIT_BAIL_INTERRUPT,     /* inside a native interrupt handler */
+    GCN_FRAME_WAIT_BAIL_EE_OFF,        /* MSR.EE clear on entry */
+    GCN_FRAME_WAIT_BAIL_NOT_THREAD,    /* no current thread, or context != thread */
+    GCN_FRAME_WAIT_BAIL_READY_QUEUE,   /* run queue nonzero on entry */
+    GCN_FRAME_WAIT_LOOP_EE_OFF,        /* MSR.EE cleared while waiting */
+    GCN_FRAME_WAIT_LOOP_READY_QUEUE,   /* a thread became ready while waiting */
+    GCN_FRAME_WAIT_DONE_RESUME,        /* a delivered interrupt switched/resumed */
+    GCN_FRAME_WAIT_DONE_SLOTS,         /* pending slots drained or abort flag set */
+    GCN_FRAME_WAIT_DONE_DEADLINE,      /* SDK abort deadline elapsed */
+    GCN_FRAME_WAIT_BAIL_GUARD,
+    GCN_FRAME_WAIT_OUTCOME_COUNT
+} GcnFrameWaitOutcome;
+
 /* Stage counters: cumulative uint64 values whose per-field deltas are
  * published (X(name) order is the publication order). Ports are handheld
  * Joy Bus ports 0-3. Every title publishes them; absent producers read 0. */
@@ -74,6 +90,11 @@ typedef enum GcnNativeResumeEvent {
     X(gba_presenter_ns) X(gba_gl_frames) X(gba_gl_vram_bytes) X(gba_gl_plane_bytes) X(gba_gl_draws) \
     X(gba_instruction_ticks) X(gba_block_boundaries) X(gba_bus_calls) X(gba_device_runs) X(gba_scanlines) \
     X(ppc_work_cycles) X(ppc_services) X(ppc_generated_services) \
+    X(ppc_thread_saves) X(ppc_frame_waits) X(ppc_frame_wait_cycles) \
+    X(ppc_wait_interrupt) X(ppc_wait_ee_off) X(ppc_wait_not_thread) X(ppc_wait_ready_queue) \
+    X(ppc_wait_loop_ee_off) X(ppc_wait_loop_ready_queue) X(ppc_wait_resume) X(ppc_wait_slots) X(ppc_wait_deadline) X(ppc_wait_guard) \
+    X(gx_reinterpret_count) X(gx_reinterpret_ns) X(render_cpu_ns) X(fifo_cpu_ns) X(compile_cpu_ns) \
+    X(cache_writer_cpu_ns) X(blob_writer_cpu_ns) X(session_writer_cpu_ns) X(audio_cpu_ns) \
     X(ppc_skipped_cycles) X(ppc_idle_spins) X(ppc_idle_cycles) X(ppc_idle_ns) \
     X(gx_palette_hits) X(gx_palette_conversions) X(gx_palette_convert_ns) X(gx_palette_create_ns) \
     X(gx_palette_uncached) X(gx_palette_miss_no_identity) X(gx_palette_miss_new_object) \
@@ -159,6 +180,8 @@ typedef struct GcnDisplayCopyTracker {
 
 typedef struct GcnFrameCost {
     uint64_t field, time_ns, xfb_generation, disc_io_ns, phase_ns[GCN_FRAME_PHASE_COUNT];
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT];
+    uint32_t processor,context_switches;
     GcnFrameWork work;
     GcnFieldTimeline timeline;
 } GcnFrameCost;
@@ -170,6 +193,8 @@ typedef struct GcnFrameCostRing {
     GcnFieldTimeline timeline;
     uint64_t scanout_copy_cursor;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor;
+    uint32_t switch_cursor;
     GcnFramePhase phase;
     GcnDisplayCopyTracker display;
 } GcnFrameCostRing;

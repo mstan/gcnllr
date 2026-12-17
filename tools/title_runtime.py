@@ -595,6 +595,12 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    if background and env.get("GCNLLR_TEST_MUTED_AUDIO_DEVICE") == "1":
+        # The audio host sets stream gain to zero before starting playback.
+        # A dummy driver bypasses the actual device's clock and callback cadence.
+        for name in ("SDL_AUDIODRIVER", "SDL_AUDIO_DRIVER"):
+            if env.get(name) == "dummy":
+                env.pop(name)
     env.pop("GCNLLR_LOCAL_PAIR", None)
     env.pop("GCNLLR_TITLE_MODS", None)
     if switches:

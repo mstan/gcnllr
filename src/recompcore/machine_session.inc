@@ -149,6 +149,7 @@ SESSION_OPTIONAL static bool session_debug_admit(GcnNativeMachine* m,GcnSessionI
  *   connect MASK                     connected ports (bit per port)
  *   hold PORT BUTTONS [SX SY CX CY L R]  set a port until changed
  *   release PORT                     neutral port
+ *   resize WIDTH HEIGHT             hidden renderer viewport
  *   wait FIELDS
  *   until ADDR VALUE TIMEOUT         wait for guest byte ADDR == VALUE
  *   mash PORT BUTTONS ADDR VALUE TIMEOUT  tap BUTTONS until byte == VALUE
@@ -159,7 +160,7 @@ SESSION_OPTIONAL static bool session_debug_admit(GcnNativeMachine* m,GcnSessionI
  *   quit                             stop the machine at this field edge
  * Numbers accept 0x hex. Logs are bounded to 512 lines. */
 enum { SCRIPT_CONNECT, SCRIPT_HOLD, SCRIPT_RELEASE, SCRIPT_WAIT, SCRIPT_UNTIL, SCRIPT_MASH,
-       SCRIPT_CHAOS, SCRIPT_WATCH, SCRIPT_MARK, SCRIPT_QUIT, SCRIPT_PORTRAIT };
+       SCRIPT_CHAOS, SCRIPT_WATCH, SCRIPT_MARK, SCRIPT_QUIT, SCRIPT_RESIZE, SCRIPT_PORTRAIT };
 typedef struct GcnSessionScriptOp {
     u8 kind,port;
     u16 buttons;
@@ -171,7 +172,7 @@ typedef struct GcnSessionScript {
     GcnSessionScriptOp* ops;
     size_t count,pc;
     u32 remaining;   /* fields left in the current timed op */
-    bool started,hidden_match;
+    bool started,hidden,hidden_match;
     GcnSessionInput input;
     u32 watch[8];u8 watched[8];u32 watches;
     u32 logs;
@@ -224,6 +225,7 @@ static GcnSessionScript* session_script_open(const char* path) {
             for(unsigned i=0;i<6;i++)op.pad[i]=words==9 ? (u8)v[2+i] : neutral[i];
         }
         else if(!strcmp(k,"release") && words==2 && v[0]<4) {op.kind=SCRIPT_RELEASE;op.port=(u8)v[0];}
+        else if(!strcmp(k,"resize") && words==3) {op.kind=SCRIPT_RESIZE;op.address=v[0];op.value=v[1];}
         else if(!strcmp(k,"wait") && words==2) {op.kind=SCRIPT_WAIT;op.count=v[0];}
         else if(!strcmp(k,"until") && words==4) {op.kind=SCRIPT_UNTIL;op.address=v[0];op.value=v[1];op.count=v[2];}
         else if(!strcmp(k,"mash") && words==6 && v[0]<4) {
@@ -305,6 +307,12 @@ static void session_script_field(GcnNativeMachine* m) {
             }
             break;
         case SCRIPT_MARK:script_log(s,"mark %s",op->text);break;
+        case SCRIPT_RESIZE:
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+            if(s->hidden && gcnllr_native_gx_resize_window(op->address,op->value))
+                break;
+#endif
+            script_log(s,"failed to resize hidden viewport");m->failed=true;return;
         case SCRIPT_PORTRAIT: {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
             if(!s->hidden_match && !getenv("GCNLLR_PREPARE_MEDIA")) {m->failed=true;return;}

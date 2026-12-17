@@ -18,6 +18,7 @@ void gcn_native_wait_presentation(double field_seconds);
 bool gcn_native_audio_host_present(void);
 bool gcn_native_audio_host_pause(void);
 uint64_t gcn_native_audio_host_submit_ns(void);
+uint64_t gcn_native_audio_worker_ns(void);
 bool gcn_native_audio_host_discontinuity(uint32_t sample_rate);
 /* Session replay: unpaced and silent while true; false restores the start
  * pacing and audio with a clean stream at sample_rate. */
