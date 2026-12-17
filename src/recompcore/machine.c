@@ -321,6 +321,9 @@ static void function_code_written(GcnNativeMachine*,u32,u32);
 #endif
 static void image_written(void* user,u32 address,u32 size) {
     GcnNativeMachine* m=user;
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m && size)function_local_dirty(m);
+#endif
     if(m)gcn_native_module_invalidate(m->module,address,size);
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     if(m)function_code_written(m,address,size);
@@ -343,9 +346,6 @@ static bool image_writing(void* user,u32 address,u32 size) {
 }
 static bool dma_memory_written(void* user,u32 offset,u32 size) {
     GcnNativeMachine* m=user;CPUState* cpu=m->cpu;
-#ifdef GCNLLR_RECOMP_LOCAL
-    if(size)function_local_dirty(m);
-#endif
     if(!cpu || offset>cpu->ram_size || size>cpu->ram_size-offset ||
        !gcn_memory_watch_prepare_write(m->memory_watch,offset,size)) {
         m->failed=true;if(cpu)cpu->exception|=PPC_EXC_PROGRAM;return false;
