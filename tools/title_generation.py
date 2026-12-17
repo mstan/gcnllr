@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Engine-owned original-disc preparation and native-function generation."""
-import hashlib,importlib.util,json,re,struct,subprocess
+import hashlib,importlib.util,json,re,struct,subprocess,sys
 from pathlib import Path
 from common import digest,write_json
 import workflow_support as workflow
@@ -125,6 +125,13 @@ def retail_rels(image, header: bytes,disc_size:int) -> dict[str, bytes]:
 
 
 def prepare_handheld(image, header, total, spec, work):
+    if 'expand' in spec or 'reader_download' in spec:
+        decoder = Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-compression-core'
+        bindings = work / 'compression'
+        subprocess.run([sys.executable, '-B', str(decoder / 'tools/build_decoder.py'),
+                        '--target-dir', str(work / 'cache/compression'),
+                        '--python-dir', str(bindings)], check=True)
+        sys.path.insert(0, str(bindings))
     from gba_client import read_client, program_image
     client = read_client(image, header, total, spec)
     path = work / "gba" / "client.bin"

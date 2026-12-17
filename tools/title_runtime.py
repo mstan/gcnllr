@@ -308,9 +308,13 @@ def prepare_title_media(profile, session, inputs, original, disc, device_cache, 
                 shutil.copyfile(cache / f, session / f)
 
 
-def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict) -> None:
+def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict, work: Path | None = None) -> None:
     """Boot embedded clients from the validated disc for both Play and replay."""
     if PROFILE.get("build", {}).get("gba_link"):
+        # The source CLI uses the output of title generation. Packaged launchers
+        # import the same binding beside gba_client, without a build toolchain.
+        if work and not (Path(__file__).resolve().parents[1] / "player-runtime.json").is_file():
+            sys.path.insert(0, str(work / "compression"))
         from gba_client import read_client, program_image
         spec = PROFILE["build"]["gba_link"]
         if host["configuration"].get("gba_link") != spec:
@@ -648,7 +652,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
             raise ValueError("Invalid GBA resolution scale")
         env["GBARECOMP_HANDHELD_SCALE"] = str(handheld_scale)
         env["GBARECOMP_HANDHELD_INTERPOLATION"] = "120" if handheld_interpolation else "0"
-    prepare_handhelds(host, disc, profile, env)
+    prepare_handhelds(host, disc, profile, env, work)
     env.pop("GBARECOMP_VISIBLE_PORT", None)
     if netplay_handhelds == "mine":
         env["GBARECOMP_VISIBLE_PORT"] = str(local_port)
@@ -918,7 +922,7 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
                          "GCNLLR_DISC_PREFETCH_PLAN"):
             env.pop(variable, None)
         env.update(recorded_environment(meta))
-        prepare_handhelds(host, disc, profile, env)
+        prepare_handhelds(host, disc, profile, env, work)
         env.setdefault("GCN_WINDOW_TITLE", PROFILE["name"])
         if seed is not None:
             env["GCNLLR_PIPELINE_CACHE_SEED"] = str(seed)

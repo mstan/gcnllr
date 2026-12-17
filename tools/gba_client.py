@@ -32,32 +32,10 @@ def reader_image(path, spec):
     return data
 
 def lz77(blob, offset, limit):
-    """Decode a declared BIOS LZ77 WRAM stream, bounding both input and output."""
-    if offset < 0 or offset+4 > len(blob) or blob[offset] != 0x10:
-        raise ValueError("Expected a GBA LZ77 header")
-    size = int.from_bytes(blob[offset+1:offset+4], 'little')
-    if not 0 < size <= limit:
-        raise ValueError("Expanded handheld code exceeds its memory region")
-    out = bytearray()
-    source = iter(blob[offset+4:])
-    try:
-        while len(out) < size:
-            flags = next(source)
-            for shift in range(7, -1, -1):
-                if len(out) == size:
-                    break
-                if flags & (1 << shift):
-                    pair = next(source)*256 + next(source)
-                    length, distance = (pair >> 12)+3, (pair & 4095)+1
-                    if distance > len(out) or length > size-len(out):
-                        raise ValueError("Invalid GBA LZ77 back reference")
-                    for _ in range(length):
-                        out.append(out[-distance])
-                else:
-                    out.append(next(source))
-    except StopIteration as error:
-        raise ValueError("Truncated GBA LZ77 stream") from error
-    return out
+    from recomp_compression import LZ10, decode
+    if not 0 <= offset <= len(blob):
+        raise ValueError("Invalid handheld program offset")
+    return bytearray(decode(LZ10, blob[offset:], limit)[0])
 
 
 def read_client(image, header, total, spec):
@@ -116,52 +94,11 @@ def read_client(image, header, total, spec):
 
 
 def vpk0(blob):
-    """Expand a mode-zero e-Reader download into its EWRAM code view."""
-    size = int.from_bytes(blob[4:8], 'big')
-    if blob[:4] != b'vpk0' or not 0 < size <= 0x40000 or blob[8:9] != b'\0':
-        raise ValueError("Invalid reader download header")
-    cursor = 72
+    from recomp_compression import VPK0, decode
+    if blob[8:9] != b'\0':
+        raise ValueError("Expected a mode-zero reader download")
+    return bytearray(decode(VPK0, blob, 0x40000)[0])
 
-    def bits(count):
-        nonlocal cursor
-        if count > 32 or cursor + count > 8*len(blob):
-            raise ValueError("Invalid reader download bitstream")
-        result = 0
-        for _ in range(count):
-            result = result*2 + ((blob[cursor//8] >> (7 - cursor%8)) & 1)
-            cursor += 1
-        return result
-
-    def tree():
-        stack = []
-        for _ in range(256):
-            if bits(1) == 0:
-                stack.append(bits(8))
-            elif len(stack) == 1:
-                return stack[0]
-            elif len(stack) >= 2:
-                stack[-2:] = [tuple(stack[-2:])]
-            else:
-                break
-        raise ValueError("Invalid reader download tree")
-
-    def value(node):
-        while isinstance(node, tuple):
-            node = node[bits(1)]
-        return bits(node)
-
-    offsets, lengths = tree(), tree()
-    out = bytearray()
-    while len(out) < size:
-        if not bits(1):
-            out.append(bits(8))
-            continue
-        distance, length = value(offsets), value(lengths)
-        if not 0 < distance <= len(out) or not 0 < length <= size-len(out):
-            raise ValueError("Invalid reader download back reference")
-        for _ in range(length):
-            out.append(out[-distance])
-    return out
 
 def program_image(data, spec, disc=None, header=None, total=None):
     base = 0x02000000

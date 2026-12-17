@@ -341,6 +341,21 @@ function(gcnllr_add_title title_directory)
           "$<TARGET_FILE_DIR:gcnllr-title-app>/${_data}" VERBATIM)
     endif()
   endforeach()
+  if(GCN_TITLE_handheld_ports)
+    if(WIN32)
+      set(_decoder recomp_compression_core.dll)
+    else()
+      set(_decoder "librecomp_compression_core${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    endif()
+    foreach(_stream IN ITEMS expand reader_download)
+      string(JSON _kind ERROR_VARIABLE _missing GET "${_title}" build gba_link "${_stream}")
+      if(NOT _missing)
+        set_property(TARGET gcnllr-title-app APPEND PROPERTY LINK_DEPENDS
+          "${GCNLLR_TITLE_WORK_ROOT}/compression/recomp_compression.py"
+          "${GCNLLR_TITLE_WORK_ROOT}/compression/${_decoder}")
+      endif()
+    endforeach()
+  endif()
   set_property(TARGET gcnllr-title-app APPEND PROPERTY LINK_DEPENDS
     "${title_directory}/title.json"
     "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
@@ -354,6 +369,7 @@ function(gcnllr_add_title title_directory)
     COMMAND "${Python3_EXECUTABLE}" -B "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
       --engine "${_GCNLLR_TITLE_ENGINE}" --core "${GCNLLR_CORE_SOURCE_DIR}"
       --title "${title_directory}/title.json"
+      --compression "${GCNLLR_TITLE_WORK_ROOT}/compression"
       --destination "$<TARGET_FILE_DIR:gcnllr-title-app>/engine"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${title_directory}/title.json" "$<TARGET_FILE_DIR:gcnllr-title-app>/title.json"
     VERBATIM)

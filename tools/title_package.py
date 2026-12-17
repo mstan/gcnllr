@@ -146,7 +146,8 @@ def package(title,work,output,*,purpose='release'):
     if not reader.is_file():raise ValueError('Rebuild the launcher: its GameCube disc reader is missing')
     shutil.copy2(reader,stage/reader.name)
     if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
-    stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine',handheld=bool(profile.get('build',{}).get('gba_link')))
+    stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine',handheld=profile.get('build',{}).get('gba_link'),
+                       compression=launcher/'engine/tools')
     bundle_python.copy_runtime(launcher/'engine/python',stage/'engine/python')
     shutil.copy2(title,stage/'title.json')
     runtime=stage/'runtime';binary=runtime/'bin';binary.mkdir(parents=True)
