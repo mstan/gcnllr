@@ -528,6 +528,15 @@ static bool firmware_service_fifo(void* user,CPUState* cpu,const u8* bytes,u32 s
 #ifdef GCNLLR_GBA_LINK
 static void handheld_report(GcnNativeMachine*);
 #endif
+#ifdef GCNLLR_GAME_CURSOR
+extern void gcnllr_game_cursor(int enabled);
+#endif
+static void machine_graphics_stop(GcnNativeMachine* m) {
+#ifdef GCNLLR_GAME_CURSOR
+    if(m->graphics.renderer)gcnllr_game_cursor(0);
+#endif
+    gcn_native_graphics_stop(&m->graphics);
+}
 static void machine_cpu_free(GcnNativeMachine* m) {
 #ifdef GCNLLR_GBA_LINK
     handheld_report(m);
@@ -552,7 +561,7 @@ static void machine_cpu_free(GcnNativeMachine* m) {
     /* Any final DSP work can observe GPU-owned bytes. Stop it while the
      * renderer, MEM1 and module invalidation callbacks are still alive. */
     audio_stop(m);
-    if(m->graphics.renderer || m->graphics.resident)gcn_native_graphics_stop(&m->graphics);
+    if(m->graphics.renderer || m->graphics.resident)machine_graphics_stop(m);
     if(m->graphics.memory_guards) {
         fprintf(stderr,"[system-memory] guest alias protection restoration failed\n");
         m->failed=true;return;
@@ -2377,6 +2386,9 @@ int main(int argc, char** argv) {
             gcn_native_peripherals_close(&machine.peripherals);
             gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
         }
+#ifdef GCNLLR_GAME_CURSOR
+        if(!hidden)gcnllr_game_cursor(1);
+#endif
 #else
         fprintf(stderr,"[system-native] this build has no native renderer\n");return 2;
 #endif
@@ -2425,7 +2437,7 @@ int main(int argc, char** argv) {
         }
         if(!machine.handhelds) {
             audio_stop(&machine);
-            gcn_native_graphics_stop(&machine.graphics);
+            machine_graphics_stop(&machine);
             gcn_native_peripherals_close(&machine.peripherals);
             gcn_recompcore_firmware_destroy(machine.firmware);
             machine_cpu_free(&machine);
@@ -2907,7 +2919,7 @@ int main(int argc, char** argv) {
     gcn_native_audio_host_stop();
 #endif
     gcn_native_module_set_fast_paths(machine.module,NULL);
-    gcn_native_graphics_stop(&machine.graphics);
+    machine_graphics_stop(&machine);
     write_session_records(&machine);
     if(machine.graphics.failed)machine.failed=true;
     gcn_native_peripherals_close(&machine.peripherals);
