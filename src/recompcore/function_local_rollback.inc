@@ -500,6 +500,10 @@ static void function_local_close(GcnNativeMachine* m) {
         function_local_flush(m);
         RNetLocalControlState control=local->estimate;
         const bool control_enabled=rnet_local_control_state(local->driver,&control)!=0;
+        const double ms=1000.0/m->frame_cost.ticks_per_second;
+        fprintf(stderr,"[netplay-checkpoint] total-ms device=%.3f resolve=%.3f memory=%.3f graphics=%.3f threads=%.3f\n",
+            ms*m->checkpoint_device_ticks,ms*m->checkpoint_resolve_ticks,ms*m->checkpoint_memory_ticks,
+            ms*m->checkpoint_graphics_ticks,ms*m->checkpoint_thread_ticks);
         char* report=malloc(65536);
         if(report && rnet_local_report(local->driver,report,65536)) {
             fprintf(stderr,"[netplay-local-report] %s\n",report);

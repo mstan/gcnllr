@@ -76,11 +76,20 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     state->aram=malloc(ARAM_SIZE);
     if(!state->mem1 || !state->aram) {gcn_core_checkpoint_close(state);return NULL;}
 #endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    const u64 device_start=gcn_frame_now();
+#endif
     if(
        !gcn_recompcore_firmware_capture(m->firmware,&state->firmware) ||
        !gcn_vi_capture(&m->video,&state->vi) ||
-       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size) ||
-       !gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
+       !gcn_native_audio_capture(m->native_audio,&state->audio,&state->audio_size)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    const u64 resolve_start=gcn_frame_now();
+    m->checkpoint_device_ticks+=resolve_start-device_start;
+#endif
+    if(!gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
                                           state->mem1_size,false)
        ) {
         gcn_core_checkpoint_close(state);
@@ -89,6 +98,8 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    const u64 memory_start=gcn_frame_now();
+    m->checkpoint_resolve_ticks+=memory_start-resolve_start;
     if(!m->snapshot_watch_decided) {
         // The embedded module and native/HLE/mod writers share one MEM1 view.
         // Alias mappings and independent guards use the complete scan provider.
@@ -133,6 +144,7 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(m->snapshot_watch && !gcn_memory_watch_snapshot_commit(m->memory_watch)) {
         gcn_core_checkpoint_close(state);return NULL;
     }
+    m->checkpoint_memory_ticks+=gcn_frame_now()-memory_start;
     // Fresh images each have one reference. Keep a comparison ancestor even
     // after its containing history slot is evicted or a branch is truncated.
     (void)gcn_memory_image_retain(state->mem1_image);

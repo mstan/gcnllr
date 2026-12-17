@@ -66,14 +66,20 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
     if(!saved->renderer || !(saved->core=gcn_core_checkpoint_capture(m))) {
         function_machine_checkpoint_close(saved);return NULL;
     }
+    const u64 graphics_start=gcn_frame_now();
     saved->graphics=m->graphics;
     saved->graphics.direct_fifo=(GcnGxFifoOwner){0};
     if(!gcn_gx_fifo_owner_clone(&saved->graphics.direct_fifo,&m->graphics.direct_fifo) ||
        !saved->renderer->capture(&saved->gpu) ||
-       (m->graphics.resident && !(saved->resident=gcn_resident_memory_capture(m->graphics.resident))) ||
-       !(saved->function=function_checkpoint_capture(m))) {
+       (m->graphics.resident && !(saved->resident=gcn_resident_memory_capture(m->graphics.resident)))) {
         function_machine_checkpoint_close(saved);return NULL;
     }
+    const u64 thread_start=gcn_frame_now();
+    m->checkpoint_graphics_ticks+=thread_start-graphics_start;
+    if(!(saved->function=function_checkpoint_capture(m))) {
+        function_machine_checkpoint_close(saved);return NULL;
+    }
+    m->checkpoint_thread_ticks+=gcn_frame_now()-thread_start;
     saved->controller_overrides=m->controller_overrides;
 #ifdef GCNLLR_NATIVE_DEBUG
     saved->keyboard_mouse_overrides=m->keyboard_mouse_overrides;

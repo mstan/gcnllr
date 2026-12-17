@@ -157,6 +157,9 @@ typedef struct GcnNativeMachine {
     u32 aram_watch_prefix;
     u8 aram_snapshot_dirty[ARAM_SIZE/4096];
     u8 snapshot_dirty[GCN_NATIVE_MEMORY_PAGE_COUNT];
+    // Wall times are host observations, never part of restored guest state.
+    u64 checkpoint_device_ticks,checkpoint_resolve_ticks,checkpoint_memory_ticks;
+    u64 checkpoint_graphics_ticks,checkpoint_thread_ticks;
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
     GcnFunctionLocal* function_local;
