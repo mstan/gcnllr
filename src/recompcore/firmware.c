@@ -27,6 +27,7 @@ struct GcnRecompcoreFirmware {
     GcnExi exi;
     GcnBba bba;
     int link_in,link_out;
+    unsigned link_count;
     u64 tx,rx;
     GcnFirmwareStats stats;
     bool irq;

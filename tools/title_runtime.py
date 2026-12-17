@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Shared player launch path, moved from the first GameCube consumer."""
 from contextlib import contextmanager
-import hashlib,json,os,re,shutil,subprocess,sys,threading
+import hashlib,json,os,re,shutil,struct,subprocess,sys,threading
 from pathlib import Path
 from uuid import uuid4
 import workflow_support as workflow
@@ -433,10 +433,13 @@ class LocalEndpoint:
         for output in ("AUDIO", "DISPLAY"):
             key = "GCNLLR_" + output + "_OUTPUT"
             env[key] = env.get(f"{key}_{self.index}", "default")
-        if self.index == 2:
+        if self.index > 1:
             env.pop("RECOMP_REVIEW_ENDPOINT_FILE", None)
-            if env.get("GCNLLR_TEST_INPUT_SCRIPT_2"):
-                env["GCNLLR_TEST_INPUT_SCRIPT"] = env["GCNLLR_TEST_INPUT_SCRIPT_2"]
+            script = env.get(f"GCNLLR_TEST_INPUT_SCRIPT_{self.index}")
+            if script:
+                env["GCNLLR_TEST_INPUT_SCRIPT"] = script
+            else:
+                env.pop("GCNLLR_TEST_INPUT_SCRIPT", None)
 
 
 def play_pair(launch):
@@ -469,6 +472,108 @@ def play_pair(launch):
     if errors:
         raise RuntimeError(f"GameCube 2: {errors[0]}") from errors[0]
     return code
+
+
+def prepare_link_cards(profile, cards, count):
+    source = Path(cards[0]) if cards and cards[0] != "-" else profile / "MemoryCardA.raw"
+    used = [Path(p) for p in cards if p != "-"] if cards else [source, profile / "MemoryCardB.raw"]
+    for index in range(2, count + 1):
+        other = profile / f"GameCube{index}"
+        other.mkdir(exist_ok=True)
+        for slot in "AB":
+            card = other / f"MemoryCard{slot}.raw"
+            if any(p.resolve() == card.resolve() or (p.exists() and card.exists() and p.samefile(card))
+                   for p in used):
+                raise ValueError(f"GameCube {index} needs its own memory card in Slot {slot}.")
+            used.append(card)
+            if slot == "A" and not card.exists() and source.is_file() and (not cards or cards[0] != "-"):
+                pending = card.with_suffix(".tmp-" + uuid4().hex)
+                try:
+                    shutil.copyfile(source, pending)
+                    pending.replace(card)
+                finally:
+                    pending.unlink(missing_ok=True)
+
+
+def play_hub(launch, count):
+    """One field at a time. The virtual hub repeats each frame in console
+    order. Each adapter's own MAC filter decides which frames to accept."""
+    header = struct.Struct("<III")
+    cables, consoles, threads, errors = [], [], [], []
+
+    def receive(fd, size):
+        data = bytearray()
+        while len(data) < size:
+            chunk = os.read(fd, size - len(data))
+            if not chunk:
+                raise EOFError
+            data.extend(chunk)
+        return data
+
+    def send(fd, data):
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if not written:
+                raise EOFError
+            view = view[written:]
+
+    def run(console):
+        try:
+            code = launch(console)
+            if code:
+                raise RuntimeError(f"runtime exited with code {code}")
+        except Exception as error:
+            errors.append((console.index, error))
+        finally:
+            console.close()
+
+    try:
+        for index in range(1, count + 1):
+            rd, to_console = os.pipe()
+            try:
+                from_console, wr = os.pipe()
+            except OSError:
+                os.close(rd)
+                os.close(to_console)
+                raise
+            cables.append((from_console, to_console))
+            consoles.append(LocalEndpoint(index, rd, wr))
+        for console in consoles:
+            thread = threading.Thread(target=run, args=(console,))
+            thread.start()
+            threads.append(thread)
+        while True:
+            packets = []
+            for i, (rd, _) in enumerate(cables):
+                data = receive(rd, header.size)
+                low, high, size = header.unpack(data)
+                if i == 0 and (low, high, size) == (0xffffffff, 0xffffffff, 0):
+                    # Keep every paused review window responsive without advancing time.
+                    for _, wr in cables[1:]:
+                        send(wr, data)
+                    break
+                if size > 16384 or (i and data[:8] != packets[0][:8]):
+                    raise RuntimeError(f"GameCube {i+1} lost LAN synchronization.")
+                data.extend(receive(rd, size))
+                packets.append(data)
+            else:
+                for i, (_, wr) in enumerate(cables):
+                    send(wr, b"".join(packets[:i] + packets[i+1:]))
+    except (EOFError, BrokenPipeError):
+        pass  # One window closed. EOF releases the other consoles.
+    finally:
+        for rd, wr in cables:
+            os.close(rd)
+            os.close(wr)
+        for thread in threads:
+            thread.join()
+        for console in consoles:
+            console.close()
+    if errors:
+        index, error = errors[0]
+        raise RuntimeError(f"GameCube {index}: {error}") from error
+    return 0
 
 
 def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, profile: Path,
@@ -663,7 +768,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     if netplay_handhelds == "mine":
         env["GBARECOMP_VISIBLE_PORT"] = str(local_port)
         env["GCNLLR_HANDHELD_LAYOUT"] = str(profile / f"handheld-seat-{local_port+1}.cfg")
-    controllers = profile / "controllers.cfg"
+    controllers = profile / ("lan-controllers.cfg" if endpoint and env.get("GCNLLR_LAN_LAYOUT") else "controllers.cfg")
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
     if diagnostics:
@@ -754,13 +859,13 @@ def play(work: Path, bios: Path | None, disc: Path, profile: Path, port: int, *,
                 cards = ["-" if card is None else str(card) for card in selected]
             if receipt.get("runtime") == "recompcore":
                 def launch(endpoint=None):
-                    secondary = endpoint is not None and endpoint.index == 2
-                    directory = profile / "GameCube2" if secondary else profile
+                    secondary = endpoint is not None and endpoint.index > 1
+                    directory = profile / f"GameCube{endpoint.index}" if secondary else profile
                     if secondary:
                         directory.mkdir(exist_ok=True)
                     control = port
                     if secondary and port:
-                        control = port + 1 if background and port < 65535 else 0
+                        control = port + endpoint.index - 1 if background and port + endpoint.index <= 65536 else 0
                     return play_recompcore(work, receipt, bios, disc, directory, session, control,
                                        background=background, diagnostics=diagnostics,
                                        fit_to_screen=fit_to_screen, efb_scale=efb_scale,
@@ -773,20 +878,11 @@ def play(work: Path, bios: Path | None, disc: Path, profile: Path, port: int, *,
                                        netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,
                                        recipe_seed=recipe_seed, netplay_pipe=netplay_pipe)
                 if not netplay and "title.local-lan" in title_mods:
-                    other = profile / "GameCube2"
-                    other.mkdir(exist_ok=True)
-                    card = other / "MemoryCardA.raw"
-                    source = Path(cards[0]) if cards and cards[0] != "-" else profile / "MemoryCardA.raw"
-                    if cards and any(p != "-" and Path(p).resolve() == card.resolve() for p in cards):
-                        raise ValueError("GameCube 2 needs its own memory card. Choose a different card for GameCube 1.")
-                    if not card.exists() and source.is_file() and (not cards or cards[0] != "-"):
-                        pending = card.with_suffix(".tmp-" + uuid4().hex)
-                        try:
-                            shutil.copyfile(source, pending)
-                            pending.replace(card)
-                        finally:
-                            pending.unlink(missing_ok=True)
-                    code = play_pair(launch)
+                    count = int(os.environ.get("GCNLLR_LAN_COUNT", "2"))
+                    if not 2 <= count <= 8:
+                        raise ValueError("Local LAN needs 2 to 8 GameCubes.")
+                    prepare_link_cards(profile, cards, count)
+                    code = play_pair(launch) if count == 2 else play_hub(launch, count)
                 else:
                     code = launch()
             else:

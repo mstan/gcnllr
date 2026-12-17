@@ -125,36 +125,82 @@ void copy(char (&target)[Size], std::string_view text) {
 }
 
 constexpr auto lan_id = "title.local-lan";
-// Retail LAN counts controllers but assigns karts to consecutive ports.
-// A gap can leave a kart on the grid with no way to drive it.
-int missing_linked_player(unsigned occupied) {
-    for (unsigned first : {0u, 4u}) {
-        const unsigned group = (occupied >> first) & 15u;
-        for (unsigned i = 0; i < 4; ++i)
-            if ((i == 0 || (group >> i)) && !(group & (1u << i)))
-                return int(first + i + 1);
+// Each entry is a consecutive range of launcher players, starting at port 1.
+// The original LAN menu shares a 1, 2 or 4 view division across all systems.
+struct LanLayout {
+    int count = 2;
+    bool coop = false;
+    static constexpr int maximum = title_lan_karts ? title_lan_karts : 2;
+    static constexpr int offered = title_lan_choices ? title_lan_choices : 2;
+    int ports() const {
+        if (!title_lan_karts) return 4;
+        const int views = title_lan_karts/count;
+        return std::min(4, (views >= 4 ? 4 : views >= 2 ? 2 : 1) * (coop ? 2 : 1));
     }
-    return 0;
-}
+    int players() const { return count * ports(); }
+    int required(unsigned connected, std::string* message=nullptr) const {
+        int missing = 0;
+        for (int start=0; start<players(); start+=ports()) {
+            unsigned row = (connected >> start) & ((1u << ports())-1);
+            int need = 1;
+            for (int p=1; p<ports(); ++p)
+                if (row & (1u << p)) need = p+1;
+            if (coop) need += need%2;
+            std::string port_list, player_list;
+            for (int p=0; p<need; ++p) {
+                if (row & (1u << p)) continue;
+                if (!missing) missing = start+p+1;
+                if (!message) return missing;
+                if (!port_list.empty()) {
+                    port_list += "+";
+                    player_list += "+";
+                }
+                port_list += std::to_string(p+1);
+                player_list += "P" + std::to_string(start+p+1);
+            }
+            if (!port_list.empty()) {
+                *message += message->empty() ? "Assign controllers to " : ", ";
+                *message += "GC" + std::to_string(start/ports()+1) +
+                            (port_list.size()>1 ? " ports " : " port ") + port_list + " (" + player_list + ")";
+            }
+        }
+        if (missing && message) *message += ".";
+        return missing;
+    }
+    std::string guide() const {
+        std::string s = "Fill ports in order on each GameCube. ";
+        if (coop) s += ports()==4 ? "Pair ports 1+2 for one kart and 3+4 for a second. The first pair is required."
+                                 : "Both ports are required. Each pair shares one kart.";
+        else s += "Port 1 is required. Each player drives one kart.";
+        for (int i=0; i<count; ++i) {
+            s += "\nGameCube " + std::to_string(i+1) + "    P" + std::to_string(i*ports()+1);
+            if (ports()>1) s += "-P"+std::to_string((i+1)*ports())+"     ports 1-"+std::to_string(ports());
+            else s += "     port 1";
+        }
+        return s;
+    }
+};
 const bool has_lan = std::any_of(title_mods.begin(), title_mods.end(),
     [](const auto& item){ return std::string_view(item.id) == lan_id; });
-constexpr const char* output_ids[]{"audio-1","audio-2","display-1","display-2"};
-constexpr const char* output_labels[]{"GameCube 1 audio","GameCube 2 audio","GameCube 1 monitor","GameCube 2 monitor"};
-constexpr const char* output_env[]{"GCNLLR_AUDIO_OUTPUT_1","GCNLLR_AUDIO_OUTPUT_2",
-                                   "GCNLLR_DISPLAY_OUTPUT_1","GCNLLR_DISPLAY_OUTPUT_2"};
+std::string output_id(int i) {
+    return (i%2 ? "display-" : "audio-") + std::to_string(i/2+1);
+}
 int output_index(const char* option) {
-    for(int i=0; option && i<4; ++i)
-        if(!std::strcmp(option,output_ids[i])) return i;
+    for(int i=0; option && i<2*LanLayout::maximum; ++i)
+        if(output_id(i)==option) return i;
     return -1;
 }
 const auto& output_choices(int i) {
     static const auto audio=gcnllr::outputs::devices(true);
     static const auto monitors=gcnllr::outputs::devices(false);
-    return i<2 ? audio : monitors;
+    return i%2 ? monitors : audio;
 }
 
 struct Profile {
-    std::array<std::string,4> outputs{"default","default","default","default"};
+    LanLayout lan;
+    std::vector<std::string> outputs = std::vector<std::string>(2*LanLayout::maximum,"default");
+    int lan_views = 1;
+    unsigned live_lan_ports = 0;
     bool local_lan() const { return has_lan && enabled_title_mods.count(lan_id); }
     std::string directory;
     std::string disc;
@@ -286,6 +332,14 @@ struct Profile {
                     handheld_interpolation = id == "1";
                     continue;
                 }
+                if (tag == "lan-count" && id.size()==1 && id[0]>='2' && id[0]<='0'+LanLayout::maximum) {
+                    lan.count=id[0]-'0';
+                    continue;
+                }
+                if (tag == "lan-coop") {
+                    lan.coop=title_lan_karts && id=="1";
+                    continue;
+                }
                 if (tag == "lan-output") {
                     std::string key;
                     file >> key;
@@ -318,9 +372,11 @@ struct Profile {
             file << card_enabled[slot] << ' ' << std::quoted(card_paths[slot]) << '\n';
         for (const auto& id : enabled_title_mods)
             file << "title-mod " << id << '\n';
-        if(has_lan)
-            for(int i=0;i<4;++i)
-                file << "lan-output " << output_ids[i] << ' ' << outputs[i] << '\n';
+        if(has_lan) {
+            file << "lan-count " << lan.count << "\nlan-coop " << lan.coop << '\n';
+            for(int i=0;i<2*LanLayout::maximum;++i)
+                file << "lan-output " << output_id(i) << ' ' << outputs[i] << '\n';
+        }
         if (optional_handheld)
             file << "accessory " << accessory_enabled << '\n';
         if (reader_supported && reader_controls_saved) file << "reader controls\n";
@@ -638,8 +694,8 @@ bool is_mouse_mod(const char* package) {
     return keyboard_mouse_supported && package && !std::strcmp(package, keyboard_mouse_id);
 }
 
-int option_count(const Mod& mod) {
-    if (!std::strcmp(mod.id,lan_id)) return 4;
+int option_count(const Mod& mod, void* context) {
+    if (!std::strcmp(mod.id,lan_id)) return title_lan_karts ? 2+2*static_cast<Profile*>(context)->lan.count : 4;
     if (GCNLLR_TITLE_NETPLAY && !handheld_ports && mod.option == &widescreen_option)
         return 2;
     return is_mouse_mod(mod.id) ? mouse_action_count + 2 : mod.option ? 1 : 0;
@@ -654,7 +710,7 @@ int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = mod.active(*static_cast<Profile*>(context));
-    out->option_count = option_count(mod);
+    out->option_count = option_count(mod,context);
     return 1;
 }
 
@@ -676,7 +732,7 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = mod.active(*static_cast<Profile*>(context));
-    out->option_count = option_count(mod);
+    out->option_count = option_count(mod,context);
     if (!std::strcmp(mod.id, interpolation_id) || !std::strcmp(mod.id, "gcn.handheld-interpolation"))
         out->channel = RECOMP_MOD_CHANNEL_EXPERIMENTAL;
     return 1;
@@ -696,11 +752,28 @@ const ModOption* option_for(const char* package, const char* option = nullptr) {
 
 int mod_option(void* context, const char* package, int index, RecompLauncherCModOption* out) {
     if (package && !std::strcmp(package,lan_id)) {
-        if(index<0 || index>=4) return 0;
+        const auto& lan=static_cast<Profile*>(context)->lan;
+        if (title_lan_karts && (index==0 || index==1)) {
+            const bool count=index==0;
+            copy(out->id,count ? "gamecubes" : "coop");
+            copy(out->label,count ? "GameCubes" : "Co-op");
+            copy(out->default_value,count ? "2" : "0");
+            copy(out->value,std::to_string(count ? lan.count : int(lan.coop)));
+            copy(out->description,count ? lan.guide() :
+                "One controller per driver or two per kart. The game starts with this Co-op setting on every screen.");
+            out->type=RECOMP_MOD_OPTION_CHOICE;
+            // Keep higher, explicitly saved counts usable without advertising
+            // them. A saved custom layout can always return to the public one.
+            out->choice_count=count ? LanLayout::offered-1 : 2;
+            out->disabled=count && LanLayout::offered==2 && lan.count==2;
+            return 1;
+        }
+        if (title_lan_karts) index-=2;
+        if(index<0 || index>=2*lan.count) return 0;
         const auto& choices=output_choices(index);
         const auto& key=static_cast<Profile*>(context)->outputs[index];
-        copy(out->id,output_ids[index]);
-        copy(out->label,output_labels[index]);
+        copy(out->id,output_id(index));
+        copy(out->label,"GameCube "+std::to_string(index/2+1)+(index%2 ? " monitor" : " audio"));
         copy(out->default_value,"default");
         const bool available=std::any_of(choices.begin(),choices.end(),[&](const auto& d){return d.key==key;});
         copy(out->value,available ? key : "default");
@@ -761,6 +834,14 @@ int mod_option(void* context, const char* package, int index, RecompLauncherCMod
 int mod_choice(void*, const char* package, const char* option, int index,
                RecompLauncherCModChoice* out) {
     if (package && !std::strcmp(package,lan_id)) {
+        if (title_lan_karts && option && (!std::strcmp(option,"gamecubes") || !std::strcmp(option,"coop"))) {
+            const bool count=!std::strcmp(option,"gamecubes");
+            if(index<0 || index>=(count ? LanLayout::offered-1 : 2)) return 0;
+            const auto value=std::to_string(index+(count ? 2 : 0));
+            copy(out->value,value);
+            copy(out->label,count ? value : index ? "On (two per kart)" : "Off (one per kart)");
+            return 1;
+        }
         const int i=output_index(option);
         if(i<0 || index<0 || size_t(index)>=output_choices(i).size()) return 0;
         const auto& choice=output_choices(i)[index];
@@ -779,13 +860,22 @@ int mod_choice(void*, const char* package, const char* option, int index,
 
 int set_mod_option(void* context, const char* package, const char* option, const char* value) {
     if(package && !std::strcmp(package,lan_id)) {
-        const int i=output_index(option);
-        if(i<0 || !value) return 0;
-        const auto& choices=output_choices(i);
-        if(std::none_of(choices.begin(),choices.end(),[&](const auto& d){return d.key==value;})) return 0;
+        if(!option || !value) return 0;
         auto& profile=*static_cast<Profile*>(context);
         Profile proposed=profile;
-        proposed.outputs[i]=value;
+        if(title_lan_karts && !std::strcmp(option,"gamecubes")) {
+            if(std::strlen(value)!=1 || *value<'2' || *value>'0'+LanLayout::offered) return 0;
+            proposed.lan.count=*value-'0';
+        } else if(title_lan_karts && !std::strcmp(option,"coop")) {
+            if(std::strcmp(value,"0") && std::strcmp(value,"1")) return 0;
+            proposed.lan.coop=*value=='1';
+        } else {
+            const int i=output_index(option);
+            if(i<0) return 0;
+            const auto& choices=output_choices(i);
+            if(std::none_of(choices.begin(),choices.end(),[&](const auto& d){return d.key==value;})) return 0;
+            proposed.outputs[i]=value;
+        }
         if(!proposed.save()) return 0;
         profile=std::move(proposed);
         return 1;
@@ -1024,9 +1114,16 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
             arguments.push_back(profile.card_enabled[slot] ? profile.card_paths[slot].c_str() : "-");
     }
     arguments.push_back(nullptr);
-    if(has_lan)
-        for(int i=0;i<4;++i)
-            SDL_SetEnvironmentVariable(SDL_GetEnvironment(),output_env[i],profile.outputs[i].c_str(),true);
+    if(profile.local_lan()) {
+        const auto set=[](const std::string& key,const std::string& value) {
+            if(!SDL_SetEnvironmentVariable(SDL_GetEnvironment(),key.c_str(),value.c_str(),true))
+                throw std::runtime_error(SDL_GetError());
+        };
+        set("GCNLLR_LAN_COUNT",std::to_string(profile.lan.count));
+        set("GCNLLR_LAN_LAYOUT",std::to_string(int(profile.lan.coop))+std::to_string(profile.lan_views));
+        for(int i=0;i<2*profile.lan.count;++i)
+            set((i%2 ? "GCNLLR_DISPLAY_OUTPUT_" : "GCNLLR_AUDIO_OUTPUT_")+std::to_string(i/2+1),profile.outputs[i]);
+    }
     SDL_Process* process = SDL_CreateProcess(arguments.data(), false);
     if (!process)
         throw std::runtime_error(SDL_GetError());
@@ -1176,14 +1273,29 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     ReaderSettings reader{profile};
     game.num_players = title_players;
     if (has_lan) {
-        game.native_player_count = 8;
+        game.native_player_count = title_lan_karts ? 16 : 8;
         game.local_player_context = &profile;
         game.local_player_limit = [](void* context) {
-            return static_cast<Profile*>(context)->local_lan() ? 8 : 4;
+            const auto& host=*static_cast<Profile*>(context);
+            return host.local_lan() ? host.lan.players() : 4;
+        };
+        game.local_port_label = [](void* context,int player,char* text,size_t size) {
+            const auto& host=*static_cast<Profile*>(context);
+            if(!host.local_lan()) return;
+            const int ports=host.lan.ports();
+            SDL_snprintf(text,size,"P%d  GC%d.%d",player+1,player/ports+1,player%ports+1);
+        };
+        game.local_port_help = [](void* context,unsigned connected,char* text,size_t size) {
+            const auto& host=*static_cast<Profile*>(context);
+            std::string message;
+            if(host.local_lan()) host.lan.required(connected,&message);
+            SDL_strlcpy(text,message.c_str(),size);
         };
         if (!background)
             game.missing_local_controller = [](void* context, unsigned connected) {
-                return static_cast<Profile*>(context)->local_lan() ? missing_linked_player(connected) : 0;
+                auto& host=*static_cast<Profile*>(context);
+                host.live_lan_ports=connected;
+                return host.local_lan() ? host.lan.required(connected) : 0;
             };
     }
     game.lock_device = !controller_profiles;
@@ -1328,8 +1440,12 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     auto initial_pads = gcnllr::gamecube_input::defaults();
     if constexpr (reader_supported) initial_pads[reader_port] = gcnllr::reader::defaults();
     auto pads = initial_pads;
-    auto second_pads = gcnllr::gamecube_input::unassigned_profile();
-    const auto second_path=fs::path("GameCube2") / "controllers.cfg";
+    // Keep saved bindings indexed by player even when the console split changes.
+    // The first two banks retain the original eight-player file locations.
+    std::array<gcnllr::gamecube_input::Profile,4> banks;
+    const auto cube_dir=[](int cube) {
+        return cube ? fs::path("GameCube"+std::to_string(cube+1)) : fs::path(".");
+    };
     RecompLauncherCSettings defaults = settings;
     if (optional_handheld && !reader_supported) settings.pad_mode[title_players - 1] = profile.accessory_enabled ? 1 : 0;
     if (solo_pad_supported) settings.pad_mode[0] = profile.solo_pad ? 1 : 0;
@@ -1347,10 +1463,15 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         gcnllr::controllers::read(defaults, initial_pads, {}, reader_port);
         gcnllr::controllers::read(settings, pads, gcnllr::gamecube_input::connected_devices(), reader_port);
         if (has_lan) {
-            gcnllr::controllers::read(defaults,second_pads,{},-1,4);
-            if (fs::exists(second_path) && !gcnllr::gamecube_input::load(second_path,second_pads))
-                throw std::runtime_error("GameCube 2 controller settings could not be read.");
-            gcnllr::controllers::read(settings,second_pads,gcnllr::gamecube_input::connected_devices(),-1,4);
+            const auto devices = gcnllr::gamecube_input::connected_devices();
+            for(int i=1;i<game.native_player_count/4;++i) {
+                const auto path=cube_dir(i)/"controllers.cfg";
+                banks[i]=gcnllr::gamecube_input::unassigned_profile();
+                gcnllr::controllers::read(defaults,banks[i],{},-1,4*i);
+                if(fs::exists(path) && !gcnllr::gamecube_input::load(path,banks[i]))
+                    throw std::runtime_error("The LAN controller settings could not be read.");
+                gcnllr::controllers::read(settings,banks[i],devices,-1,4*i);
+            }
         }
         game.default_settings = &defaults;
     }
@@ -1369,10 +1490,33 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
             const auto devices = gcnllr::gamecube_input::connected_devices();
             gcnllr::controllers::apply(pads, settings, devices, reader_port);
             if (has_lan) {
-                gcnllr::controllers::apply(second_pads,settings,devices,-1,4);
-                fs::create_directories(second_path.parent_path());
-                if(!gcnllr::gamecube_input::save(second_path,second_pads))
-                    throw std::runtime_error("GameCube 2 controller settings could not be saved.");
+                banks[0]=pads;
+                for(int i=1;i<game.native_player_count/4;++i) {
+                    gcnllr::controllers::apply(banks[i],settings,devices,-1,4*i);
+                    fs::create_directories(cube_dir(i));
+                    if(!gcnllr::gamecube_input::save(cube_dir(i)/"controllers.cfg",banks[i]))
+                        throw std::runtime_error("The LAN controller settings could not be saved.");
+                }
+                if(profile.local_lan() && result==RECOMP_LAUNCHER_RESULT_LAUNCH) {
+                    profile.lan_views=1;
+                    const int ports=profile.lan.ports();
+                    for(int i=0;i<profile.lan.count;++i) {
+                        auto local=gcnllr::gamecube_input::unassigned_profile();
+                        for(int p=0;p<ports;++p) {
+                            const int player=i*ports+p;
+                            // Freeze the same deduplicated live seats that admitted Play.
+                            // Preserve disconnected bindings in the saved banks only.
+                            if(!background && !(profile.live_lan_ports & (1u << player))) continue;
+                            local[p]=banks[player/4][player%4];
+                            if(local[p].sources!=RI_SOURCE_NONE)
+                                profile.lan_views=std::max(profile.lan_views,1+p/(profile.lan.coop ? 2 : 1));
+                        }
+                        fs::create_directories(cube_dir(i));
+                        if(!gcnllr::gamecube_input::save(cube_dir(i)/"lan-controllers.cfg",local))
+                            throw std::runtime_error("The GameCube port assignments could not be saved.");
+                    }
+                    if(profile.lan_views==3) profile.lan_views=4;
+                }
             }
             profile.reader_controls_saved = reader_supported;
             if (solo_pad_supported) {

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Two local runtime processes own independent EXI devices. Each field ends
+ * Local runtime processes own independent EXI devices. Each field ends
  * with one exchange, including empty fields. The receiver sees the packet
  * at a reproducible guest boundary, independent of host scheduling. */
 static int link_fd(unsigned long long value,bool reading) {
@@ -22,9 +22,12 @@ static bool link_attach(GcnRecompcoreFirmware* f) {
     link_started=0;
     const char* pair=getenv("GCNLLR_LOCAL_PAIR");
     if(!pair || !*pair)return true;
+    const char* count=getenv("GCNLLR_LAN_COUNT");
+    f->link_count=count ? (unsigned)atoi(count) : 2;
+    if(f->link_count<2 || f->link_count>8)return false;
     unsigned side;
     unsigned long long rd,wr;
-    if(sscanf(pair,"%u,%llu,%llu",&side,&rd,&wr)!=3 || side<1 || side>2 || rd==wr)return false;
+    if(sscanf(pair,"%u,%llu,%llu",&side,&rd,&wr)!=3 || side<1 || side>f->link_count || rd==wr)return false;
     gcn_exi_attach_bba(&f->exi,&f->bba,(u8)side);
     f->link_in=link_fd(rd,true);
     f->link_out=link_fd(wr,false);
@@ -103,6 +106,13 @@ bool gcn_recompcore_linked(const GcnRecompcoreFirmware* f) {
 }
 bool gcn_recompcore_link_field(GcnRecompcoreFirmware* f,u64 field) {
     if(!f || !f->bba.endpoint)return true;
+    if(f->link_count>2) {
+        // The hub drains every sender before delivering the other ports in order.
+        if(!link_packets(f,field,true))return false;
+        for(unsigned i=1;i<f->link_count;i++)
+            if(!link_packets(f,field,false))return false;
+        return true;
+    }
     const bool first=f->bba.endpoint==1;
     return link_packets(f,field,first) && link_packets(f,field,!first);
 }

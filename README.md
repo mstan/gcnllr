@@ -43,23 +43,27 @@ the exact mounted image hash.
 
 ## Local LAN and virtual Broadband Adapters
 
-Supported titles can run two GameCubes on one PC. In **Mario Kart: Double
-Dash!!**, turn on **Mods → Local LAN** to add Players 5–8. Assign a controller
-or keyboard to Player 1 and a different device to Player 5. Fill any additional
-seats in order on each row. Choose the monitor and audio output for each
-window, then press **Play**. Both windows enter the game's LAN Mode.
+In **Mario Kart: Double Dash!!**, turn on **Mods → Local LAN** to link
+two GameCubes on one PC for up to eight players. Assign P1 and P5 first.
+Hover over **GameCubes** for port assignments. The launcher lists missing
+controllers before Play. Choose a monitor and audio output for each window.
+Development builds also offer three to eight consoles for testing.
 
 ![Two local GameCube windows at the Double Dash LAN menu](docs/screenshots/double-dash-lan.png)
 
 The shared runtime gives each console a virtual EXI Broadband Adapter, a
 distinct network identity and its own memory card files. It passes packets
-between the two processes at video field boundaries. The game handles
+over a direct cable for two consoles or a virtual hub for larger groups.
+All consoles exchange packets at video field boundaries. The game handles
 discovery and racing. The link stays on the PC and needs no physical
 adapter, network driver or external server.
 
 Titles declare the `title.local-lan` mod and supply their own menu hooks.
-The launcher, controller rows, device selection and paired launch live in
-the shared engine and recomp-ui. With the mod off, the ordinary single
+The optional `application.lan_karts` limit enables split-screen and Co-op
+layouts. Set `application.lan_public_consoles` to limit the console counts
+offered in player builds while keeping larger layouts available for development.
+The shared engine and recomp-ui handle port mapping, output routing and
+session startup. With the mod off, the ordinary single
 console starts without an adapter.
 
 ## Building a title
