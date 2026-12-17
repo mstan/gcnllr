@@ -163,6 +163,9 @@ typedef struct GcnNativeMachine {
 #endif
 #ifdef GCNLLR_RECOMP_LOCAL
     GcnFunctionLocal* function_local;
+    struct GcnSnapshotWorker* snapshot_worker;
+    bool snapshot_worker_tried;
+    u64 checkpoint_overlaps;
     bool function_timing_probe;
 #endif
     bool input_due;

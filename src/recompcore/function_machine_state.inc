@@ -43,6 +43,20 @@ static void function_machine_checkpoint_close(GcnFunctionMachineCheckpoint* save
     gcn_gx_fifo_owner_release(&saved->graphics.direct_fifo);
     gcn_core_checkpoint_close(saved->core);free(saved);
 }
+static bool function_machine_capture_graphics(void* user) {
+    GcnFunctionMachineCheckpoint* saved=user;
+    GcnNativeMachine* m=saved->owner;
+    const u64 graphics_start=gcn_frame_now();
+    saved->graphics=m->graphics;
+    saved->graphics.direct_fifo=(GcnGxFifoOwner){0};
+    if(!gcn_gx_fifo_owner_clone(&saved->graphics.direct_fifo,&m->graphics.direct_fifo) ||
+       !saved->renderer->capture(&saved->gpu) ||
+       (m->graphics.resident && !(saved->resident=gcn_resident_memory_capture(m->graphics.resident)))) {
+        return false;
+    }
+    m->checkpoint_graphics_ticks+=gcn_frame_now()-graphics_start;
+    return true;
+}
 static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNativeMachine* m) {
     if(!function_machine_checkpoint_boundary(m) || !gcn_native_graphics_drain(&m->graphics))return NULL;
     // The volatile ABI register mirrors are derived from the parked native
@@ -63,19 +77,10 @@ static GcnFunctionMachineCheckpoint* function_machine_checkpoint_capture(GcnNati
     // Audio capture joins its HLE writers before RAM/ARAM and device values
     // are copied. Retain the renderer and row map only after those writers
     // can no longer retire/materialize a generation beneath the snapshot.
-    if(!saved->renderer || !(saved->core=gcn_core_checkpoint_capture(m))) {
-        function_machine_checkpoint_close(saved);return NULL;
-    }
-    const u64 graphics_start=gcn_frame_now();
-    saved->graphics=m->graphics;
-    saved->graphics.direct_fifo=(GcnGxFifoOwner){0};
-    if(!gcn_gx_fifo_owner_clone(&saved->graphics.direct_fifo,&m->graphics.direct_fifo) ||
-       !saved->renderer->capture(&saved->gpu) ||
-       (m->graphics.resident && !(saved->resident=gcn_resident_memory_capture(m->graphics.resident)))) {
+    if(!saved->renderer || !(saved->core=gcn_core_checkpoint_capture(m,function_machine_capture_graphics,saved))) {
         function_machine_checkpoint_close(saved);return NULL;
     }
     const u64 thread_start=gcn_frame_now();
-    m->checkpoint_graphics_ticks+=thread_start-graphics_start;
     if(!(saved->function=function_checkpoint_capture(m))) {
         function_machine_checkpoint_close(saved);return NULL;
     }

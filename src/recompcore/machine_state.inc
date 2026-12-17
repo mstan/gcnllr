@@ -61,7 +61,58 @@ static bool gcn_core_aram_current(GcnNativeMachine* m,const GcnMemoryImage* imag
     return true;
 }
 #endif
-static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
+#ifdef GCNLLR_RECOMP_LOCAL
+#include <SDL3/SDL_mutex.h>
+#include <SDL3/SDL_thread.h>
+
+// A single outstanding request, always joined inside the parked checkpoint.
+// The worker exclusively owns page references until done. It never accesses
+// the live machine, GPU, dirty tracking, or device state.
+typedef struct GcnSnapshotWorker {
+    SDL_Thread* thread;
+    SDL_Semaphore *start,*done;
+    const void* ram;
+    size_t size;
+    const GcnMemoryImage* previous;
+    GcnMemoryImage* result;
+} GcnSnapshotWorker;
+
+static int SDLCALL snapshot_run(void* user) {
+    GcnSnapshotWorker* w=user;
+    for(;;) {
+        SDL_WaitSemaphore(w->start);
+        if(!w->ram)return 0;
+        w->result=gcn_memory_image_capture_hashed(w->ram,w->size,w->previous,gcn_core_page_hash);
+        SDL_SignalSemaphore(w->done);
+    }
+}
+static void snapshot_worker_close(GcnSnapshotWorker* w) {
+    if(!w)return;
+    if(w->thread) {
+        w->ram=NULL;
+        SDL_SignalSemaphore(w->start);
+        SDL_WaitThread(w->thread,NULL);
+    }
+    if(w->done)SDL_DestroySemaphore(w->done);
+    if(w->start)SDL_DestroySemaphore(w->start);
+    free(w);
+}
+static GcnSnapshotWorker* snapshot_worker_get(GcnNativeMachine* m) {
+    if(m->snapshot_worker_tried)return m->snapshot_worker;
+    m->snapshot_worker_tried=true;
+    GcnSnapshotWorker* w=calloc(1,sizeof(*w));
+    if(!w)return NULL;
+    w->start=SDL_CreateSemaphore(0);
+    w->done=SDL_CreateSemaphore(0);
+    if(w->start && w->done)w->thread=SDL_CreateThread(snapshot_run,"Rollback memory",w);
+    if(!w->thread) {snapshot_worker_close(w);return NULL;}
+    m->snapshot_worker=w;
+    return w;
+}
+#endif
+
+static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m,
+        bool (*capture_graphics)(void*),void* graphics) {
     if(!m->title_entered || m->failed || m->quit || !m->cpu ||
        !m->aram_live || !aram_buffer() || !m->native_audio ||
        m->domains.active || m->scheduler.servicing)
@@ -108,6 +159,7 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     const u64 memory_start=gcn_frame_now();
+    const u64 prior_graphics=m->checkpoint_graphics_ticks;
     m->checkpoint_resolve_ticks+=memory_start-resolve_start;
     if(!m->snapshot_watch_decided) {
         // The embedded module and native/HLE/mod writers share one MEM1 view.
@@ -137,7 +189,27 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
         }
         state->mem1_image=gcn_memory_image_capture_dirty(m->cpu->ram,state->mem1_size,
             m->last_mem1_image,gcn_core_page_hash,m->snapshot_dirty,state->mem1_size/4096u);
-    } else state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,m->last_mem1_image,gcn_core_page_hash);
+    } else {
+#ifdef GCNLLR_RECOMP_LOCAL
+        // FIFO and audio are drained, the guest is parked and the renderer
+        // retains its own attachments. Only the raw backing scan can overlap.
+        GcnSnapshotWorker* w=m->function_local && capture_graphics && m->graphics.resident &&
+            !m->graphics.memory_guards ? snapshot_worker_get(m):NULL;
+        if(w) {
+            w->ram=m->cpu->ram;w->size=state->mem1_size;w->previous=m->last_mem1_image;
+            SDL_SignalSemaphore(w->start);
+            const bool ok=capture_graphics(graphics);
+            SDL_WaitSemaphore(w->done);
+            state->mem1_image=w->result;
+            w->result=NULL;w->previous=NULL;w->ram=NULL;
+            if(!ok) {gcn_core_checkpoint_close(state);return NULL;}
+            ++m->checkpoint_overlaps;
+            capture_graphics=NULL;
+        } else
+#endif
+        state->mem1_image=gcn_memory_image_capture_hashed(m->cpu->ram,state->mem1_size,
+            m->last_mem1_image,gcn_core_page_hash);
+    }
     if(m->aram_watch) {
         if(!gcn_memory_watch_snapshot_dirty_range(m->aram_watch,m->aram_watch_prefix,ARAM_SIZE,
                 m->aram_snapshot_dirty,ARAM_SIZE/4096u)) {
@@ -153,7 +225,8 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     if(m->snapshot_watch && !gcn_memory_watch_snapshot_commit(m->memory_watch)) {
         gcn_core_checkpoint_close(state);return NULL;
     }
-    m->checkpoint_memory_ticks+=gcn_frame_now()-memory_start;
+    // Report only exposed memory cost, excluding concurrent graphics time.
+    m->checkpoint_memory_ticks+=gcn_frame_now()-memory_start-(m->checkpoint_graphics_ticks-prior_graphics);
     // Fresh images each have one reference. Keep a comparison ancestor even
     // after its containing history slot is evicted or a branch is truncated.
     (void)gcn_memory_image_retain(state->mem1_image);
@@ -188,6 +261,9 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     state->bs1_transferred=m->bs1_transferred;
     state->firmware_gx_edge=m->firmware_gx_edge;
     gcn_native_peripherals_capture(&m->peripherals,&state->peripherals);
+    if(capture_graphics && !capture_graphics(graphics)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
     return state;
 }
 
@@ -314,7 +390,7 @@ static GcnMachineCheckpoint* gcn_machine_checkpoint_capture(GcnNativeMachine* m,
     GcnGraphicsCheckpoint* graphics=&state->graphics;
     if(!gcn_native_graphics_drain(g) ||
        !renderer->capture(&graphics->renderer,&graphics->renderer_size) ||
-       !(state->core=gcn_core_checkpoint_capture(m))) {
+       !(state->core=gcn_core_checkpoint_capture(m,NULL,NULL))) {
         gcn_machine_checkpoint_close(renderer,state);
         return NULL;
     }
