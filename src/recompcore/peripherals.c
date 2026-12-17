@@ -5,6 +5,7 @@
  */
 #include "gcnllr/recompcore_peripherals.h"
 #include <gc_wii/exclusive_file.h>
+#include "source.h"
 #include "gxruntime/guest_memory_dirty.h"
 #include "frame_cost.h"
 #include <stdlib.h>
@@ -15,7 +16,7 @@
 enum { DRIVE_READY=0,DRIVE_READY_NO_READS=1,DRIVE_COVER_OPEN=2,
        DRIVE_CHANGED=3,DRIVE_MOTOR_STOPPED=5,DRIVE_ID_NOT_READ=6 };
 static bool can_read(GcnNativePeripherals* p) {
-    if(!p->disc)p->drive_error=0x23A00;
+    if(!p->disc.read)p->drive_error=0x23A00;
     else if(p->drive_state==DRIVE_CHANGED)p->drive_error=0x62800;
     else if(p->drive_state==DRIVE_MOTOR_STOPPED)p->drive_error=0x20400;
     else if(p->drive_state==DRIVE_ID_NOT_READ)p->drive_error=0x20401;
@@ -29,13 +30,6 @@ static void store32(u8* bytes, u32 value) {
 }
 static u32 load32(const u8* p) {
     return (u32)p[0]<<24 | (u32)p[1]<<16 | (u32)p[2]<<8 | p[3];
-}
-static bool seek_disc(FILE* file, u64 offset) {
-#ifdef _WIN32
-    return offset <= INT64_MAX && _fseeki64(file, (s64)offset, SEEK_SET)==0;
-#else
-    return offset <= INT64_MAX && fseeko(file, (off_t)offset, SEEK_SET)==0;
-#endif
 }
 enum { DISC_RANGE_CAPACITY=4096, DISC_TRACE_CAPACITY=16384 };
 typedef struct {u64 offset,size;u8* bytes;} GcnDiscRange;
@@ -55,7 +49,7 @@ static void free_disc_preparation(GcnDiscPreparation* prep) {
     free(prep);
 }
 
-static bool load_disc_ranges(GcnDiscPreparation* prep,FILE* disc,u64 disc_size,const char* path) {
+static bool load_disc_ranges(GcnDiscPreparation* prep,GcnDiscSource* disc,u64 disc_size,const char* path) {
     FILE* plan=fopen(path,"r");
     if(!plan)return false;
     const u64 start=gcn_frame_now();
@@ -72,8 +66,7 @@ static bool load_disc_ranges(GcnDiscPreparation* prep,FILE* disc,u64 disc_size,c
         }
         GcnDiscRange* range=&prep->ranges[prep->count++];
         *range=(GcnDiscRange){offset,size,malloc((size_t)size)};
-        if(!range->bytes || !seek_disc(disc,offset) ||
-           fread(range->bytes,1,(size_t)size,disc)!=(size_t)size) {
+        if(!range->bytes || !gcn_disc_read(disc,offset,range->bytes,(size_t)size)) {
             valid=false;
             break;
         }
@@ -172,7 +165,7 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         dma_after(p,command,32);
         return DOL_DI_COMMAND_COMPLETE;
     }
-    if (!p->disc) {
+    if (!p->disc.read) {
         p->drive_error=0x00023A00u; /* medium not present; state is separate */
         return DOL_DI_COMMAND_ERROR;
     }
@@ -207,15 +200,6 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         const u64 seek_start=gcn_frame_now();
         const u64 io_begin_ns=gcn_hitch_now_ns();
         u64 io_ticks=0;
-        if(!cached) {
-            const bool seek_ok=seek_disc(p->disc,offset);
-            io_ticks=gcn_frame_now()-seek_start;
-            if(!seek_ok) {
-                p->disc_io_ticks+=io_ticks;
-                p->drive_error=0x00052100u;
-                return DOL_DI_COMMAND_ERROR;
-            }
-        }
         if(!dma_before(p,command,size)) {
             p->disc_io_ticks+=io_ticks;
             return DOL_DI_COMMAND_ERROR;
@@ -224,8 +208,12 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         size_t actual=size;
         if(cached)
             memcpy(target,cached,size);
-        else
-            actual=fread(target,1,size,p->disc);
+        else if(!gcn_disc_read(&p->disc,offset,target,size)) {
+            /* A decoder may have written a prefix before failing. */
+            memset(target,0,size);
+            dma_after(p,command,size);
+            actual=0;
+        }
         io_ticks+=gcn_frame_now()-io_start;
         p->disc_io_ticks+=io_ticks;
         gcn_hitch_record(GCN_HITCH_DISC_IO,size,offset,io_begin_ns,gcn_hitch_now_ns(),0);
@@ -258,7 +246,7 @@ bool gcn_native_boot_read(GcnNativePeripherals* p,CPUState* cpu,u32 address,u32 
 static DolDiCommandResult di_command(void* user,DolDiCommand* command) {
     GcnNativePeripherals* p=user;
     p->read.pending=0;
-    if((command->command[0]>>24)==0xA8 && p->disc) {
+    if((command->command[0]>>24)==0xA8 && p->disc.read) {
         const u32 subcommand=command->command[0]&0xFFu;
         const u64 offset=subcommand==0x40 ? 0 : (u64)command->command[1]*4u;
         const u32 size=subcommand==0x40 ? 32 : command->command[2];
@@ -311,41 +299,36 @@ void gcn_native_peripherals_reset_drive(GcnNativePeripherals* p,bool spinup) {
     if(p->read.pending)dol_di_complete_command(&p->di,DOL_DI_COMMAND_ERROR);
     memset(&p->read,0,sizeof(p->read));
     p->read.timing.core_clock=486000000u;p->read.timing.now_cycles=now;
-    p->drive_state=!p->disc ? DRIVE_COVER_OPEN:spinup ? DRIVE_ID_NOT_READ:DRIVE_CHANGED;
+    p->drive_state=!p->disc.read ? DRIVE_COVER_OPEN:spinup ? DRIVE_ID_NOT_READ:DRIVE_CHANGED;
     p->drive_error=0;
     p->streaming_enabled=false;
 }
 bool gcn_native_peripherals_mount(GcnNativePeripherals* p, const char* path) {
-    FILE* file=fopen(path,"rb");
-    if (!file) return false;
+    GcnDiscSource file={0};
+    if(!gcn_gamecube_open(path,&file))return false;
+    const u64 length=file.size;
     u8 header[32];
-    bool valid=fread(header,1,sizeof(header),file)==sizeof(header) &&
-        load32(header+0x1C)==0xC2339F3Du;
-#ifdef _WIN32
-    valid=valid && _fseeki64(file,0,SEEK_END)==0;
-    const s64 length=valid ? _ftelli64(file) : -1;
-#else
-    valid=valid && fseeko(file,0,SEEK_END)==0;
-    const s64 length=valid ? (s64)ftello(file) : -1;
-#endif
-    if (!valid || length<32) {fclose(file);return false;}
+    if(!gcn_disc_read(&file,0,header,sizeof header) || load32(header+0x1C)!=0xC2339F3Du) {
+        gcn_disc_close(&file);
+        return false;
+    }
     GcnDiscPreparation* prep=NULL;
     const char* plan=getenv("GCNLLR_DISC_PREFETCH_PLAN");
     const char* trace=getenv("GCNLLR_DISC_READ_TRACE");
     if ((plan && *plan) || (trace && *trace)) {
         prep=calloc(1,sizeof(*prep));
-        if(!prep || (plan && *plan && !load_disc_ranges(prep,file,(u64)length,plan))) {
-            free_disc_preparation(prep);fclose(file);return false;
+        if(!prep || (plan && *plan && !load_disc_ranges(prep,&file,(u64)length,plan))) {
+            free_disc_preparation(prep);gcn_disc_close(&file);return false;
         }
         if(trace && *trace) {
             prep->reads=malloc(DISC_TRACE_CAPACITY*sizeof(*prep->reads));
             if(!prep->reads) {
-                free_disc_preparation(prep);fclose(file);return false;
+                free_disc_preparation(prep);gcn_disc_close(&file);return false;
             }
             prep->trace_output=trace;
         }
     }
-    if (p->disc) fclose(p->disc);
+    gcn_disc_close(&p->disc);
     finish_disc_preparation(p->disc_preparation);
     p->disc_preparation=prep;
     p->disc=file;p->disc_size=(u64)length;p->drive_error=0;
@@ -354,9 +337,9 @@ bool gcn_native_peripherals_mount(GcnNativePeripherals* p, const char* path) {
     return true;
 }
 void gcn_native_peripherals_close(GcnNativePeripherals* p) {
-    if (p->disc) fclose(p->disc);
+    gcn_disc_close(&p->disc);
     finish_disc_preparation(p->disc_preparation);p->disc_preparation=NULL;
-    p->disc=NULL;p->disc_size=0;
+    p->disc_size=0;
     dol_di_set_disc_present(&p->di,false);
     gcn_native_peripherals_reset_drive(p,false);
 }
@@ -475,7 +458,7 @@ void gcn_native_peripherals_capture(const GcnNativePeripherals* p,GcnNativePerip
     state->next_poll_halfline=p->si.next_poll_halfline;
     state->drive_error=p->drive_error;state->drive_state=p->drive_state;
     state->streaming_enabled=p->streaming_enabled;
-    state->disc_present=p->disc!=NULL;state->disc_size=p->disc_size;
+    state->disc_present=p->disc.read!=NULL;state->disc_size=p->disc_size;
     state->read=p->read;
 }
 
@@ -483,7 +466,7 @@ bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePerip
     if(!p || !state || state->drive_state>DRIVE_ID_NOT_READ ||
        (state->drive_state>DRIVE_CHANGED && state->drive_state<DRIVE_MOTOR_STOPPED) ||
        state->streaming_enabled>1u ||
-       state->disc_present!=(p->disc!=NULL) || state->disc_size!=p->disc_size ||
+       state->disc_present!=(p->disc.read!=NULL) || state->disc_size!=p->disc_size ||
        state->read.pending>1u || state->read.timing.core_clock!=486000000u)return false;
     DolDi drive={0};memcpy(&drive,state->di,sizeof(state->di));
     if(state->read.pending && (!state->disc_present ||

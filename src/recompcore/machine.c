@@ -13,6 +13,7 @@
 #include "gcnllr/recompcore_fallback.h"
 #include "gcnllr/native_image.h"
 #include "gcnllr/recompcore_peripherals.h"
+#include "source.h"
 #include "gcnllr/recompcore_graphics.h"
 #include "gcnllr/recompcore_clock.h"
 #include "gcnllr/native_ui_view.h"
@@ -2170,9 +2171,11 @@ int main(int argc, char** argv) {
     }
 #endif
     if(module_path) {
-        char game_id[6];FILE* image=disc ? fopen(disc,"rb"):NULL;
-        const bool identified=image && fread(game_id,1,sizeof(game_id),image)==sizeof(game_id);
-        if(image)fclose(image);
+        char game_id[6];
+        GcnDiscSource image={0};
+        const bool identified=disc && gcn_gamecube_open(disc,&image) &&
+                              gcn_disc_read(&image,0,game_id,sizeof game_id);
+        gcn_disc_close(&image);
         if(identified) {
 #if GCNLLR_FIRMWARE_CPU_MODULE && defined(GCNLLR_FUNCTION_NATIVE_CPU)
             machine.module=gcn_native_module_open_for_embedded_title(module_path,game_id,gcn_native_firmware_ipl_hash());

@@ -441,7 +441,8 @@ int main(int argc, char** argv) {
     // 10. Disc identity sidecar.
     {
         const fs::path disc = work / "disc.iso";
-        { std::ofstream out(disc, std::ios::binary); for (int i = 0; i < 300000; ++i) out.put(char(i)); }
+        { std::ofstream out(disc, std::ios::binary); for (int i = 0; i < 300000; ++i) out.put(char(i));
+          out.seekp(0x1c); out.write("\xc2\x33\x9f\x3d", 4); }
         const fs::path rec = work / "disc-record";
         const auto lines = header();
         GcnSessionOptions o{};
@@ -452,9 +453,9 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 200 && !fs::exists(rec / "disc.sha256"); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         gcn_session_close(m.field, m.cycles);
-        // SHA-256 of bytes i % 256 for i < 300000 (Python hashlib).
+        // SHA-256 of bytes i % 256 for i < 300000 with GameCube magic at 0x1c (Python hashlib).
         CHECK(read_text(rec / "disc.sha256") ==
-              "5576a58a474142a55f619be58eea2c14d7d7937cb99d5ef600a704fcde5ddbd8\n");
+              "6c60c49fd6a021062836bf96ce7a37665c5703f0e8ed1e0c81c1a2e9fe8bbcaa\n");
         CHECK(!fs::exists(rec / "disc.sha256.pending"));  // written under a pending name, then renamed
         const auto lines2 = header();
         GcnSessionOptions p{}; const std::string reports = (work / "reports-disc").string(); p.report_directory = reports.c_str();
@@ -464,7 +465,8 @@ int main(int argc, char** argv) {
         CHECK(gcn_session_verify_disc(disc.string().c_str()));
         gcn_session_close(0, 0);
         const fs::path other_disc = work / "other.iso";
-        { std::ofstream out2(other_disc, std::ios::binary); out2 << "not the disc"; }
+        { std::ofstream out2(other_disc, std::ios::binary); out2 << "not the disc"; out2.seekp(0x1c); out2.write("\xc2\x33\x9f\x3d", 4);
+          out2.seekp(4095); out2.put(0); }
         REQUIRE(gcn_session_replay_begin(rec.string().c_str(), lines2.data(), lines2.size(), &p, &out));
         CHECK(!gcn_session_verify_disc(other_disc.string().c_str()));
         CHECK(gcn_session_exit_code(0) == 2);
@@ -825,6 +827,7 @@ int main(int argc, char** argv) {
             std::ofstream out(disc, std::ios::binary);
             out.write("GALE01\0\2", 8);
             for (int i = 0; i < 4088; ++i) out.put(char(i));
+            out.seekp(0x1c); out.write("\xc2\x33\x9f\x3d", 4);
         }
         const auto u8 = disc.u8string();
         const std::string disc_utf8(u8.begin(), u8.end());

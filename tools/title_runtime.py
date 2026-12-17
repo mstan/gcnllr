@@ -5,7 +5,7 @@ import hashlib,json,os,re,shutil,subprocess,sys,threading
 from pathlib import Path
 from uuid import uuid4
 import workflow_support as workflow
-from disc_import import import_disc
+from disc_import import import_disc, LogicalDisc, DISC_SIZE
 ROOT=None
 PROFILE=None
 
@@ -330,10 +330,11 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict, work: Pa
             env.pop("GCNLLR_HANDHELD_PROGRAM", None)
             env.pop("GCNLLR_HANDHELD_LAYOUT", None)
             return
-        with disc.open("rb") as image:
-            header, total = image.read(0x440), disc.stat().st_size
-            client = read_client(image, header, total, spec)
-            program = program_image(client, spec, image, header, total)
+        total = PROFILE.get("disc_size", DISC_SIZE)
+        image = LogicalDisc(disc, total, profile)
+        header = image.read(0x440)
+        client = read_client(image, header, total, spec)
+        program = program_image(client, spec, image, header, total)
         if spec.get("cartridge"):
             import gba_client
             env["GCNLLR_READER_PYTHON"] = sys.executable
@@ -595,6 +596,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    env["GCNLLR_DISC_EXTENT"] = str(PROFILE.get("disc_size", DISC_SIZE))
+    env["GCNLLR_DISC_VERIFICATION"] = str(profile / "disc-verification")
     if background and env.get("GCNLLR_TEST_MUTED_AUDIO_DEVICE") == "1":
         # The audio host sets stream gain to zero before starting playback.
         # A dummy driver bypasses the actual device's clock and callback cadence.
@@ -923,6 +926,8 @@ def replay(work: Path, bios: Path | None, disc: Path | None, profile: Path, reco
                                  hidden=hidden, mute=mute, unpaced=unpaced, inputs_only=inputs_only)
         from common import environment, write_json
         env = environment(out, playback=not mute)
+        env["GCNLLR_DISC_EXTENT"] = str(PROFILE.get("disc_size", DISC_SIZE))
+        env["GCNLLR_DISC_VERIFICATION"] = str(profile / "disc-verification")
         for variable in (*REPLAY_ENVIRONMENT, "GCNLLR_PIPELINE_CACHE_SEED", "GCNLLR_CONTROLLER_PROFILE",
                          "GCNLLR_MOUSE_SENSITIVITY_FILE", "GCNLLR_TEST_INPUT_SCRIPT", "GCNLLR_FRAME_TIMES",
                          "GCNLLR_DISC_PREFETCH_PLAN"):

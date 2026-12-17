@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Read-only GameCube disc image access for Play and replay.
 //
-// Every container (GCM/ISO, GameCube CISO, GCZ, WIA, RVZ, NKit) is decoded by
-// the pinned recomp-image-core Nintendo profile. This tool only applies the
-// title's admission policy to the logical disc and writes a plain image.
-//
-//   gcnllr-disc-image describe <image>
-//   gcnllr-disc-image expand <image> <disc-size> <output> [<verification-cache>]
-//
-// Both print one JSON object on success and a reason on stderr on failure.
-// describe reads only the disc header. expand reads the logical disc once,
-// sequentially; for an NKit image that pass is the core's restore check
-// (skipped only for a file the launcher already verified and stamped), so a
-// restore that does not match the original disc is never written out.
+// The drive, replay and admission use the same logical source.
+#include "digest.hpp"
+#include <iostream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <recomp_image/nintendo_disc.hpp>
 
 #include <algorithm>
@@ -36,10 +31,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using recomp_image::NintendoDisc;
-
-// Converters may stop at the last stored block or round up past the disc end.
-constexpr uint64_t kTrailingAllowance = 32ull << 20;
-constexpr uint64_t kChunk = 4ull << 20;
 
 // Paths keep their exact spelling: UTF-16 command line on Windows, bytes elsewhere.
 struct Arguments {
@@ -91,60 +82,14 @@ uint64_t parse_size(const char* text) {
     return value;
 }
 
-struct Output {
-    explicit Output(const fs::path& path) {
-#ifdef _WIN32
-        file = _wfopen(path.c_str(), L"wb");
-#else
-        file = std::fopen(path.c_str(), "wb");
-#endif
-        if (!file) throw std::runtime_error("Cannot create the disc cache file.");
-    }
-    ~Output() {
-        if (file) std::fclose(file);
-    }
-    void write(const unsigned char* data, size_t size) {
-        if (std::fwrite(data, 1, size, file) != size) throw std::runtime_error("Cannot write the disc cache file.");
-    }
-    void close() {
-        FILE* closing = file;
-        file = nullptr;
-        if (std::fclose(closing)) throw std::runtime_error("Cannot write the disc cache file.");
-    }
-    FILE* file = nullptr;
+struct Mounted {
+    GcnDiscSource source;
+    ~Mounted() { gcn_disc_close(&source); }
 };
-
-void expand(NintendoDisc& disc, uint64_t total, const fs::path& path) {
-    const uint64_t logical = disc.size();
-    if (logical > total + kTrailingAllowance) throw std::runtime_error("This image is too large for a GameCube disc.");
-    std::vector<unsigned char> buffer(kChunk);
-    Output output(path);
-    for (uint64_t at = 0; at < logical;) {
-        const size_t take = static_cast<size_t>(std::min<uint64_t>(kChunk, logical - at));
-        disc.read_into(at, buffer.data(), take);
-        if (at < total) output.write(buffer.data(), static_cast<size_t>(std::min<uint64_t>(take, total - at)));
-        if (at + take > total) {
-            const size_t skip = at < total ? static_cast<size_t>(total - at) : 0;
-            if (std::any_of(buffer.begin() + skip, buffer.begin() + take, [](unsigned char b) { return b != 0; }))
-                throw std::runtime_error("Unexpected data beyond the GameCube disc.");
-        }
-        at += take;
-    }
-    if (!disc.restore_verified())
-        throw std::runtime_error("The NKit image was not verified against its original disc.");
-    // A short raw image is padded to the full disc; admission verifies content.
-    std::fill(buffer.begin(), buffer.end(), 0);
-    for (uint64_t at = logical; at < total;) {
-        const size_t take = static_cast<size_t>(std::min<uint64_t>(kChunk, total - at));
-        output.write(buffer.data(), take);
-        at += take;
-    }
-    output.close();
-}
 
 int usage() {
     std::fprintf(stderr, "usage: gcnllr-disc-image describe <image> | "
-                         "expand <image> <disc-size> <output> [<verification-cache>]\n");
+                         "digest <image> <size> <stamps> | read <image> <size> <stamps> <offset> <length>\n");
     return 2;
 }
 
@@ -162,13 +107,38 @@ int main(int argc, char** argv) {
             print_summary(disc);
             return 0;
         }
-        if (command == "expand" && (argc == 5 || argc == 6)) {
+        if ((command == "digest" && argc == 5) || (command == "read" && argc == 7)) {
             const uint64_t total = parse_size(path[3].string().c_str());
-            NintendoDisc::Options options;
-            if (argc == 6) options.verification_cache = path[5];
-            NintendoDisc disc(path[2], options);
-            expand(disc, total, path[4]);
-            print_summary(disc);
+            Mounted disc{gcn_open_title_disc(path[2], path[4], total)};
+            if (command == "read") {
+                const uint64_t offset = path[5] == "0" ? 0 : parse_size(path[5].string().c_str());
+                const uint64_t length = parse_size(path[6].string().c_str());
+                if (offset > total || length > total-offset) throw std::runtime_error("Invalid disc range.");
+#ifdef _WIN32
+                _setmode(_fileno(stdout), _O_BINARY);
+#endif
+                std::vector<unsigned char> buffer(1u << 20);
+                for (uint64_t done = 0; done < length;) {
+                    const size_t n = size_t(std::min<uint64_t>(buffer.size(), length-done));
+                    if (!gcn_disc_read(&disc.source, offset+done, buffer.data(), n) ||
+                        std::fwrite(buffer.data(), 1, n, stdout) != n) throw std::runtime_error("Disc read failed.");
+                    done += n;
+                }
+                return 0;
+            }
+            gcn_disc::Ranges ranges;
+            uint64_t start, end;
+            while (std::cin >> start) {
+                if (!(std::cin >> end) || start >= end || end > total ||
+                    (!ranges.empty() && start < ranges.back().second))
+                    throw std::runtime_error("Invalid content ranges.");
+                ranges.emplace_back(start, end);
+            }
+            if (!std::cin.eof()) throw std::runtime_error("Invalid content ranges.");
+            std::string sha, content;
+            if (!gcn_disc::digest(disc.source, nullptr, sha, ranges, &content))
+                throw std::runtime_error("Cannot hash the disc.");
+            std::printf("{\"sha256\":\"%s\",\"content\":\"%s\"}\n", sha.c_str(), content.c_str());
             return 0;
         }
     } catch (const std::exception& error) {
