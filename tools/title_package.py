@@ -201,7 +201,11 @@ def package(title,work,output,*,purpose='release'):
     # Pinned RetroPortingToolKit host cores linked into the launcher/runtime.
     for core in sorted((ROOT/'external/shared-cores').iterdir()):
         for notice in [core/'LICENSE',core/'LICENSE-SCOPE.md',*sorted((core/'LICENSES').glob('*'))]:
-            if notice.is_file():shutil.copy2(notice,notices/(core.name+'-'+notice.name))
+            if not notice.is_file():continue
+            # Nested notices may have only a project and SPDX identifier
+            # for a name. Keep their license context when flattening them.
+            prefix='-LICENSE-' if notice.parent.name=='LICENSES' else '-'
+            shutil.copy2(notice,notices/(core.name+prefix+notice.name))
     write_json(stage/'PACKAGE-RECEIPT.json',provenance)
     expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+('.review' if purpose=='review' else '')+'.zip')
