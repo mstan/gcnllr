@@ -486,7 +486,7 @@ static u64 session_device_digest(const GcnNativeMachine* m) {
     gcn_session_digest_u32s(&b,drive,sizeof(drive)/sizeof(drive[0]));
     gcn_session_digest_u8(&b,p->drive_state);
     gcn_session_digest_bools(&b,&p->streaming_enabled,1);
-    gcn_session_digest_u8(&b,p->disc!=NULL);
+    gcn_session_digest_u8(&b,p->disc.read!=NULL);
     gcn_session_digest_u64(&b,p->disc_size);
     const GcnNativeDiscRead* r=&p->read;
     const u64 read_timing[]={r->timing.core_clock,r->timing.now_cycles,r->timing.read_buffer_start_offset,
