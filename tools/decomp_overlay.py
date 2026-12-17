@@ -47,7 +47,7 @@ def config_objects(root, relative):
     main_names = []
     names = {}
     for line in contained(root, relative).read_text(encoding='utf-8').splitlines():
-        match = re.fullmatch(r'(?:- )?object: (\S+)', line)
+        match = re.fullmatch(r'(?:\s*- )?object: (\S+)', line)
         if match:
             current = {'object': match[1]}
             records.append(current)

@@ -33,6 +33,13 @@ The importer supports DTK's object/hash/symbols/splits declarations, section
 types and source ranges. It deliberately rejects unfamiliar records instead of
 silently inferring executable code, structure layouts or matching status.
 
+For archived modules, list the exact disc filenames in `build.rel_archives`.
+The reader accepts RARC (`.arc`) and FSYS (`.fsys`). For FSYS it reads only
+type 0x1c members, validates their extents and decodes packed LZSS streams
+with the shared full-window Saxman decoder. Each member name gains a `.rel`
+suffix before the normal module and annotation checks. Keep the disc loader
+in charge of live placement and relocation.
+
 With the overlay enabled, native generation reads the same validated
 `symbols` paths as the importer, including for RELs whose source directories
 differ from their disc filenames. A disc can carry multiple variants of the

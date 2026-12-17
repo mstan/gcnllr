@@ -53,14 +53,14 @@ def disc_content(image, prepared):
 
 
 def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, bytes]:
-    from rel_format import archive_files, decompress, executable_sections
+    from rel_format import archive_files, decompress, executable_sections, fsys_rels
 
     _, table, count = file_table(image, header, disc_size)
     names = table[12 * count:]
     modules = {}
     ids = set()
     archives=set(PROFILE.get('build',{}).get('rel_archives',[]))
-    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.arc',name) for name in archives):
+    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.(arc|fsys)',name) for name in archives):
         raise ValueError('REL archives must be declared disc filenames')
     found_archives=set()
     # Some discs carry multiple builds of one module. The title identifies
@@ -99,7 +99,7 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
         if flags >> 24 or not (name.endswith(".rel") or name in archives):
             continue
         limit=32<<20 if name in archives else 1<<20
-        if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc)", name) or
+        if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc|fsys)", name) or
                 not 0 < size <= limit or not 0x440 <= offset <= disc_size - size):
             raise ValueError(f"Invalid REL file table entry: {name}")
         image.seek(offset)
@@ -110,7 +110,8 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
             if name in archives:
                 if name in found_archives:raise ValueError('Ambiguous REL archive: '+name)
                 found_archives.add(name)
-                for member,data in archive_files(payload, work=work):
+                reader = fsys_rels if name.endswith('.fsys') else archive_files
+                for member,data in reader(payload, work=work):
                     if member.endswith('.rel'):add(member,data)
             else:add(name,payload)
         except ValueError as error:

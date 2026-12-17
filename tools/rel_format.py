@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Bounded GameCube REL, Yaz0 and RARC input readers. No machine state."""
+"""Bounded GameCube REL, Yaz0, RARC and FSYS input readers. No machine state."""
 from dataclasses import dataclass
 import struct
 
@@ -26,6 +26,51 @@ def decompress(data, *, work=None):
         prepare_decoder(work)
     from recomp_compression import YAZ0, decode
     return decode(YAZ0, data, 32 << 20, allow_empty=True)[0]
+
+
+def fsys_rels(data, *, work=None):
+    """Read only module members from a declared FSYS archive."""
+    if data[:4] != b'FSYS' or u32(data, 0x20) != len(data):
+        raise ValueError('Invalid FSYS header/size')
+    count = u32(data, 0x0c)
+    table = u32(data, u32(data, 0x18))
+    extent(data, table, count * 4)
+    seen = set()
+    remaining = 32 << 20
+    for index in range(count):
+        entry = u32(data, table + index * 4)
+        if (u32(data, entry) >> 8) & 0xff != 0x1c:
+            continue
+        start = u32(data, entry + 0x24)
+        end = data.find(b'\0', start, start + 256)
+        if end <= start:
+            raise ValueError('Invalid FSYS module name')
+        name = data[start:end].decode('ascii') + '.rel'
+        if name in seen:
+            raise ValueError('Duplicate FSYS module: ' + name)
+        seen.add(name)
+        size = u32(data, entry + 8)
+        if not 0 < size <= remaining:
+            raise ValueError('Invalid FSYS module size')
+        remaining -= size
+        payload = extent(data, u32(data, entry + 4), u32(data, entry + 0x14))
+        if u32(data, entry + 0x0c) & 0x80000000:
+            if (payload[:4] != b'LZSS' or u32(payload, 4) != size or
+                    u32(payload, 8) != len(payload) or len(payload) <= 16):
+                raise ValueError('Invalid FSYS LZSS header')
+            if work is not None:
+                from prepare_decoder import prepare_decoder
+                prepare_decoder(work)
+            # The raw stream uses the same zero-filled 4096-byte dictionary
+            # and initial write position (0xfee) as full-window Saxman.
+            from recomp_compression import SAXMAN, decode
+            payload, _ = decode(SAXMAN, payload[16:], size, expected=size,
+                                saxman_full_window=True)
+        elif len(payload) != size:
+            raise ValueError('Invalid uncompressed FSYS module extent')
+        yield name, payload
+    if not seen:
+        raise ValueError('No REL members in declared FSYS archive')
 
 
 def archive_files(data, *, work=None):
