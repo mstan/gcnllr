@@ -28,11 +28,11 @@ extern "C" bool gcn_reader_input(unsigned port, int* keys) {
             return false;
         bindings=profile[port];
     }
-    if (bindings.device=="keyboard") {
+    if (bindings.sources==RI_SOURCE_KEYBOARD) {
         for (size_t i=0;i<gcnllr::reader::controls.size();++i)
-            keys[i]=bindings.keyboard[gcnllr::reader::controls[i]].code;
+            keys[i]=bindings.key_binding[gcnllr::reader::controls[i]];
     }
-    return !bindings.device.empty() && bindings.device!="keyboard";
+    return (bindings.sources&RI_SOURCE_GAMEPAD)!=0;
 }
 
 extern "C" int gcn_reader_load(const char* path,uint8_t* bytes,unsigned capacity,

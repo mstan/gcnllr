@@ -6,20 +6,29 @@
 	url = https://github.com/encounter/aurora.git
 [submodule "third_party/lle/recompiler"]
 	path = third_party/lle/recompiler
-	url = https://github.com/mstan/powerpc-recomp-core.git
+	url = https://github.com/RetroPortingToolKit/powerpc-recomp-core.git
 [submodule "third_party/lle/runtime"]
 	path = third_party/lle/runtime
 	url = https://github.com/RetroPortingToolKit/gc-wii-core.git
 [submodule "external/shared-cores/recomp-persistence-core"]
 	path = external/shared-cores/recomp-persistence-core
-	url = https://github.com/mstan/recomp-persistence-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-persistence-core.git
 [submodule "external/shared-cores/recomp-diagnostics-core"]
 	path = external/shared-cores/recomp-diagnostics-core
-	url = https://github.com/mstan/recomp-diagnostics-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-diagnostics-core.git
 [submodule "external/shared-cores/recomp-audio-core"]
 	path = external/shared-cores/recomp-audio-core
-	url = https://github.com/mstan/recomp-audio-core.git
+	url = https://github.com/RetroPortingToolKit/recomp-audio-core.git
 
 [submodule "external/recomp-ui"]
 	path = external/recomp-ui
 	url = https://github.com/RetroPortingToolKit/recomp-ui.git
+[submodule "external/shared-cores/recomp-input-core"]
+	path = external/shared-cores/recomp-input-core
+	url = https://github.com/RetroPortingToolKit/recomp-input-core.git
+[submodule "external/shared-cores/recomp-presentation-core"]
+	path = external/shared-cores/recomp-presentation-core
+	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git
+[submodule "external/shared-cores/recomp-image-core"]
+	path = external/shared-cores/recomp-image-core
+	url = https://github.com/RetroPortingToolKit/recomp-image-core.git

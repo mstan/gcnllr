@@ -235,7 +235,33 @@ function(gcnllr_add_title title_directory)
   target_include_directories(gcnllr-title-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${_GCNLLR_TITLE_ENGINE}/include" "${GCNLLR_CORE_SOURCE_DIR}/native/gx"
     "${GCNLLR_CORE_SOURCE_DIR}/include")
-  target_link_libraries(gcnllr-title-app PRIVATE SDL3::SDL3)
+  # Controller selection, transfer and reconnect policy: pinned recomp-input-core.
+  if(NOT TARGET recomp-input::core)
+    set(RECOMP_INPUT_BUILD_TESTS OFF CACHE BOOL "Standalone input tests" FORCE)
+    add_subdirectory("${_GCNLLR_TITLE_ENGINE}/external/shared-cores/recomp-input-core"
+      "${CMAKE_BINARY_DIR}/shared-input" EXCLUDE_FROM_ALL)
+  endif()
+  # GameCube disc containers (GCM, GameCube CISO, GCZ, WIA, RVZ, NKit): pinned
+  # recomp-image-core. The launcher reads headers in process; Play and replay
+  # use the reader staged beside the launcher.
+  if(NOT TARGET recomp-image-core::nintendo)
+    set(_gcnllr_testing "${BUILD_TESTING}")
+    set(BUILD_TESTING OFF)
+    add_subdirectory("${_GCNLLR_TITLE_ENGINE}/external/shared-cores/recomp-image-core"
+      "${CMAKE_BINARY_DIR}/shared-image" EXCLUDE_FROM_ALL)
+    set(BUILD_TESTING "${_gcnllr_testing}")
+  endif()
+  add_executable(gcnllr-disc-image "${_GCNLLR_TITLE_ENGINE}/src/disc_image/gcnllr_disc_image.cpp")
+  target_compile_features(gcnllr-disc-image PRIVATE cxx_std_17)
+  target_link_libraries(gcnllr-disc-image PRIVATE recomp-image-core::nintendo)
+  if(WIN32)
+    target_link_libraries(gcnllr-disc-image PRIVATE shell32)
+  endif()
+  # Same output directory as the launcher executable; disc_import.py finds it there.
+  set_target_properties(gcnllr-disc-image PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  set_target_properties(gcnllr-title-app PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  add_dependencies(gcnllr-title-app gcnllr-disc-image)
+  target_link_libraries(gcnllr-title-app PRIVATE SDL3::SDL3 recomp-input::core recomp-image-core::nintendo)
   string(JSON _cover ERROR_VARIABLE _error GET "${_title}" application cover)
   set(_art "")
   if(NOT _error AND EXISTS "${title_directory}/${_cover}")
@@ -320,6 +346,7 @@ function(gcnllr_add_title title_directory)
     "${_GCNLLR_TITLE_ENGINE}/tools/stage_player.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/title_runtime.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/disc_import.py"
+    "${_GCNLLR_TITLE_ENGINE}/src/disc_image/gcnllr_disc_image.cpp"
     "${_GCNLLR_TITLE_ENGINE}/tools/gba_client.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/rel_format.py"
     "${_GCNLLR_TITLE_ENGINE}/tools/pipeline_cache.py")

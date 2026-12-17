@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import title
 import title_runtime
+import disc_import
 
 
 PROFILE = {"name": "Test Title", "application": {"receipt": "receipt.json", "widescreen": True},
@@ -132,6 +133,8 @@ class ReplayStagingTests(unittest.TestCase):
               patch.object(title_runtime.workflow, "artifact_closure", return_value=dict(self.closure)),
               patch.object(title_runtime.workflow, "identity", return_value={"sha256": "ipl-sha"}),
               patch.object(title_runtime.workflow, "validate_original_identity", return_value={"sha256": "disc"}),
+              # The packaged recomp-image-core reader reports a full-size plain image.
+              patch.object(disc_import, "describe", return_value={"container": "gcm", "size": 1}),
               patch.object(title_runtime, "pipeline_cache_seed", return_value=Path("seed.db")) as seed,
               patch.object(title_runtime.subprocess, "run", side_effect=fake_run),
               patch.dict(os.environ, {"GCNLLR_CONTROLLER_PROFILE": str(self.owner / "controllers.cfg"),

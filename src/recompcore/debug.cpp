@@ -7,6 +7,7 @@
 #include <gc_wii/exclusive_file.h>
 #include <diagnostics_server.h>
 #include <recomp_diagnostics/review_server.h>
+#include <retro_presentation/png.h>
 #include <filesystem>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -281,23 +282,22 @@ struct GcnNativeDebug {
             offset>config.cpu->ram_size || u64(stride)*h>config.cpu->ram_size-offset) return error("invalid framebuffer bounds");
         for(u32 y=0;y<h;y++)if(!gcn_native_memory_prepare_pointer(config.cpu->ram,config.cpu->ram_size,
                 config.cpu->ram+offset+y*stride,w*2,false))return error("framebuffer observation failed");
-        FILE* file=gc_wii_fopen_new(path->c_str(),1);if(!file)return error("capture path exists or cannot be created");
-        bool good=std::fprintf(file,"P6\n%u %u\n255\n",w,h)>0;
-        std::vector<u8> rgb(size_t(w)*h*3);
+        // Current XFB pixels, encoded by recomp-presentation-core's PNG writer.
+        std::vector<uint32_t> argb(size_t(w)*h);
         for(u32 y=0;y<h;y++)for(u32 x=0;x<w;x+=2) {
             const u8* p=config.cpu->ram+offset+y*stride+x*2;
             const int d=int(p[1])-128,e=int(p[3])-128;
             for(u32 k=0;k<2;k++) {
-                const int c=int(p[k*2])-16;u8* out=rgb.data()+(size_t(y)*w+x+k)*3;
-                out[0]=channel((298*c+409*e+128)>>8);
-                out[1]=channel((298*c-100*d-208*e+128)>>8);
-                out[2]=channel((298*c+516*d+128)>>8);
+                const int c=int(p[k*2])-16;
+                argb[size_t(y)*w+x+k]=0xff000000u|u32(channel((298*c+409*e+128)>>8))<<16|
+                    u32(channel((298*c-100*d-208*e+128)>>8))<<8|channel((298*c+516*d+128)>>8);
             }
         }
-        good=good && std::fwrite(rgb.data(),1,rgb.size(),file)==rgb.size();
+        FILE* file=gc_wii_fopen_new(path->c_str(),1);if(!file)return error("capture path exists or cannot be created");
+        bool good=rp_png_write_argb_sink(rp_png_file_sink,file,argb.data(),int(w),int(h),int(w))==0;
         if(std::fclose(file))good=false;
         if(!good)return error("capture write failed");
-        auto s=state();return {{"ok",Value(true)},{"path",Value(*path)},{"format",Value(std::string("PPM"))},
+        auto s=state();return {{"ok",Value(true)},{"path",Value(*path)},{"format",Value(std::string("PNG"))},
             {"width",number(w)},{"height",number(h)},{"field",number(s.fields)},{"xfb_generation",number(s.xfb_generation)}};
     }
     Object command(const Object& r) {

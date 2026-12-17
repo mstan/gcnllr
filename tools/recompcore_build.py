@@ -76,6 +76,13 @@ def machine_sources() -> dict:
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
     files += [ROOT/'cmake/RecompNet.cmake', ROOT/'cmake/GbaLink.cmake', ROOT/'src/gba/link.inc']
+    # Pinned shared host cores compiled into the native host and native GX.
+    files += [ROOT/'cmake/SharedHostCores.cmake', ROOT/'cmake/SharedHostServices.cmake']
+    for core in ('recomp-input-core','recomp-presentation-core'):
+        base=ROOT/'external/shared-cores'/core
+        files += [base/'CMakeLists.txt']
+        files += [p for p in (base/'include').rglob('*') if p.is_file()]
+        files += [p for p in (base/'src').rglob('*') if p.is_file()]
     # Native output moved under the explicit optional Audio provider. Retain
     # its real source identity in the existing current-build manifest.
     audio=ROOT/'external/shared-cores/recomp-audio-core'

@@ -25,10 +25,14 @@ the IPL-specific provider hooks and development routes. It uses the same
 launcher/build/package entry with original IPL input only; see
 [firmware ownership and platform delivery](docs/FIRMWARE.md).
 
-Choose a GameCube ISO, GCM, sparse CISO or Dolphin GCZ in the launcher.
-Play reads full-size raw images in place. It expands compressed images locally
-into the profile's `disc-cache` folder, using about 1.46 GB per image. The
-original stays unchanged. You can remove cached ISOs with the game closed.
+Choose a GameCube ISO, GCM, sparse CISO, GCZ, WIA, RVZ or NKit image in the
+launcher. The pinned recomp-image-core reads every format and identifies it by
+content, not file name; an NKit image is restored to its original disc and,
+when first chosen, checked once against the CRC32 NKit recorded ("Verifying
+disc…"); the result is remembered for the unchanged file. Play reads full-size raw images in
+place. It expands other images locally into the profile's `disc-cache` folder,
+using about 1.46 GB per image. The original stays unchanged. You can remove
+cached ISOs with the game closed.
 
 The build still requires the verified original disc. It records a second
 SHA-256 over the boot area, apploader, executable, file table and every file.

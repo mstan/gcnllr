@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "gcnllr/display.h"
 #include "pixels.hpp"
+#include "gamecube_input.hpp"
 #include <aurora/aurora.h>
 #include <aurora/event.h>
 #include <dolphin/gx.h>
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -27,6 +29,8 @@ std::uint32_t width{}, height{};
 bool stopping{}, ready{}, pending{};
 std::string title, data_dir, cache_dir;
 bool hidden{};
+// Port 1 of the shared GameCube controller policy (recomp-input-core).
+gcnllr::gamecube_input::ControllerPorts pads;
 
 void log_message(AuroraLogLevel level, const char* module, const char* message, unsigned length) {
     std::fprintf(stderr, "[aurora:%s] %.*s\n", module, int(length), message);
@@ -95,6 +99,11 @@ void thread_main() {
         auto info = aurora_initialize(0, nullptr, &config);
         if (!info.window) throw std::runtime_error("Aurora did not create a render window");
         if (hidden) SDL_HideWindow(info.window);
+        if (!hidden) {
+            const char* profile = std::getenv("GCNLLR_CONTROLLER_PROFILE");
+            if (!(profile && *profile ? pads.start(profile) : pads.start_default()))
+                throw std::runtime_error("Unable to load the GameCube controller profile");
+        }
         // Establish SDK shadow-register defaults before emitting any GX calls.
         // Aurora owns its native FIFO; this is host setup, not guest GXInit.
         GXInit(nullptr, 0);
@@ -115,7 +124,13 @@ void thread_main() {
                 if (event->type == AURORA_EXIT) quit = true;
                 ++event;
             }
-            const bool* keys = SDL_GetKeyboardState(nullptr);
+            GcnllrPad pad{};
+            pad.stick_x = pad.stick_y = pad.substick_x = pad.substick_y = 128;
+            if (pads.active()) {
+                const bool focused = SDL_GetKeyboardFocus() == info.window;
+                pads.poll(focused ? SDL_GetKeyboardState(nullptr) : nullptr);
+                pad = pads.input().ports[0];
+            }
             std::uint32_t samples[3]{};
             AuroraReadbackDest destinations[3] = {
                 {0, &samples[0], sizeof(std::uint32_t), GX_FALSE},
@@ -132,13 +147,7 @@ void thread_main() {
                 std::unique_lock guard(lock);
                 if (quit) state.quit = 1;
                 if (stopping || state.quit || state.failed) break;
-                state.pad = {};
-                state.pad.stick_x = std::uint8_t(128 + 100 * (int(keys[SDL_SCANCODE_RIGHT])-int(keys[SDL_SCANCODE_LEFT])));
-                state.pad.stick_y = std::uint8_t(128 + 100 * (int(keys[SDL_SCANCODE_UP])-int(keys[SDL_SCANCODE_DOWN])));
-                state.pad.substick_x = state.pad.substick_y = 128;
-                if (keys[SDL_SCANCODE_X]) state.pad.buttons |= 0x100;
-                if (keys[SDL_SCANCODE_Z]) state.pad.buttons |= 0x200;
-                if (keys[SDL_SCANCODE_RETURN]) state.pad.buttons |= 0x1000;
+                state.pad = pad;
                 if (!pending) {
                     changed.wait_for(guard, std::chrono::milliseconds(5));
                     continue;
@@ -169,8 +178,10 @@ void thread_main() {
             ++state.presented;
         }
         AuroraReadbackDestroyStream(readback);
+        pads.stop();
         aurora_shutdown();
     } catch (const std::exception& error) {
+        pads.stop();
         std::fprintf(stderr, "gcnllr Aurora failed: %s\n", error.what());
         std::lock_guard guard(lock);
         state.failed = state.quit = 1;

@@ -2,10 +2,13 @@
 #define GCNLLR_SDL_DISPLAY_BUILD 1
 #define SDL_MAIN_HANDLED
 #include "sdl_display.h"
+#include "gamecube_input.hpp"
+#include <retro_presentation/layout.hpp>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -13,7 +16,6 @@ struct Display {
     SDL_Window* window{};
     SDL_Renderer* renderer{};
     SDL_Texture* texture{};
-    SDL_Gamepad* gamepad{};
     SDL_ThreadID owner{};
     SDL_InitFlags initialized{};
     GcnllrDisplayStatus status{};
@@ -21,6 +23,8 @@ struct Display {
     Uint32 width{},height{};
     bool active{},busy{},hidden{};
 } s;
+// Port 1 of the shared GameCube controller policy (recomp-input-core).
+gcnllr::gamecube_input::ControllerPorts pads;
 
 void neutral() {
     s.status.pad={};
@@ -33,11 +37,11 @@ bool failure(const char* operation) {
     s.status.failed=1;return false;
 }
 void release() {
-    if(s.gamepad)SDL_CloseGamepad(s.gamepad);
+    pads.stop();
     if(s.texture)SDL_DestroyTexture(s.texture);
     if(s.renderer)SDL_DestroyRenderer(s.renderer);
     if(s.window)SDL_DestroyWindow(s.window);
-    s.gamepad=nullptr;s.texture=nullptr;s.renderer=nullptr;s.window=nullptr;
+    s.texture=nullptr;s.renderer=nullptr;s.window=nullptr;
     // Balance our subsystem references only. In particular, never SDL_Quit:
     // the independently installed audio output may still be using SDL.
     if(s.initialized)SDL_QuitSubSystem(s.initialized);
@@ -46,51 +50,9 @@ void release() {
 }
 void input() {
     neutral();
-    if(s.hidden || !(SDL_GetWindowFlags(s.window)&SDL_WINDOW_INPUT_FOCUS))return;
-    const bool* keys=SDL_GetKeyboardState(nullptr);
-    auto& p=s.status.pad;
-    p.stick_x=Uint8(128+100*(int(keys[SDL_SCANCODE_RIGHT])-int(keys[SDL_SCANCODE_LEFT])));
-    p.stick_y=Uint8(128+100*(int(keys[SDL_SCANCODE_UP])-int(keys[SDL_SCANCODE_DOWN])));
-    p.substick_x=Uint8(128+100*(int(keys[SDL_SCANCODE_L])-int(keys[SDL_SCANCODE_J])));
-    p.substick_y=Uint8(128+100*(int(keys[SDL_SCANCODE_I])-int(keys[SDL_SCANCODE_K])));
-    const struct {SDL_Scancode key;Uint32 button;} buttons[]={
-        {SDL_SCANCODE_X,0x100},{SDL_SCANCODE_Z,0x200},{SDL_SCANCODE_C,0x400},
-        {SDL_SCANCODE_V,0x800},{SDL_SCANCODE_RETURN,0x1000},{SDL_SCANCODE_A,0x10},
-        {SDL_SCANCODE_KP_4,1},{SDL_SCANCODE_KP_6,2},{SDL_SCANCODE_KP_2,4},{SDL_SCANCODE_KP_8,8}};
-    for(auto b:buttons)if(keys[b.key])p.buttons|=b.button;
-    if(keys[SDL_SCANCODE_S]){p.buttons|=0x40;p.trigger_l=255;}
-    if(keys[SDL_SCANCODE_D]){p.buttons|=0x20;p.trigger_r=255;}
-    if(s.gamepad && !SDL_GamepadConnected(s.gamepad)) {
-        SDL_CloseGamepad(s.gamepad);s.gamepad=nullptr;
-    }
-    if(!s.gamepad) {
-        int count=0;auto* ids=SDL_GetGamepads(&count);
-        for(int i=0;ids && i<count && !s.gamepad;i++)s.gamepad=SDL_OpenGamepad(ids[i]);
-        SDL_free(ids);
-    }
-    if(!s.gamepad)return;
-    auto axis=[](SDL_GamepadAxis a,bool invert=false) {
-        int value=SDL_GetGamepadAxis(s.gamepad,a);
-        if(value>-4096 && value<4096)return Uint8(128);
-        if(invert)value=-value;
-        return Uint8(std::clamp(128+value/256,0,255));
-    };
-    auto merge=[&](Uint8& dst,SDL_GamepadAxis a,bool invert=false) {
-        const auto value=axis(a,invert);if(value!=128)dst=value;
-    };
-    merge(p.stick_x,SDL_GAMEPAD_AXIS_LEFTX);merge(p.stick_y,SDL_GAMEPAD_AXIS_LEFTY,true);
-    merge(p.substick_x,SDL_GAMEPAD_AXIS_RIGHTX);merge(p.substick_y,SDL_GAMEPAD_AXIS_RIGHTY,true);
-    const struct {SDL_GamepadButton input;Uint32 button;} pad_buttons[]={
-        {SDL_GAMEPAD_BUTTON_SOUTH,0x100},{SDL_GAMEPAD_BUTTON_EAST,0x200},
-        {SDL_GAMEPAD_BUTTON_WEST,0x400},{SDL_GAMEPAD_BUTTON_NORTH,0x800},
-        {SDL_GAMEPAD_BUTTON_START,0x1000},{SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,0x10},
-        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,0x40},{SDL_GAMEPAD_BUTTON_DPAD_LEFT,1},
-        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,2},{SDL_GAMEPAD_BUTTON_DPAD_DOWN,4},{SDL_GAMEPAD_BUTTON_DPAD_UP,8}};
-    for(auto b:pad_buttons)if(SDL_GetGamepadButton(s.gamepad,b.input))p.buttons|=b.button;
-    p.trigger_l=std::max(p.trigger_l,Uint8(std::max(0,int(SDL_GetGamepadAxis(s.gamepad,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)))/128));
-    p.trigger_r=std::max(p.trigger_r,Uint8(std::max(0,int(SDL_GetGamepadAxis(s.gamepad,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)))/128));
-    if(p.trigger_l>=230)p.buttons|=0x40;
-    if(p.trigger_r>=230)p.buttons|=0x20;
+    if(s.hidden || !pads.active() || !(SDL_GetWindowFlags(s.window)&SDL_WINDOW_INPUT_FOCUS))return;
+    pads.poll(SDL_GetKeyboardState(nullptr));
+    s.status.pad=pads.input().ports[0];
 }
 void events() {
     SDL_Event event;
@@ -130,6 +92,13 @@ int start(const GcnllrDisplayConfig* config) {
     if(ok && !s.hidden) {
         if(SDL_InitSubSystem(SDL_INIT_GAMEPAD))s.initialized|=SDL_INIT_GAMEPAD;
         else ok=failure("gamepad initialization");
+    }
+    if(ok && !s.hidden) {
+        const char* profile=std::getenv("GCNLLR_CONTROLLER_PROFILE");
+        if(!(profile && *profile ? pads.start(profile) : pads.start_default())) {
+            SDL_SetError("Unable to load the GameCube controller profile");
+            ok=failure("controller ports");
+        }
     }
     if(ok) {
         s.window=SDL_CreateWindow(config->title ? config->title:"Nintendo GameCube",800,600,
@@ -175,9 +144,9 @@ int publish(const Uint8* bytes,Uint32 width,Uint32 height,Uint32 stride) {
         if(ok && (!SDL_GetCurrentRenderOutputSize(s.renderer,&output_w,&output_h) || output_w<=0 || output_h<=0))ok=failure("output size");
         SDL_FRect dst{};
         if(ok) {
-            const float scale=std::min(float(output_w)/float(width),float(output_h)/float(height));
-            dst={float(output_w)*.5f-float(width)*scale*.5f,float(output_h)*.5f-float(height)*scale*.5f,
-                float(width)*scale,float(height)*scale};
+            const auto layout=retro::presentation::compute_adaptive_presentation_layout(
+                output_w,output_h,int(width),int(height));
+            dst={float(layout.x),float(layout.y),float(layout.width),float(layout.height)};
             ok=SDL_UpdateTexture(s.texture,nullptr,s.pixels.data(),int(width*4u)) &&
                 SDL_SetRenderDrawColor(s.renderer,0,0,0,255) && SDL_RenderClear(s.renderer) &&
                 SDL_RenderTexture(s.renderer,s.texture,nullptr,&dst);
