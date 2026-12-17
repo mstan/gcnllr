@@ -9,6 +9,7 @@ struct MouseActionSpec { const char* id; const char* label; const char* group; c
 inline constexpr std::array<MouseActionSpec, @GCN_TITLE_mouse_count@> title_mouse_actions{{
 @GCN_TITLE_mouse_rows@}};
 inline constexpr int title_mouse_sensitivity=@GCN_TITLE_mouse_sensitivity@;
+inline constexpr bool title_mouse_wheel=@GCN_TITLE_mouse_wheel@;
 inline constexpr char title_mouse_help[]="@GCN_TITLE_mouse_help@";
 
 inline constexpr char title_name[]="@GCN_TITLE_name@";

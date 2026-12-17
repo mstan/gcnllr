@@ -38,7 +38,8 @@
 namespace {
 namespace fs = std::filesystem;
 namespace mk = gcnllr::keyboard_mouse;
-constexpr bool pad_aim = !title_mouse_actions.empty();
+constexpr bool pad_aim = !title_mouse_actions.empty() && !title_mouse_wheel;
+static_assert(!title_mouse_wheel || title_mouse_actions.size() == 4);
 static_assert(!pad_aim || title_mouse_actions.size() == mk::PadActionCount);
 constexpr int mouse_action_count = pad_aim ? int(mk::PadActionCount) : int(mk::ActionCount);
 
@@ -47,8 +48,9 @@ const auto& mouse_actions() {
         auto result = mk::actions;
         for (size_t i = 0; i < title_mouse_actions.size(); ++i) {
             const auto& item = title_mouse_actions[i];
-            result[i] = {item.id, item.label, item.group, {}};
-            if (!mk::parse_bindings(item.bindings, result[i].initial))
+            auto& action = result[(title_mouse_wheel ? size_t(mk::PowerBeam) : 0) + i];
+            action = {item.id, item.label, item.group, {}};
+            if (!mk::parse_bindings(item.bindings, action.initial))
                 throw std::runtime_error("Invalid default mouse or keyboard binding.");
         }
         return result;

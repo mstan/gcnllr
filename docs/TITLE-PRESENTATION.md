@@ -53,6 +53,14 @@ continue to match the screen. The title defines the gesture response.
 This layout starts disabled. Existing titles without these fields retain
 their original bindings and defaults.
 
+First-person titles can keep the default relative mouse controls and
+specialize the four C-stick choices with `application.mouse_beams`. Supply
+`up`, `right`, `left` and `down` entries with the same label, group and bindings
+fields, plus `application.mouse_help`. This layout starts enabled for the
+keyboard player. Existing user bindings take precedence. The two layouts are
+mutually exclusive. The helper in `gcnllr/native_mouse_look.h` applies relative
+yaw to a Z-up actor basis without moving its origin.
+
 ## Linked handhelds
 
 For titles with `build.gba_link`, set `application.handheld_widescreen` to
