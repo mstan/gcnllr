@@ -89,9 +89,18 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
     const u64 resolve_start=gcn_frame_now();
     m->checkpoint_device_ticks+=resolve_start-device_start;
 #endif
+#ifdef GCNLLR_RECOMP_LOCAL
+    if(m->function_local && m->graphics.resident) {
+        // The rollback image owns the raw backing bytes AND the immutable
+        // renderer copies with their live spans. A save is not a guest read.
+        // Publish command bytes as before, without resolving every XFB.
+        GcnNativeGraphics* g=&m->graphics;
+        g->direct_observed_blocks+=gcn_gx_fifo_owner_observe(&g->direct_fifo,m->cpu->ram,
+            g->resident_pages,0,state->mem1_size);
+    } else
+#endif
     if(!gcn_native_memory_prepare_pointer(m->cpu->ram,state->mem1_size,m->cpu->ram,
-                                          state->mem1_size,false)
-       ) {
+                                          state->mem1_size,false)) {
         gcn_core_checkpoint_close(state);
         return NULL;
     }
@@ -185,6 +194,16 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
 /* Called with both the current checkpoint and target validated and resident
  * GX copies drained. The outer owner restores its backup on rejection. */
 static bool gcn_core_checkpoint_prepare(void* user,size_t offset,size_t size) {
+#ifdef GCNLLR_RECOMP_LOCAL
+    GcnNativeMachine* m=user;
+    if(m->function_local && m->graphics.resident) {
+        // No guest access occurs until the saved ownership map and renderer
+        // handles have both been installed. Resolving the abandoned branch
+        // here could overwrite an unchanged backing page outside this delta.
+        return gcn_native_module_prepare_write(m->module,(u32)offset,(u32)size) &&
+            dma_memory_written(m,(u32)offset,(u32)size);
+    }
+#endif
     return image_writing(user,(u32)offset,(u32)size) && dma_memory_written(user,(u32)offset,(u32)size);
 }
 static bool gcn_core_checkpoint_restore_from(GcnNativeMachine* m,const GcnCoreCheckpoint* state,
