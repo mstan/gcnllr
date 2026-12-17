@@ -355,6 +355,17 @@ It is host-only observation: guest execution is identical with it on or off.
   outside a replay tick, guest RAM write, disc change, checkpoint load) still
   take effect; they stop the recording, or end a replay (incomplete, exit 4),
   with one message.
+- An offline development review may set the gameplay case's
+  `prepare.replay_checkpoint` to `{"directory":"<absolute replay folder>","field":4200}`.
+  Keep session.replay, session.replay.state and disc.sha256 together outside
+  the profile's rotation pool. Play reconstructs the scene from the recorded
+  console media and inputs, silently and without pacing, using strict replay.
+  At the verified field the renderer returns to live policy and the panel
+  pauses with the controller available. Restart reconstructs the same field.
+  An incompatible build, missing field or divergence fails the launch.
+  This takes time proportional to the recorded prefix. No GPU snapshot is
+  loaded. The session uses volatile cards and SRAM throughout. Use a regular
+  launch for checks of persistent saves or launcher behavior.
 - `GCNLLR_TEST_INPUT_SCRIPT` (test only) replaces the host controller source
   with a scripted per-field input file for automated hidden runs.
 - `title.py replay --session <play session> --work-root W --profile P

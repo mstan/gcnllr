@@ -176,6 +176,9 @@ typedef struct GcnNativeMachine {
     u32 pixel_aspect_address;
     u32 controller_overrides;
     /* Gameplay Diagnostics session; see machine_session.inc. */
+#ifdef GCNLLR_NATIVE_DEBUG
+    u32 review_field;
+#endif
     GcnSessionInput admitted,session_staged;
     bool session_has_staged,session_tick_p,session_in_tick,session_fast;
     u64 session_ns,session_ns_max,session_last_field_ticks,session_underruns;
@@ -2009,6 +2012,13 @@ int main(int argc, char** argv) {
             if(!*text || *end || value<0x80003100u || value>=0x81800000u || (value&3u))return 2;
             replay_pad_read=(u32)value;
         }
+#ifdef GCNLLR_NATIVE_DEBUG
+        else if (!strcmp(argv[i],"--review-resume-field") && i+1<argc && !machine.review_field) {
+            char* end;const char* text=argv[++i];unsigned long long value=strtoull(text,&end,10);
+            if(!*text || *end || !value || value>=UINT32_MAX)return 2;
+            machine.review_field=(u32)value;
+        }
+#endif
         else if (!strcmp(argv[i],"--session-record") && i+1<argc && !session.record) session.record=argv[++i];
         else if (!strcmp(argv[i],"--session-replay") && i+1<argc && !session.replay) session.replay=argv[++i];
         else if (!strcmp(argv[i],"--replay-verify-full")) session.options.verify_full=true;
@@ -2103,6 +2113,14 @@ int main(int argc, char** argv) {
     bool session_blank_card=false;
 #ifdef GCNLLR_RECOMP_NETPLAY
     if(netplay_args[0]) {session_netplay=netplay_args;session_blank_card=netplay_blank_card;}
+#endif
+#ifdef GCNLLR_NATIVE_DEBUG
+    if(machine.review_field) {
+        if(!session.replay || !debug_port || session_netplay || start_paused || replay_pad_read ||
+           session.options.inputs_only || session.options.until_field || session.options.paced_from_field)
+            return 2;
+        session.options.paced_from_field=machine.review_field+1u;
+    }
 #endif
     if((session.record && session.replay) || (session.replay && (!play || !disc)) ||
        ((session.options.until_field || session.options.paced_from_field || session.options.inputs_only) &&
@@ -2517,6 +2535,7 @@ int main(int argc, char** argv) {
         dev_rings=(GcnDevRings){&machine.dev_counters,&machine.dev_exceptions,&machine.dev_misses,
             .native_instructions_collected=GCNLLR_NATIVE_INSTRUCTION_STATE};
         dc.dev_rings=&dev_rings;
+        dc.preparing_review=machine.review_field!=0;
 #ifdef GCNLLR_GBA_LINK
         if(machine.link_events.ports)dc.link_events=&machine.link_events;
 #ifdef GCNLLR_READER

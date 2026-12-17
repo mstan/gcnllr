@@ -199,6 +199,8 @@ int gcn_session_mode(void);
 bool gcn_session_active(void);   /* recording or playing, not stopped */
 bool gcn_session_failed(void);   /* playback refused, corrupt or diverged (strict) */
 bool gcn_session_diverged(void); /* inputs-only playback saw a divergence and continued */
+/* Transfer control only after the requested digest and renderer path verified. */
+bool gcn_session_finish_review(uint64_t field);
 bool gcn_session_finished(void); /* playback reached its end */
 const char* gcn_session_directory(void);
 

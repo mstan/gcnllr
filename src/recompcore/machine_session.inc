@@ -549,6 +549,7 @@ static double session_cost_percentile(double fraction) {
     }
     return SESSION_COST_BUCKETS*(SESSION_COST_BUCKET_NS/1000.0);
 }
+static bool session_render_hook(bool install);
 static void session_field(GcnNativeMachine* m,double seconds) {
     const u64 field=gcn_vi_get_field_count();
     session_script_field(m);
@@ -570,7 +571,26 @@ static void session_field(GcnNativeMachine* m,double seconds) {
         }
         GcnSessionDigest digest;
         session_digest(m,&digest);
-        if(!gcn_session_field(field,&digest))session_stop_machine(m);
+        const bool verified=gcn_session_field(field,&digest);
+#ifdef GCNLLR_NATIVE_DEBUG
+        if(m->review_field && (!verified || field>=m->review_field)) {
+            /* Stop only on an exact, verified boundary. A short recording
+             * (even a valid one) must never hand off the wrong scene.
+             * Drain the renderer's choices before returning to live policy.
+             * Recorded SRAM and cards stay volatile throughout live play. */
+            if(!verified || field!=m->review_field || !session_render_hook(false) ||
+               !gcn_session_finish_review(field)) {
+                fprintf(stderr,"[review] could not restore field %u\n",m->review_field);
+                m->failed=true;
+                return;
+            }
+            gcn_session_close(field,m->clock.absolute_cycles);
+            m->review_field=0;
+            m->session_tick_p=false;
+            gcn_native_debug_review_ready(m->debug);
+        }
+#endif
+        if(!verified)session_stop_machine(m);
         const bool fast=gcn_session_fast_forward(field+1);
         if(fast!=m->session_fast) {
 #ifdef GCNLLR_NATIVE_AUDIO_HOST

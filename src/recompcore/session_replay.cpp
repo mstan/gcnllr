@@ -1543,6 +1543,14 @@ extern "C" void gcn_session_host_field(uint64_t field, uint64_t wall_ns, uint64_
     emitf("T %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", field, wall_ns / 1000u, underruns);
 }
 
+extern "C" bool gcn_session_finish_review(uint64_t field) {
+    if (S.mode != Mode::Play || S.closed || S.options.inputs_only || S.failed || S.finished ||
+        S.diverged || !field || S.last_verified_field != field || render_mismatch.load(std::memory_order_acquire))
+        return false;
+    finish("verified review scene at field " + std::to_string(field));
+    return true;
+}
+
 extern "C" bool gcn_session_fast_forward(uint64_t field) {
     return S.mode == Mode::Play && S.options.paced_from_field && field < S.options.paced_from_field;
 }

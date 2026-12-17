@@ -66,6 +66,7 @@ typedef struct GcnNativeDebugConfig {
     const GcnLinkEvents* link_events;
     bool (*reader_card)(void*,const char* path);
     int (*reader)(void*,unsigned action,u8* pixels);
+    bool preparing_review;
 } GcnNativeDebugConfig;
 GcnNativeDebug* gcn_native_debug_start(const GcnNativeDebugConfig*,u16 port);
 u16 gcn_native_debug_port(const GcnNativeDebug*);
@@ -73,6 +74,7 @@ void gcn_native_debug_pump(GcnNativeDebug*);
 bool gcn_native_debug_quit(const GcnNativeDebug*);
 bool gcn_native_debug_paused(const GcnNativeDebug*);
 void gcn_native_debug_set_paused(GcnNativeDebug*,bool paused);
+void gcn_native_debug_review_ready(GcnNativeDebug*);
 void gcn_native_debug_replay_tick(GcnNativeDebug*);
 void gcn_native_debug_idle(void);
 void gcn_native_debug_stop(GcnNativeDebug*);

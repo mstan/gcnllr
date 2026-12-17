@@ -196,7 +196,7 @@ struct GcnNativeDebug {
     DiagServer* server{};
     RecompReviewServer* review{};
     u16 port{};
-    bool quit{},paused{},checkpoint{};
+    bool quit{},paused{},checkpoint{},review_ready{};
     u32 checkpoint_field{};
     struct ReplayInput { u32 tick,port; GcnllrPad pad; bool connected; };
     std::vector<ReplayInput> replay_inputs;
@@ -211,13 +211,15 @@ struct GcnNativeDebug {
         RecompReviewConfig cfg{};
         cfg.engine="gcnllr";
         cfg.build_json=R"({"purpose":"developer"})";
-        cfg.prepare="none";
+        cfg.prepare=config.preparing_review ? "at_launch" : "none";
         cfg.restart="relaunch_owner_play";
         cfg.user=this;
         cfg.status=[](void* user,RecompReviewStatus* out) {
             auto& s=*static_cast<GcnNativeDebug*>(user);
-            out->phase=s.paused?"paused":"running";
-            out->scene="cold_start";
+            const bool preparing=s.config.preparing_review && !s.review_ready;
+            out->phase=preparing ? "preparing" : s.paused ? "paused" : "running";
+            out->scene=preparing ? "pending" : s.review_ready ? "restored" : "cold_start";
+            out->scripted_input=preparing;
             out->paused=s.paused;
             out->frame=s.state().fields;
             // Readback resolves on a later present. Keep the most recent
@@ -267,7 +269,7 @@ struct GcnNativeDebug {
             return false;
         }
         // The panel sends resume automatically unless Pause on Start is set.
-        if (review) paused=true;
+        if (review && !config.preparing_review) paused=true;
         return true;
     }
     GcnNativeDebugState state() const {
@@ -763,6 +765,11 @@ extern "C" u16 gcn_native_debug_port(const GcnNativeDebug* s) {return s ? s->por
 extern "C" bool gcn_native_debug_quit(const GcnNativeDebug* s) {return s && s->quit;}
 extern "C" bool gcn_native_debug_paused(const GcnNativeDebug* s) {return s && s->paused;}
 extern "C" void gcn_native_debug_set_paused(GcnNativeDebug* s,bool paused) {if(s){s->paused=paused;s->checkpoint=false;s->checkpoint_tick=0;}}
+extern "C" void gcn_native_debug_review_ready(GcnNativeDebug* s) {
+    if(!s)return;
+    s->review_ready=true;
+    gcn_native_debug_set_paused(s,true);
+}
 extern "C" void gcn_native_debug_replay_tick(GcnNativeDebug* s) {
     if(!s || !s->config.replay_ticks)return;
     ++s->replay_tick;

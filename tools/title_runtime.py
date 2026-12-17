@@ -650,6 +650,20 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     command=[str(executable),*([str(original)] if original else []),'--menu' if firmware_only else '--play']
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
+    scene = None
+    if port and os.environ.get("RECOMP_REVIEW_CASE"):
+        case = json.loads(os.environ["RECOMP_REVIEW_CASE"])
+        scene = case.get("args", {}).get("replay_checkpoint")
+        if scene is not None:
+            if (case.get("kind") != "gameplay" or netplay or link or firmware_only or
+                    not host["configuration"].get("development")):
+                raise ValueError("Prepared replay scenes require an offline development disc build.")
+            if not isinstance(scene, dict) or type(scene.get("field")) is not int or not 0 < scene["field"] < 2**32-1:
+                raise ValueError("Choose a recorded field for the prepared scene.")
+            recording = Path(scene.get("directory", ""))
+            if not recording.is_absolute() or not all((recording / name).is_file() for name in RECORDER_FILES):
+                raise ValueError("The prepared scene is missing its recording, console state or disc identity.")
+            command.extend(("--session-replay", str(recording), "--review-resume-field", str(scene["field"])))
     if netplay:
         hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
@@ -675,7 +689,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
             command.extend(("--netplay-pipe", *(str(handle) for handle in netplay_pipe)))
         if netplay_blank_card:
             command.append("--netplay-blank-card-a")
-    else:
+    elif scene is None:
         if cards is None:
             card = profile / "MemoryCardA.raw"
             if not card.exists():
@@ -688,7 +702,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
         command.extend(("--sram", str(profile / "SRAM.raw")))
     if "module" in inputs:
         command.extend(("--module", inputs["module"]["path"]))
-    if diagnostics and netplay_input is None:
+    if diagnostics and netplay_input is None and scene is None:
         command.extend(("--session-record", str(out / "replay")))
     if port:
         command.extend(("--debug-port", str(port)))
@@ -696,7 +710,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
             if netplay:
                 raise ValueError("Desktop review controls require an offline session.")
             # The panel resumes after it connects unless Pause on Start was selected.
-            command.append("--start-paused")
+            if scene is None:
+                command.append("--start-paused")
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
