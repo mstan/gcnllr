@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <time.h>
 #include "frame_cost.h"
+#ifdef GCNLLR_GAME_CURSOR
+extern void gcnllr_game_cursor(int enabled);
+#endif
 #ifndef GCNLLR_GX_COOPERATIVE_VI
 #define GCNLLR_GX_COOPERATIVE_VI 0
 #endif
@@ -302,6 +305,9 @@ bool gcn_native_graphics_start(GcnNativeGraphics* g,const GcnllrNativeGxApi* ren
     config.texture_epoch=texture_epoch;
 #endif
     if (!renderer->start(&config)) return false;
+#ifdef GCNLLR_GAME_CURSOR
+    if(!hidden)gcnllr_game_cursor(1);
+#endif
     g->renderer=renderer;return true;
 }
 static bool submit_batch(GcnNativeGraphics* g) {
@@ -758,6 +764,9 @@ void gcn_native_graphics_stop(GcnNativeGraphics* g) {
         else {g->resident=NULL;g->resident_bounds=NULL;}
     }
     if(g->renderer) {
+#ifdef GCNLLR_GAME_CURSOR
+        gcnllr_game_cursor(0);
+#endif
         g->renderer->stop();
         if(g->renderer->status) {
             GcnllrNativeGxStatus status={0};g->renderer->status(&status);
