@@ -16,7 +16,6 @@ inline constexpr char profile_name[]="@GCN_TITLE_profile_name@";
 inline constexpr char disc_id[]="@GCN_TITLE_disc_id@";
 inline constexpr int disc_number=@GCN_TITLE_disc_number@;
 inline constexpr int disc_revision=@GCN_TITLE_revision@;
-inline constexpr unsigned long long disc_size=@GCN_TITLE_disc_size@;
 inline constexpr char disc_sha256[]="@GCN_TITLE_disc_sha256@";
 inline constexpr char ipl_sha256[]="@GCN_TITLE_ipl_sha256@";
 inline constexpr bool firmware_only=@GCN_TITLE_firmware_only@;

@@ -29,3 +29,6 @@
 [submodule "external/shared-cores/recomp-presentation-core"]
 	path = external/shared-cores/recomp-presentation-core
 	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git
+[submodule "external/shared-cores/recomp-image-core"]
+	path = external/shared-cores/recomp-image-core
+	url = https://github.com/RetroPortingToolKit/recomp-image-core.git

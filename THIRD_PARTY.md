@@ -23,7 +23,9 @@ terms remain in effect. Extraction does not relicense the imported code.
 `external/shared-cores` pins RetroPortingToolKit host cores: recomp-audio-core
 (audio delivery), recomp-input-core (controller selection, physical transfer,
 reconnect identity, bindings and held state), recomp-presentation-core
-(scanout fit, pointer mapping, field pacing and PNG capture),
+(scanout fit, pointer mapping, field pacing and PNG capture), recomp-image-core
+(GameCube disc containers; only its MIT Nintendo disc profile is linked, with
+libchdr's bundled decoders and libbzip2 under their own licences),
 recomp-diagnostics-core and recomp-persistence-core. Each keeps its own
 `LICENSE` and `LICENSE-SCOPE.md`; player packages ship them under `LICENSES/`.
 The presentation core's historical Genesis pacing notice is retained for provenance.

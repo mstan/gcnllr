@@ -141,6 +141,10 @@ def package(title,work,output,*,purpose='release'):
     app=launcher/(profile['application']['executable']+suffix)
     if os.name=='nt':bundle_python.verify(launcher/'engine/python')
     shutil.copy2(app,stage/app.name)
+    # recomp-image-core disc reader used by Play; disc_import.py expects it beside the launcher.
+    reader=launcher/('gcnllr-disc-image'+suffix)
+    if not reader.is_file():raise ValueError('Rebuild the launcher: its GameCube disc reader is missing')
+    shutil.copy2(reader,stage/reader.name)
     if (launcher/'assets').is_dir():shutil.copytree(launcher/'assets',stage/'assets')
     stage_player.stage(ROOT,shared_tools.ROOT.parent,stage/'engine',handheld=bool(profile.get('build',{}).get('gba_link')))
     bundle_python.copy_runtime(launcher/'engine/python',stage/'engine/python')
@@ -177,7 +181,7 @@ def package(title,work,output,*,purpose='release'):
     if os.name=='nt':
         # The launcher's compiler runtime comes from its own compiler, not PATH.
         from native_toolchain import cmake_compilers,toolchain_directories
-        closures['launcher']=artifact_closure.windows_closure([stage/app.name],stage,[launcher,*libraries],'x86_64',
+        closures['launcher']=artifact_closure.windows_closure([stage/app.name,stage/reader.name],stage,[launcher,*libraries],'x86_64',
             toolchain=toolchain_directories(cmake_compilers(launcher)))
         closures['runtime']=artifact_closure.windows_closure([binary/original.name],binary,[original.parent,*libraries],'x86_64')
     notices=stage/'LICENSES';notices.mkdir()

@@ -7,6 +7,7 @@
 #include "recomp_launcher.h"
 #include "session_log.hpp"
 #include "sha256.h"
+#include <recomp_image/nintendo_disc.hpp>
 #if GCNLLR_TITLE_NETPLAY
 #include "netplay_bridge.hpp"
 #include "recomp_netplay_host.h"
@@ -462,27 +463,41 @@ using DiscHeader = std::array<unsigned char, 0x440>;
 
 bool read_disc_header(const char* path, DiscHeader& header) {
     if (!path || !*path) return false;
-    std::ifstream file(fs::u8path(path), std::ios::binary);
-    if (!file.read(reinterpret_cast<char*>(header.data()), header.size())) return false;
-    if (std::memcmp(header.data(), "CISO", 4) && std::memcmp(header.data(), "\x01\xc0\x0b\xb1", 4))
+    // Every GameCube container is decoded by the pinned recomp-image-core
+    // Nintendo profile. The picker reads only the logical disc header.
+    try {
+        recomp_image::NintendoDisc disc(fs::u8path(path));
+        if (disc.size() < header.size()) return false;
+        disc.read_into(0, header.data(), header.size());
         return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 
-    // Share the Play decoder. Only read the first logical block in the picker.
-    const auto base = fs::u8path(SDL_GetBasePath());
-    const auto python = player_python(base);
-    const auto probe = (base/"engine/tools/disc_import.py").u8string();
-    const auto size = std::to_string(disc_size);
-    const char* args[]{python.c_str(), "-I", "-B", probe.c_str(), path, size.c_str(), nullptr};
-    SDL_Process* process = SDL_CreateProcess(args, true);
-    if (!process) return false;
-    size_t length = 0;
-    int code = 1;
-    void* data = SDL_ReadProcess(process, &length, &code);
-    const bool ok = data && !code && length == header.size();
-    if (ok) std::memcpy(header.data(), data, length);
-    SDL_free(data);
-    SDL_DestroyProcess(process);
-    return ok;
+// Per-user NKit verification stamps, shared with Play's disc reader.
+fs::path disc_verification_cache;
+
+// Admission of a newly chosen disc. An NKit image is checked once against the
+// CRC32 NKit recorded from the original disc; the stamp lets later opens of
+// the unchanged file skip the check. Other containers need no full read here.
+int prepare_selected_disc(const char* source, char* out, size_t out_cap, char* error, size_t error_cap,
+                          RecompLauncherCPrepareReportFn report, void* report_ctx) {
+    try {
+        recomp_image::NintendoDisc::Options options;
+        options.verification_cache = disc_verification_cache;
+        recomp_image::NintendoDisc disc(fs::u8path(source), options);
+        if (!disc.restore_verified()) {
+            if (report && !report(report_ctx, -1.0f, "Verifying disc\xE2\x80\xA6")) return 0;
+            disc.verify_restore();
+        }
+        if (std::strlen(source) >= out_cap) throw std::runtime_error("The disc image path is too long.");
+        std::snprintf(out, out_cap, "%s", source);
+        return 1;
+    } catch (const std::exception& problem) {
+        std::snprintf(error, error_cap, "%s", problem.what());
+        return 0;
+    }
 }
 
 int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
@@ -1131,10 +1146,11 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         game.rom_patterns=ipl_patterns;game.num_rom_patterns=2;
         game.rom_filter_desc="Original GameCube IPL";
     } else {
-        static const char* const discs[]{"*.iso", "*.gcm", "*.ciso", "*.gcz", "*.cgz"};
+        // The content decides the container; NKit files (*.nkit.iso, *.nkit.gcz) match too.
+        static const char* const discs[]{"*.iso", "*.gcm", "*.ciso", "*.gcz", "*.cgz", "*.wia", "*.rvz"};
         game.rom_patterns=discs;
         game.num_rom_patterns=std::size(discs);
-        game.rom_filter_desc="GameCube disc (ISO, GCM, CISO, GCZ)";
+        game.rom_filter_desc="GameCube disc (ISO, GCM, CISO, GCZ, WIA, RVZ, NKit)";
     }
     game.bios_name = "GameCube IPL";
     const char* const bios_patterns[]{"*.bin"};
@@ -1142,6 +1158,13 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.num_bios_patterns = 1;
     game.bios_filter_desc = "GameCube IPL (ipl.bin)";
     game.disc_verify = verify_disc;
+    if (!firmware_only) {
+        disc_verification_cache = fs::u8path(profile.directory) / "disc-verification";
+        fs::create_directories(disc_verification_cache);
+        game.prepare_on_select = 1;
+        game.prepare_with_cancel = prepare_selected_disc;
+        game.prepare_busy_status = "Verifying disc\xE2\x80\xA6";
+    }
     game.bios_verify = game.has_bios ? verify_bios : nullptr;
     game.host_persists_paths = 1;
     game.persist_setup = persist_setup;

@@ -61,5 +61,12 @@
     "license": "MIT (see LICENSE-SCOPE.md; Genesis pacing notice retained for provenance)",
     "role": "Shared scanout fit, pointer mapping, field pacing and PNG capture",
     "pin": "gitlink"
+  },
+  "image_core": {
+    "url": "https://github.com/RetroPortingToolKit/recomp-image-core.git",
+    "path": "external/shared-cores/recomp-image-core",
+    "license": "MIT for the linked Nintendo disc profile (see LICENSE-SCOPE.md; libchdr's bundled miniz, LZMA SDK and Zstandard and libbzip2 keep their own permissive licences)",
+    "role": "GameCube disc containers: GCM, GameCube CISO, GCZ, WIA, RVZ and NKit restore",
+    "pin": "gitlink"
   }
 }
