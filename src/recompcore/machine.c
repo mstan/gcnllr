@@ -1773,6 +1773,16 @@ static void spr_write(CPUState* cpu, u16 spr, u32 value, u32 cia) {
         bluewake_cycle_domain_write_timebase(&m->clock, cpu, spr, value);
         return;
     }
+    if (spr == 921) {
+        /* Programming WPAR resets the uncommitted gather buffer, even
+         * when the address is unchanged. GX redirects the PI destination
+         * after this write. Carrying GXFlush's trailing NOPs across that
+         * boundary shifts the first burst written to the new destination. */
+        m->graphics.gather_size = 0;
+        m->graphics.direct_gather = false;
+        m->spr[921] = value & ~31u;
+        return;
+    }
     if (spr == 923) {
         m->spr[923] = value & ~2u;
         if (value & 2u) {
