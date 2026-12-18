@@ -479,6 +479,7 @@ bool cartridge_status(RecompLauncherCPeripheral& slot,const RecompLauncherCPerip
                       char* error=nullptr,size_t capacity=0) {
     std::string message;
     bool ready=!c.kind;
+    bool verified=false;
     if (c.kind && (*c.image_path || *c.save_path)) {
         const auto base=fs::u8path(SDL_GetBasePath());
         const auto python=player_python(base);
@@ -502,16 +503,13 @@ bool cartridge_status(RecompLauncherCPeripheral& slot,const RecompLauncherCPerip
             return false;
         }
         ready=!code && *c.image_path && *c.save_path;
-        if (!code && !ready) message.clear();
+        verified=!code && *c.image_path;
     }
-    if (c.kind && !ready && message.empty())
+    slot.cartridge_art[0]=0;
+    if (verified && message.find_first_of("/\\:")==std::string::npos)
+        std::snprintf(slot.cartridge_art,sizeof(slot.cartridge_art),"artwork/gba/%s.png",message.c_str());
+    if (c.kind && !ready && (message.empty() || slot.cartridge_art[0]))
         message=*c.image_path ? "Select a battery save for this cartridge." : "Choose a GBA cartridge and its save.";
-    if (ready && c.kind) {
-        static const char* direction[]={"Up","Right","Down","Left"};
-        message+=" - Power on/off with P1 Z + D-pad ";
-        message+=direction[slot.controller_port-1];
-        message+=" at the connection prompt.";
-    }
     slot.ready=ready;
     std::snprintf(slot.status,sizeof(slot.status),"%s",message.c_str());
     return true;
@@ -519,6 +517,7 @@ bool cartridge_status(RecompLauncherCPeripheral& slot,const RecompLauncherCPerip
 
 void bind_cartridges(Profile& profile, RecompLauncherCGameInfo& game) {
     static const RecompLauncherCPeripheralKind kinds[]={{"GameCube controller",0},{"Game Boy Advance",0}};
+    static const RecompLauncherCPeripheralKind optional[]={{"Off",0},{"Game Boy Advance",0}};
     game.peripherals=profile.cartridges.data();
     game.num_peripherals=int(profile.cartridges.size());
     game.peripheral_ctx=&profile;
@@ -526,7 +525,8 @@ void bind_cartridges(Profile& profile, RecompLauncherCGameInfo& game) {
         auto& slot=profile.cartridges[i];
         slot.controller_port=i+1;
         slot.label="Type";
-        slot.kinds=kinds;
+        slot.off_when_zero=!(pad_ports & (1u<<i));
+        slot.kinds=slot.off_when_zero ? optional : kinds;
         slot.num_kinds=2;
         slot.gba_kind=1;
         cartridge_status(slot,slot.config);

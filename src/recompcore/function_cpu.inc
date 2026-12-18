@@ -652,6 +652,25 @@ void dr_native_handheld_end(DrNativeCpu* cpu,u32 port) {
 #endif
 }
 
+#include "gcnllr/native_gba.h"
+
+// A title may request one socket when its connection dialog starts polling.
+// No timers or screen scraping. Unconfigured sockets remain untouched.
+void dr_native_gba_power(DrNativeCpu* native,u32 port,bool on) {
+#ifdef GCNLLR_GCMB
+    GcnNativeMachine* m=native->host;
+    if(port>=GCN_SI_CHANNELS || !(m->cartridge_ports&(1u<<port)))return;
+    const u32 bit=1u<<port;
+    if(on)m->peripherals.devices.ports|=bit;
+    else if(m->peripherals.devices.ports&bit) {
+        if(!gba_host_power_off(m->handhelds,port)){m->failed=true;return;}
+        m->peripherals.devices.ports&=~bit;
+    }
+#else
+    (void)native;(void)port;(void)on;
+#endif
+}
+
 void dr_native_ui_view_artwork(float fraction) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
     gcnllr_native_gx_artwork_bounds(fraction);

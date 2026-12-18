@@ -105,32 +105,16 @@ static bool admit_pads(GcnNativeMachine* m,char tick,GcnSessionInput* input) {
        !gcn_session_admit(tick,gcn_vi_get_field_count(),m->clock.absolute_cycles,input))
         session_stop_machine(m);
     bool ok=true;
-#ifdef GCNLLR_GCMB
-    // One GameCube pad operates the power switches even without a second
-    // input device. Apply after session admission so playback sees the edge.
-    static const unsigned direction[]={GCN_SI_PAD_UP,GCN_SI_PAD_RIGHT,GCN_SI_PAD_DOWN,GCN_SI_PAD_LEFT};
-    const unsigned b=input->port[0].buttons;
-    const unsigned d=b&(direction[0]|direction[1]|direction[2]|direction[3]);
-    unsigned toggle=0;
-    if ((input->connected&1) && (b&GCN_SI_PAD_Z))
-        for (unsigned i=0;i<4;i++)
-            if (d==direction[i]) toggle=m->cartridge_ports&(1u<<i);
-    if (toggle && !m->swap_down) {
-        for (unsigned i=0;i<4;i++)
-            if ((toggle&m->peripherals.devices.ports&(1u<<i)) && !gba_host_power_off(m->handhelds,i))
-                m->failed=true;
-        m->peripherals.devices.ports^=toggle;
-    }
-    m->swap_down=toggle!=0;
-#endif
     for(u32 port=0;port<GCN_SI_CHANNELS && port<GCN_SESSION_PORTS;port++) {
         const GcnSessionPad* p=&input->port[port];
-        u16 buttons=p->buttons;
+        bool connected=(input->connected&(1u<<port))!=0;
 #ifdef GCNLLR_GCMB
-        if (!port && toggle) buttons&=~(GCN_SI_PAD_Z|d);
+        // Keep the input binding for handheld keys without exposing a pad
+        // on a handheld-only socket while its cable is idle.
+        connected=connected && (GCNLLR_GBA_PAD_PORTS&(1u<<port));
 #endif
-        const GcnSiPadInput in={buttons,p->stick_x,p->stick_y,p->substick_x,p->substick_y,p->trigger_l,p->trigger_r};
-        ok&=gcn_si_set_port(&m->peripherals.si,port,(input->connected&(1u<<port)) ? &in:NULL);
+        const GcnSiPadInput in={p->buttons,p->stick_x,p->stick_y,p->substick_x,p->substick_y,p->trigger_l,p->trigger_r};
+        ok&=gcn_si_set_port(&m->peripherals.si,port,connected ? &in:NULL);
     }
     m->admitted=*input;
     return ok;

@@ -109,7 +109,6 @@ typedef struct GcnNativeMachine {
     GbaHost* handhelds;
 #ifdef GCNLLR_GCMB
     unsigned cartridge_ports;
-    bool swap_down;
 #endif
     u32 blocked_local_ports; /* Unused handheld ports must not turn into pads. */
     /* Always-on Joy Bus record (recompcore_link_events.h). */
@@ -1383,7 +1382,7 @@ static bool debug_state_file(void* user,const char* path,bool load) {
         status.size=sizeof(status);
         if (gba_host_status(m->handhelds,i,&status) && status.phase) return false;
     }
-    if (m->peripherals.devices.ports || m->swap_down) return false;
+    if (m->peripherals.devices.ports) return false;
 #endif
     if(load || m->ui_view_depth || m->copy_view_depth)return false;
 #else
@@ -2440,6 +2439,9 @@ int main(int argc, char** argv) {
             }
         }
     }
+#endif
+#ifdef GCNLLR_GCMB
+    machine.blocked_local_ports=~(GCNLLR_GBA_PAD_PORTS|port_mask);
 #endif
     if(disc && port_mask) {
         /* A handheld library built from other declarations is refused before use. */
