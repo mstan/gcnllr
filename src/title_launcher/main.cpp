@@ -507,7 +507,7 @@ bool cartridge_status(RecompLauncherCPeripheral& slot,const RecompLauncherCPerip
     }
     slot.cartridge_art[0]=0;
     if (verified && message.find_first_of("/\\:")==std::string::npos)
-        std::snprintf(slot.cartridge_art,sizeof(slot.cartridge_art),"artwork/gba/%s.png",message.c_str());
+        std::snprintf(slot.cartridge_art,sizeof(slot.cartridge_art),"artwork/gba/cartridges/%s.png",message.c_str());
     if (c.kind && !ready && (message.empty() || slot.cartridge_art[0]))
         message=*c.image_path ? "Select a battery save for this cartridge." : "Choose a GBA cartridge and its save.";
     slot.ready=ready;
