@@ -1,5 +1,39 @@
 # gcnllr
 
+> [!WARNING]
+> **Early preview — playtesters wanted**
+>
+> These games boot and appear to run well, but haven’t been tested from start to finish.
+>
+> We’re sharing the source to show what gcnllr can do and find early playtesters. Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
+
+## Pick a game
+
+Choose a game you know well and tell us how far you get. If something goes wrong, share the build, the last place you saved and the steps that led to the problem in [RAID](https://discord.gg/Ad9BwSzctP).
+
+| [The Legend of Zelda: The Wind Waker](https://github.com/mstan/windwakerrecomp) | [Luigi’s Mansion](https://github.com/mstan/LuigisMansionRecomp) |
+|:---:|:---:|
+| [![The Legend of Zelda: The Wind Waker](docs/preview/outset.jpg)](https://github.com/mstan/windwakerrecomp) | [![Luigi’s Mansion](docs/preview/luigi.jpg)](https://github.com/mstan/LuigisMansionRecomp) |
+
+| [Pokémon Colosseum](https://github.com/mstan/PokemonColosseumGCNRecomp) | [Mega Man Network Transmission](https://github.com/mstan/MegaManNetworkTransmissionGCNRecomp) |
+|:---:|:---:|
+| [![Pokémon Colosseum](docs/preview/colosseum.jpg)](https://github.com/mstan/PokemonColosseumGCNRecomp) | [![Mega Man Network Transmission](docs/preview/den.jpg)](https://github.com/mstan/MegaManNetworkTransmissionGCNRecomp) |
+
+| [Pokémon Channel](https://github.com/mstan/PokemonChannelGCNRecomp) | [Mario Kart: Double Dash!!](https://github.com/mstan/MarioKartDoubleDashRecomp) |
+|:---:|:---:|
+| [![Pokémon Channel](docs/preview/channel.jpg)](https://github.com/mstan/PokemonChannelGCNRecomp) | [![Mario Kart: Double Dash!!](docs/preview/kart.jpg)](https://github.com/mstan/MarioKartDoubleDashRecomp) |
+
+- [The Legend of Zelda: Four Swords Adventures](https://github.com/mstan/FourSwordsAdventuresRecomp)
+- [Mega Man X: Command Mission](https://github.com/mstan/MegamanXCommandMissionGCNRecomp)
+- [Metroid Prime](https://github.com/mstan/MetroidPrimeGCNRecomp)
+- [Metroid Prime 2: Echoes](https://github.com/mstan/MetroidPrime2EchoesGCNRecomp)
+- [Super Smash Bros. Melee](https://github.com/mstan/meleerecomp)
+- [Super Mario Sunshine](https://github.com/mstan/SuperMarioSunshineRecomp)
+
+[Download GameCube Menu for Windows](https://github.com/mstan/gamecube-menu-recomp) to explore the system menu with your own IPL.
+
+## How it works
+
 GameCube engine with a shared native title build, recomp-ui launcher and
 packager. Titles supply their original-image identity, data and hook bodies.
 Missing native CPU instructions, entries or changed live code continue through
@@ -138,3 +172,13 @@ reports. This is not a claim of complete console or title coverage.
 
 Imported licenses and attribution remain in [THIRD_PARTY.md](THIRD_PARTY.md).
 No firmware, disc data, generated guest source or native saves are committed.
+
+---
+
+<p align="center">
+  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/Ad9BwSzctP"><img src=".github/raid-discord.png" alt="Join the Retro AI Development (R.A.I.D.) Discord" width="200"></a>
+</p>
