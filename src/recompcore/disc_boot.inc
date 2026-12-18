@@ -72,6 +72,28 @@ static bool disc_boot_start(GcnNativeMachine* m,DiscBoot* loader) {
     return disc_boot_call(cpu,loader,entry);
 }
 
+/* Execute the one-instruction stubs disc_boot_start wrote while their live
+ * words are unchanged: the apploader's report callback and the temporary
+ * exception returns (the apploader's cache sync raises `sc`). They are the
+ * boot provider's own code, not disc code, so they have no compiled body.
+ * Once the game installs its handlers the guard declines. */
+static bool disc_boot_stub(CPUState* cpu) {
+    const u32 pc=cpu->pc,offset=pc&0x1FFFFFFFu;
+    const bool report=pc==DISC_BOOT_REPORT;
+    if(!report && offset!=0x300u && offset!=0x800u && offset!=0xc00u)return false;
+    if(!gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,cpu->ram+offset,4,false))return false;
+    const u32 word=read_be32(cpu->ram+offset);
+    if(report && word==0x4e800020u) {
+        cpu->pc=cpu->lr&~3u;
+    } else if(!report && word==0x4c000064u && !(cpu->msr&PPC_MSR_PR)) {
+        ppc_rfi(cpu,pc);
+    } else {
+        return false;
+    }
+    cpu->downcount-=1;
+    return true;
+}
+
 static bool disc_boot_next(GcnNativeMachine* m,DiscBoot* loader) {
     CPUState* cpu=m->cpu;
     const u8* args=cpu->ram+(DISC_BOOT_ARGS-0x80000000u);

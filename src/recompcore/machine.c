@@ -421,7 +421,7 @@ static int boot_dispatch(CPUState* cpu,u32 address) {
     }
 #endif
 #if GCNLLR_HLE_BOOT
-    return 0;
+    return disc_boot_stub(cpu);
 #else
     return !machine.title_entered && gcn_native_firmware_dispatch(cpu);
 #endif
