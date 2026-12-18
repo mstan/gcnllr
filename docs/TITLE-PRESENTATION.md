@@ -31,7 +31,8 @@ For a 60 fps title starting at native resolution with 120 fps presentation:
 Declare widescreen support only when the title supplies its framing data/hooks.
 With widescreen on, the renderer draws at the presented aspect:
 round(640 x scale x expansion) by 480 x scale host pixels. A window resize
-applies after 250 ms. Guest viewports, copy sizes and memory stay 640 by 480.
+applies after 250 ms (frozen once a rollback build takes its first EFB
+snapshot). Guest viewports, copy sizes and memory stay 640 by 480.
 Off keeps the original 4:3 target. `GCNLLR_WIDE_TARGET=0` restores the
 stretched 4:3 target for comparison.
 No launcher or presentation implementation belongs in the title repository.
