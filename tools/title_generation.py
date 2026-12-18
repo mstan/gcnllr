@@ -293,9 +293,11 @@ def native_functions(work,compiler,annotations,**options):
         if not hook_path.resolve().is_relative_to(ROOT):raise ValueError('Hook source escapes the title')
         spec=importlib.util.spec_from_file_location('gcn_title_hooks',hook_path)
         hooks=importlib.util.module_from_spec(spec);spec.loader.exec_module(hooks)
-    # Host build selections never reach generated guest code; changing them
-    # must not regenerate it.
-    title={**PROFILE,'build':{key:value for key,value in build.items() if key!='selections'}}
+    # Host build selections and launcher presentation data never reach
+    # generated guest code; changing them must not regenerate it. Hooks see
+    # the same reduced profile, so the identity covers everything they read.
+    title={key:value for key,value in PROFILE.items() if key!='application'}
+    title['build']={key:value for key,value in build.items() if key!='selections'}
     identity={'title':title,'compiler':digest(compiler),'generator':digest(Path(__file__)),
               'hook_codegen':digest(Path(__file__).with_name('native_hook_codegen.py')),
               'hooks':digest(hook_path) if hook_path else None,'options':options,'rels':modules}
@@ -325,7 +327,7 @@ def native_functions(work,compiler,annotations,**options):
             from native_frame_wait import bind_yield_loop
             bind_yield_loop(output/'dol',dol,slot)
         if hooks is not None:
-            with source_hooks(output/'dol'):hooks.after_dol(output/'dol',PROFILE,options)
+            with source_hooks(output/'dol'):hooks.after_dol(output/'dol',title,options)
         if overlay is not None:
             from decomp_overlay import annotate,export
             export(PROFILE,overlay,output/'annotations')
@@ -338,7 +340,7 @@ def native_functions(work,compiler,annotations,**options):
             subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(rel_symbols),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
             if hooks is not None:
-                with source_hooks(output/destination):hooks.after_rel(output/destination,rel,PROFILE)
+                with source_hooks(output/destination):hooks.after_rel(output/destination,rel,title)
             if overlay is not None:annotate(output/destination,overlay[name],canonical)
             includes.append(destination+'/native_rel_sources.cmake')
             canonical+=(rel.stat().st_size+0x1ffff)&~0xffff
