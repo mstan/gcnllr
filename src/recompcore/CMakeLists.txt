@@ -564,11 +564,20 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
   else()
     message(FATAL_ERROR "Unknown graphics provider: ${GCNLLR_GRAPHICS_PROVIDER}")
   endif()
-  if(GCNLLR_GAME_STATE)
-    if(NOT TARGET gcnllr-native-gx OR NOT TARGET gcnllr_native_debug OR
+  # Development review states use the same retail renderer as the game.
+  # Link and netplay need coordinated multi-machine snapshots of their own.
+  if(GCNLLR_DEVELOPMENT AND GCNLLR_FUNCTION_NATIVE_SOURCES AND TARGET gcnllr-native-gx
+     AND TARGET gcnllr_native_debug AND GCNLLR_GRAPHICS_PROVIDER STREQUAL "aurora"
+     AND GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND NOT GCNLLR_GX_FIFO_WORKER
+     AND NOT GCNLLR_NATIVE_DRAW_SINK AND NOT GCNLLR_ASYNC_COPIES
+     AND NOT GCNLLR_RECOMP_NETPLAY AND NOT GCNLLR_GBA_LINK)
+    set(_review_states ON)
+  endif()
+  if(GCNLLR_GAME_STATE OR _review_states)
+    if(NOT _review_states AND (NOT TARGET gcnllr-native-gx OR NOT TARGET gcnllr_native_debug OR
        NOT GCNLLR_GRAPHICS_PROVIDER STREQUAL "aurora" OR
        NOT GCNLLR_RENDER_PIPELINE STREQUAL "packet" OR GCNLLR_FUNCTION_NATIVE_SOURCES OR
-       GCNLLR_RESIDENT_XFB OR GCNLLR_GX_FIFO_WORKER OR GCNLLR_NATIVE_DRAW_SINK)
+       GCNLLR_RESIDENT_XFB OR GCNLLR_GX_FIFO_WORKER OR GCNLLR_NATIVE_DRAW_SINK))
       message(FATAL_ERROR "Game checkpoints require the debug session, block-native dispatch and synchronous eager GX packets")
     endif()
     target_sources(gcnllr-native-reset PRIVATE "${_host}/save_state.c")

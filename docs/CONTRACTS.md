@@ -355,7 +355,21 @@ It is host-only observation: guest execution is identical with it on or off.
   outside a replay tick, guest RAM write, disc change, checkpoint load) still
   take effect; they stop the recording, or end a replay (incomplete, exit 4),
   with one message.
-- An offline development review may set the gameplay case's
+- For offline, function-native desktop review with synchronous retail GX,
+  use `prepare.save_state` with an absolute `path` and a lowercase file
+  `sha256`. Play and Restart start a fresh process, restore the game before
+  disc boot, present the saved scanout and pause. No input recording is
+  required. A missing file, changed content or mismatched build fails closed.
+  These local development files contain game memory and private progress.
+  Keep them outside source control and player packages.
+- To prepare a scene once, set `prepare.save_state` to
+  `{"prepare_from_card":true,"path":"<absolute card image>"}` in the
+  preparation session. It copies slot A into volatile memory. Pause outside
+  draw scopes and use the development `save_state` command with a file path.
+  The file contains guest registers and memory, GX register and framebuffer
+  state, audio and private card state. Use the same build, disc and rendering
+  configuration. Live stack replacement and linked sessions are unsupported.
+- A separate offline replay tool may set the gameplay case's
   `prepare.replay_checkpoint` to `{"directory":"<absolute replay folder>","field":4200}`.
   Keep session.replay, session.replay.state and disc.sha256 together outside
   the profile's rotation pool. Play reconstructs the scene from the recorded

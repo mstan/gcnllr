@@ -1324,7 +1324,7 @@ static void function_update_enter(GcnNativeMachine* m) {
 
 /* The interpreter hands back at a verified entry or call-return point. */
 static bool function_can_enter(GcnNativeMachine* m) {
-    if(!m->function_entries)return m->cpu->pc==dr_native_dol_entry;
+    if(!m->function_entries)return m->cpu->pc==dr_native_dol_entry || m->title_entered;
     function_refresh_entries(m);
     return function_native_at(m,m->cpu->pc,NULL)!=NULL;
 }

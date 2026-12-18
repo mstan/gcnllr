@@ -651,9 +651,30 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
     if not firmware_only:command.extend(('--disc',str(disc)))
     command.extend(('--graphics',str(profile),str(device_cache)))
     scene = None
+    state = None
     if port and os.environ.get("RECOMP_REVIEW_CASE"):
         case = json.loads(os.environ["RECOMP_REVIEW_CASE"])
         scene = case.get("args", {}).get("replay_checkpoint")
+        state = case.get("args", {}).get("save_state")
+        if state is not None:
+            if (case.get("kind") != "gameplay" or netplay or link or firmware_only or scene is not None or
+                    not host["configuration"].get("development") or not isinstance(state, dict)):
+                raise ValueError("Save states require an offline development game build.")
+            slot = Path(state.get("path", ""))
+            if not slot.is_absolute() or not slot.is_file():
+                raise ValueError("The prepared state or its source card is missing.")
+            hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"]]
+            if "module" in inputs:
+                hashes.append(inputs["module"]["sha256"])
+            hashes.extend(digest for _, digest in sorted(host["runtime_libraries"].items()))
+            identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+            command.extend(("--checkpoint-id", identity))
+            if state.get("prepare_from_card") is True:
+                command.extend(("--state-card-a", str(slot)))
+            else:
+                if hashlib.sha256(slot.read_bytes()).hexdigest() != state.get("sha256"):
+                    raise ValueError("The prepared save state has changed.")
+                command.extend(("--start-state", str(slot)))
         if scene is not None:
             if (case.get("kind") != "gameplay" or netplay or link or firmware_only or
                     not host["configuration"].get("development")):
@@ -689,7 +710,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
             command.extend(("--netplay-pipe", *(str(handle) for handle in netplay_pipe)))
         if netplay_blank_card:
             command.append("--netplay-blank-card-a")
-    elif scene is None:
+    elif scene is None and state is None:
         if cards is None:
             card = profile / "MemoryCardA.raw"
             if not card.exists():
@@ -702,7 +723,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
         command.extend(("--sram", str(profile / "SRAM.raw")))
     if "module" in inputs:
         command.extend(("--module", inputs["module"]["path"]))
-    if diagnostics and netplay_input is None and scene is None:
+    if diagnostics and netplay_input is None and scene is None and state is None:
         command.extend(("--session-record", str(out / "replay")))
     if port:
         command.extend(("--debug-port", str(port)))

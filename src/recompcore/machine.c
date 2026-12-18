@@ -1358,6 +1358,8 @@ static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxChec
      * re-simulation ends in the live field and skips its boundaries. */
     m->field_native_ns=0;
     if(!m->failed)present_field(m,0,true);
+    if(!m->failed)fprintf(stderr,"[state] loaded at field %llu pc=%08X\n",
+                         (unsigned long long)gcn_vi_get_field_count(),m->cpu->pc);
     return !m->failed;
 }
 static bool debug_state_file(void* user,const char* path,bool load) {
@@ -1367,7 +1369,13 @@ static bool debug_state_file(void* user,const char* path,bool load) {
 #endif
     const GcnllrNativeGxCheckpointApi* renderer=gcnllr_native_gx_get_checkpoint_api(GCNLLR_NATIVE_GX_CHECKPOINT_ABI);
     if(!renderer)return false;
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    /* A live native stack cannot be overwritten. Restart loads the file into
+     * a fresh process and re-enters via the normal guest dispatch boundary. */
+    if(load || m->ui_view_depth || m->copy_view_depth)return false;
+#else
     if(load)return machine_load_checkpoint(m,renderer,path,false);
+#endif
     GcnMachineCheckpoint* state=gcn_machine_checkpoint_capture(m,renderer);
     if(!state)return false;
     const bool saved=gcn_machine_checkpoint_save_file(state,m->checkpoint_build,path);
@@ -1975,6 +1983,7 @@ int main(int argc, char** argv) {
 #ifdef GCNLLR_GAME_STATE
     const char* checkpoint_id=NULL;
     const char* start_state=NULL;
+    const char* state_card=NULL;
 #endif
 #ifdef GCNLLR_RECOMP_NETPLAY
     const char* netplay_args[7]={0};
@@ -2033,6 +2042,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i],"--disc") && i+1<argc) disc=argv[++i];
         else if (!strcmp(argv[i],"--sram") && i+1<argc) sram_path=argv[++i];
 #ifdef GCNLLR_GAME_STATE
+        else if (!strcmp(argv[i],"--state-card-a") && i+1<argc && !state_card) state_card=argv[++i];
         else if (!strcmp(argv[i],"--checkpoint-id") && i+1<argc && !checkpoint_id) checkpoint_id=argv[++i];
         else if (!strcmp(argv[i],"--start-state") && i+1<argc && !start_state) {
             start_state=argv[++i];start_paused=true;
@@ -2083,7 +2093,8 @@ int main(int argc, char** argv) {
     machine.skip_bios=play && !show_bios;
     if(play && !GCNLLR_HLE_BOOT)fprintf(stderr,"[system-boot] BIOS presentation %s\n",machine.skip_bios ? "skipped":"enabled");
 #ifdef GCNLLR_GAME_STATE
-    if(start_state && !checkpoint_id)return 2;
+    if((start_state || state_card) && (!checkpoint_id || session.replay || session.record))return 2;
+    if(start_state && state_card)return 2;
     if(checkpoint_id) {
         const size_t digits=2u*sizeof(machine.checkpoint_build);
         if(!play || !debug_port || sram_path || card_paths[0] || card_paths[1] ||
@@ -2256,7 +2267,23 @@ int main(int argc, char** argv) {
         config.initial_rtc_running=session_media.rtc_running!=0;
         config.fixed_rtc=0;config.volatile_card_a=false;
     }
+#ifdef GCNLLR_GAME_STATE
+    u8* seed=NULL;
+    if(state_card) {
+        FILE* in=fopen(state_card,"rb");
+        if(!in || fseek(in,0,SEEK_END))return 2;
+        const long bytes=ftell(in);
+        if(bytes<0x80000 || bytes>0x1000000 || (bytes&(bytes-1)) || fseek(in,0,SEEK_SET) ||
+           !(seed=malloc((size_t)bytes)) || fread(seed,1,(size_t)bytes,in)!=(size_t)bytes)return 2;
+        fclose(in);
+        config.volatile_card_image[0]=seed;
+        config.volatile_card_size[0]=(u32)bytes;
+    }
+#endif
     machine.firmware = gcn_recompcore_firmware_create(&config);
+#ifdef GCNLLR_GAME_STATE
+    free(seed);
+#endif
     free(raw);
     if (!machine.firmware
 #if !GCNLLR_HLE_BOOT
@@ -2544,6 +2571,9 @@ int main(int argc, char** argv) {
 #endif
 #endif
         machine.debug=gcn_native_debug_start(&dc,debug_port);
+#ifdef GCNLLR_GAME_STATE
+        if(start_state && !machine.failed)gcn_native_debug_review_ready(machine.debug);
+#endif
         if (start_paused) gcn_native_debug_set_paused(machine.debug,true);
         if (!machine.debug) {fprintf(stderr,"[system-native] debug listener failed\n");machine.failed=true;}
         else fprintf(stderr,"[system-native] localhost debug-port=%u\n",gcn_native_debug_port(machine.debug));
@@ -2620,7 +2650,8 @@ int main(int argc, char** argv) {
 #endif
 #if GCNLLR_HLE_BOOT
     DiscBoot loader={0};
-    if(!machine.failed && !disc_boot_start(&machine,&loader)) {
+    loader.done=machine.title_entered;
+    if(!loader.done && !machine.failed && !disc_boot_start(&machine,&loader)) {
         fprintf(stderr,"[system-boot] disc initialization failed\n");
         machine.failed=true;
     }

@@ -3,6 +3,7 @@
 #define GCNLLR_RECOMPCORE_FIRMWARE_H
 #include "core/cpu.h"
 #include "exi/exi.h"
+#include "memcard/memcard.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,7 +60,7 @@ typedef struct GcnFirmwareStats {
     bool persistence_failed;
 } GcnFirmwareStats;
 
-/* Console-device state for isolated profiles with volatile SRAM and empty card
+/* Console-device state for isolated profiles with volatile SRAM and volatile card
  * slots. A snapshot never contains host paths, ROM bytes, or callbacks. */
 typedef struct GcnFirmwareState {
     GcnBba bba;
@@ -71,10 +72,13 @@ typedef struct GcnFirmwareState {
     u32 rom_offset[GCN_EXI_CHANNELS],dev_pos[GCN_EXI_CHANNELS];
     u8 op[GCN_EXI_CHANNELS],prev_cs[GCN_EXI_CHANNELS],have_cmd[GCN_EXI_CHANNELS];
     u8 rtc_running,irq;
+    u32 card_bytes[2];
+    u8 transaction[2][sizeof(GcnMemcard)-offsetof(GcnMemcard,command)];
 } GcnFirmwareState;
 bool gcn_recompcore_link_field(GcnRecompcoreFirmware*,u64 field);
 bool gcn_recompcore_link_paused(GcnRecompcoreFirmware*);
 bool gcn_recompcore_linked(const GcnRecompcoreFirmware*);
+bool gcn_recompcore_install_volatile_card(GcnRecompcoreFirmware*,u32,const u8*,u32);
 bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware*,GcnFirmwareState*);
 /* The machine restores the corresponding latched PI interrupt state. */
 bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware*,const GcnFirmwareState*);

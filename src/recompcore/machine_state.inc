@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Block-native dispatch boundary. CPU pointers, memory hooks, module handles,
+ * Published guest dispatch boundary. CPU pointers, memory hooks, module handles,
  * host output and frame timing instrumentation remain with the live machine.
  * The full checkpoint owner pairs this with the renderer checkpoint.
  */
@@ -24,6 +24,7 @@ typedef struct GcnCoreCheckpoint {
     u8* mem1;
     u8* aram;
     u8* audio;
+    u8* cards[2];
     u32 mem1_size;
     size_t audio_size;
 } GcnCoreCheckpoint;
@@ -33,6 +34,7 @@ static void gcn_core_checkpoint_close(GcnCoreCheckpoint* state) {
     free(state->mem1);
     free(state->aram);
     free(state->audio);
+    for(u32 i=0;i<2;i++)free(state->cards[i]);
     free(state);
 }
 
@@ -58,6 +60,15 @@ static GcnCoreCheckpoint* gcn_core_checkpoint_capture(GcnNativeMachine* m) {
         return NULL;
     }
 
+    GcnFirmwareMedia media;
+    if(!gcn_recompcore_firmware_media(m->firmware,&media)) {
+        gcn_core_checkpoint_close(state);return NULL;
+    }
+    for(u32 i=0;i<2;i++)if(media.card_size[i]) {
+        state->cards[i]=malloc(media.card_size[i]);
+        if(!state->cards[i]) {gcn_core_checkpoint_close(state);return NULL;}
+        memcpy(state->cards[i],media.card[i],media.card_size[i]);
+    }
     memcpy(state->cpu_registers,m->cpu,sizeof(state->cpu_registers));
     memcpy(state->mem1,m->cpu->ram,state->mem1_size);
     memcpy(state->aram,aram_buffer(),ARAM_SIZE);
@@ -126,7 +137,7 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
     m->bs1_crc=state->bs1_crc;
     m->bs1_transferred=state->bs1_transferred;
     m->firmware_gx_edge=state->firmware_gx_edge;
-    m->title_entered=true;
+    begin_title_presentation(m);
     gcn_native_module_state_loaded(m->module);
     return true;
 }
@@ -156,7 +167,7 @@ static void gcn_machine_checkpoint_close(const GcnllrNativeGxCheckpointApi* rend
 static bool gcn_machine_checkpoint_boundary(const GcnNativeMachine* m) {
     const GcnNativeGraphics* g=&m->graphics;
     return m->title_entered && !m->failed && !m->quit && !m->domains.active &&
-        !m->scheduler.servicing && g->renderer && !g->resident && !g->direct_gather &&
+        !m->scheduler.servicing && g->renderer && !g->direct_gather &&
         !g->failed && !g->materializing;
 }
 
@@ -168,6 +179,7 @@ static GcnMachineCheckpoint* gcn_machine_checkpoint_capture(GcnNativeMachine* m,
     if(!state)return NULL;
     GcnGraphicsCheckpoint* graphics=&state->graphics;
     if(!gcn_native_graphics_drain(g) ||
+       (g->resident && !gcn_resident_memory_flush(g->resident)) ||
        !renderer->capture(&graphics->renderer,&graphics->renderer_size) ||
        !(state->core=gcn_core_checkpoint_capture(m))) {
         gcn_machine_checkpoint_close(renderer,state);
@@ -228,6 +240,8 @@ static bool gcn_machine_checkpoint_save_file(const GcnMachineCheckpoint* state,
         bw_state_write_chunk(writer,"GCN_MEM1",core->mem1,core->mem1_size) &&
         bw_state_write_chunk(writer,"GCN_ARAM",core->aram,ARAM_SIZE) &&
         bw_state_write_chunk(writer,"GCN_AUDIO",core->audio,core->audio_size) &&
+        (!core->cards[0] || bw_state_write_chunk(writer,"GCN_CARD_A",core->cards[0],core->firmware.card_bytes[0])) &&
+        (!core->cards[1] || bw_state_write_chunk(writer,"GCN_CARD_B",core->cards[1],core->firmware.card_bytes[1])) &&
         bw_state_write_chunk(writer,"GCN_GX",graphics,offsetof(GcnGraphicsCheckpoint,renderer)) &&
         bw_state_write_chunk(writer,"GCN_EFB",graphics->renderer,graphics->renderer_size);
     return bw_state_writer_finish(writer,ok);
@@ -262,8 +276,15 @@ static bool gcn_machine_checkpoint_load_file(GcnNativeMachine* m,const GcnllrNat
             core->aram=(u8*)aram->data;
             core->audio=(u8*)audio->data;core->audio_size=(size_t)audio->size;
             state.graphics.renderer=(void*)efb->data;state.graphics.renderer_size=(size_t)efb->size;
-            ok=fresh ? gcn_machine_checkpoint_apply(m,renderer,&state) :
-                gcn_machine_checkpoint_restore(m,renderer,&state);
+            bool cards_ok=true;
+            for(u32 i=0;i<2 && cards_ok;i++) {
+                const BwStateChunk* card=bw_state_find(&reader,i ? "GCN_CARD_B" : "GCN_CARD_A");
+                if(card || core->firmware.card_bytes[i])
+                    cards_ok=fresh && card && card->size==core->firmware.card_bytes[i] &&
+                        gcn_recompcore_install_volatile_card(m->firmware,i,card->data,(u32)card->size);
+            }
+            ok=cards_ok && (fresh ? gcn_machine_checkpoint_apply(m,renderer,&state) :
+                gcn_machine_checkpoint_restore(m,renderer,&state));
             free(core);
         }
     }

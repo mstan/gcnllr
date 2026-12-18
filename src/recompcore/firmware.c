@@ -230,8 +230,16 @@ bool gcn_recompcore_firmware_flush(GcnRecompcoreFirmware* f,u64 cycles,bool forc
 }
 
 static bool volatile_profile(const GcnRecompcoreFirmware* f) {
-    return f && !f->config.sram_path && !f->cards[0] && !f->cards[1] &&
+    return f && !f->config.sram_path && !f->config.memory_card[0] && !f->config.memory_card[1] &&
         !f->stats.persistence_failed;
+}
+
+bool gcn_recompcore_install_volatile_card(GcnRecompcoreFirmware* f,u32 slot,const u8* data,u32 size) {
+    if(!volatile_profile(f) || slot>1 || f->cards[slot])return false;
+    f->cards[slot]=gcn_native_card_open_volatile_image(data,size);
+    if(!f->cards[slot])return false;
+    gcn_exi_set_memcard(&f->exi,slot,gcn_native_card_device(f->cards[slot]));
+    return true;
 }
 
 bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware* f,GcnFirmwareState* state) {
@@ -239,6 +247,11 @@ bool gcn_recompcore_firmware_capture(const GcnRecompcoreFirmware* f,GcnFirmwareS
     const GcnExi* exi=&f->exi;
     memset(state,0,sizeof(*state));
     memcpy(state->channels,exi->channels,sizeof(state->channels));
+    for(u32 i=0;i<2;i++)if(f->cards[i]) {
+        const GcnMemcard* card=gcn_native_card_device(f->cards[i]);
+        state->card_bytes[i]=card->size_bytes;
+        memcpy(state->transaction[i],&card->command,sizeof state->transaction[i]);
+    }
     state->bba=f->bba;
     state->link_started=link_started;
     memcpy(state->sram,exi->sram,sizeof(state->sram));
@@ -265,6 +278,11 @@ bool gcn_recompcore_firmware_restore(GcnRecompcoreFirmware* f,const GcnFirmwareS
     }
     GcnExi* exi=&f->exi;
     if(state->bba.endpoint!=f->bba.endpoint || state->bba.queued>sizeof f->bba.outbound)return false;
+    for(u32 i=0;i<2;i++) {
+        GcnMemcard* card=gcn_native_card_device(f->cards[i]);
+        if(state->card_bytes[i]!=(card ? card->size_bytes : 0))return false;
+        if(card)memcpy(&card->command,state->transaction[i],sizeof state->transaction[i]);
+    }
     f->bba=state->bba;
     link_started=state->link_started;
     memcpy(exi->channels,state->channels,sizeof(state->channels));
