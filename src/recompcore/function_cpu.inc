@@ -656,19 +656,28 @@ void dr_native_handheld_end(DrNativeCpu* cpu,u32 port) {
 
 // A title may request one socket when its connection dialog starts polling.
 // No timers or screen scraping. Unconfigured sockets remain untouched.
-void dr_native_gba_power(DrNativeCpu* native,u32 port,bool on) {
+bool dr_native_gba_power(DrNativeCpu* native,u32 port,bool on) {
 #ifdef GCNLLR_GCMB
     GcnNativeMachine* m=native->host;
-    if(port>=GCN_SI_CHANNELS || !(m->cartridge_ports&(1u<<port)))return;
+    if(port>=GCN_SI_CHANNELS || !(m->cartridge_ports&(1u<<port)))return false;
     const u32 bit=1u<<port;
-    if(on)m->peripherals.devices.ports|=bit;
-    else if(m->peripherals.devices.ports&bit) {
-        if(!gba_host_power_off(m->handhelds,port)){m->failed=true;return;}
+    if(on) {
+        if(m->peripherals.devices.ports&bit)return false;
+        // The SDK retains the previous device type on a polled socket.
+        // Tell the title to release that channel before its next probe.
+        const bool polled=(GCNLLR_GBA_PAD_PORTS&bit) && (m->peripherals.si.poll&(0x80u>>port));
+        gcn_si_set_port(&m->peripherals.si,port,NULL);
+        m->peripherals.devices.ports|=bit;
+        return polled;
+    }
+    if(m->peripherals.devices.ports&bit) {
+        if(!gba_host_power_off(m->handhelds,port)){m->failed=true;return false;}
         m->peripherals.devices.ports&=~bit;
     }
 #else
     (void)native;(void)port;(void)on;
 #endif
+    return false;
 }
 
 void dr_native_ui_view_artwork(float fraction) {

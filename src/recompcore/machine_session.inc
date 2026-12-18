@@ -111,7 +111,8 @@ static bool admit_pads(GcnNativeMachine* m,char tick,GcnSessionInput* input) {
 #ifdef GCNLLR_GCMB
         // Keep the input binding for handheld keys without exposing a pad
         // on a handheld-only socket while its cable is idle.
-        connected=connected && (GCNLLR_GBA_PAD_PORTS&(1u<<port));
+        const u32 reserved=m->peripherals.devices.ports;
+        connected=connected && (GCNLLR_GBA_PAD_PORTS&~reserved&(1u<<port));
 #endif
         const GcnSiPadInput in={p->buttons,p->stick_x,p->stick_y,p->substick_x,p->substick_y,p->trigger_l,p->trigger_r};
         ok&=gcn_si_set_port(&m->peripherals.si,port,connected ? &in:NULL);
