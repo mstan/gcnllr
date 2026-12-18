@@ -48,6 +48,7 @@ def main(argv=None):
     ports.add_argument('--handheld-mask',type=int,choices=range(16),help='Local GBA ports (bit 0 = Player 1)')
     ports.add_argument('--solo-pad',action='store_const',dest='handheld_mask',const='pad',help='Standard controller on port 1 only')
     play.add_argument('--gba-rom',type=Path)
+    play.add_argument('--gba-game', nargs=3, action='append', metavar=('PORT','ROM','SAVE'))
     play.add_argument('--reader-card',type=Path)
     play.add_argument('--handheld-scale',type=int,choices=(1,2,3,4),default=1)
     play.add_argument('--handheld-interpolation',action='store_true')
@@ -110,6 +111,17 @@ def main(argv=None):
         print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
     if args.command=='play':
         import os
+        mask = 0
+        for port,rom,save in args.gba_game or []:
+            if port not in ('1','2','3','4') or mask & (1 << (int(port)-1)):
+                parser.error('Select one cartridge per GBA port.')
+            mask |= 1 << (int(port)-1)
+            os.environ['GCNLLR_GAME_'+port] = rom
+            os.environ['GCNLLR_GAME_'+port+'_SAVE'] = save
+        if mask:
+            if args.netplay or args.handheld_mask is not None or args.gba_rom:
+                parser.error('Cartridges require local play with individual GBA ports.')
+            args.handheld_mask = mask
         for key, path in [('GCNLLR_GBA_ROM', args.gba_rom), ('GCNLLR_READER_CARD', args.reader_card)]:
             if path:
                 os.environ[key] = str(path.resolve())

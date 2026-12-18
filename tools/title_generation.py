@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Engine-owned original-disc preparation and native-function generation."""
-import hashlib,importlib.util,json,re,struct,subprocess,sys
+import hashlib,importlib.util,json,os,re,struct,subprocess,sys
 from pathlib import Path
 from common import digest,write_json
 import workflow_support as workflow
@@ -126,7 +126,7 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
 
 
 def prepare_handheld(image, header, total, spec, work):
-    if 'expand' in spec or 'reader_download' in spec or 'archive' in spec:
+    if 'gcmb' in spec or 'expand' in spec or 'reader_download' in spec or 'archive' in spec:
         from prepare_decoder import prepare_decoder
         prepare_decoder(work)
     from gba_client import read_client, program_image
@@ -198,6 +198,22 @@ def prepare_handheld(image, header, total, spec, work):
             for offset in sorted(offsets - {0}):
                 config += f'[[extra_func]]\naddr = {runtime+offset}\nmode = "arm"\n'
         outputs.append(('cartridge.toml', config.encode()))
+    if 'gcmb' in spec:
+        from gba_client import game_image, gcmb_image
+        alt, _, variant = game_image(os.environ.get('GCNLLR_GBA_ROM', ''), spec['gcmb'])
+        if not variant.get('client_offset'):
+            raise ValueError("Set GCNLLR_GBA_ROM to an original GBA game with the alternate link client.")
+        alt = gcmb_image(alt, spec['gcmb'], variant['client_offset'])
+        # Link clients install IRQ handlers and frame callbacks indirectly.
+        def seeds(body):
+            targets = {0x020000c0: 'arm', 0x02000104: 'arm'}
+            for addr, in struct.iter_unpack('<I', body):
+                if addr & 1 and 0x02000100 <= addr < 0x02000000+len(body):
+                    targets[addr-1] = 'thumb'
+            return ''.join(f'0x{pc:08x}\t{mode}\tentry_{pc:08x}\n'
+                           for pc,mode in sorted(targets.items())).encode()
+        outputs = [('program.bin', image), ('entries.tsv', seeds(image)),
+                   ('alternate.bin', alt), ('alternate.tsv', seeds(alt))]
     for name, content in outputs:
         target = path.with_name(name)
         if not target.exists() or target.read_bytes() != content:

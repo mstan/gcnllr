@@ -25,6 +25,7 @@ inline constexpr int title_lan_karts=@GCN_TITLE_lan_karts@;
 inline constexpr int title_players=@GCN_TITLE_players@;
 inline constexpr bool widescreen_supported=@GCN_TITLE_widescreen@;
 inline constexpr bool solo_pad_supported=@GCN_TITLE_solo_pad@;
+inline constexpr bool game_cartridges=@GCN_TITLE_games@;
 inline constexpr bool reader_supported=@GCN_TITLE_reader@;
 inline constexpr const char* reader_sha256="@GCN_TITLE_reader_hash@";
 inline constexpr bool optional_handheld=@GCN_TITLE_accessory@;

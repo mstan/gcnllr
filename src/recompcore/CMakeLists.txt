@@ -313,6 +313,9 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
   add_executable(gcnllr-native-reset ${_machine_sources})
   if(GCNLLR_GBA_LINK)
     target_link_libraries(gcnllr-native-reset PRIVATE gbarecomp_host)
+    if(GCNLLR_GBA_CARTRIDGE STREQUAL "gcmb")
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_GCMB=1)
+    endif()
     if(GCNLLR_GBA_CARTRIDGE STREQUAL "e-reader")
       target_sources(gcnllr-native-reset PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../gba/reader.cpp")
       set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../gba/reader.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_floor}/native/gx")
@@ -570,7 +573,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
      AND TARGET gcnllr_native_debug AND GCNLLR_GRAPHICS_PROVIDER STREQUAL "aurora"
      AND GCNLLR_RENDER_PIPELINE STREQUAL "retail" AND NOT GCNLLR_GX_FIFO_WORKER
      AND NOT GCNLLR_NATIVE_DRAW_SINK AND NOT GCNLLR_ASYNC_COPIES
-     AND NOT GCNLLR_RECOMP_NETPLAY AND NOT GCNLLR_GBA_LINK)
+     AND NOT GCNLLR_RECOMP_NETPLAY AND (NOT GCNLLR_GBA_LINK OR GCNLLR_GBA_CARTRIDGE STREQUAL "gcmb"))
     set(_review_states ON)
   endif()
   if(GCNLLR_GAME_STATE OR _review_states)

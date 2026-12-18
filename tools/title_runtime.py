@@ -319,13 +319,18 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict, work: Pa
         spec = PROFILE["build"]["gba_link"]
         if host["configuration"].get("gba_link") != spec:
             raise ValueError("The handheld runtime differs from the selected title")
+        if 'gcmb' in spec:
+            from gba_client import prepare_games
+            mask = env.setdefault("GCNLLR_HANDHELD_MASK", "0")
+            if mask != 'pad':
+                prepare_games(spec['gcmb'], profile, env, int(mask))
         accessory = spec.get("accessory_port")
         if accessory:
             mask = env.setdefault("GCNLLR_HANDHELD_MASK", "pad")
             if mask not in ("pad", "0", str(1 << (accessory-1))):
                 raise ValueError("Invalid accessory port selection")
         if env.get("GCNLLR_HANDHELD_MASK") in ("0", "pad"):
-            if not accessory and PROFILE['application'].get('controller_types') != 'gba-or-solo-pad':
+            if 'gcmb' not in spec and not accessory and PROFILE['application'].get('controller_types') != 'gba-or-solo-pad':
                 raise ValueError("This title requires a linked handheld.")
             env.pop("GCNLLR_HANDHELD_PROGRAM", None)
             env.pop("GCNLLR_HANDHELD_LAYOUT", None)
@@ -657,7 +662,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path | None, disc: Path, pr
         scene = case.get("args", {}).get("replay_checkpoint")
         state = case.get("args", {}).get("save_state")
         if state is not None:
-            if (case.get("kind") != "gameplay" or netplay or link or firmware_only or scene is not None or
+            if (case.get("kind") != "gameplay" or netplay or (link and "gcmb" not in link) or firmware_only or scene is not None or
                     not host["configuration"].get("development") or not isinstance(state, dict)):
                 raise ValueError("Save states require an offline development game build.")
             slot = Path(state.get("path", ""))

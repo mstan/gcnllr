@@ -107,6 +107,10 @@ typedef struct GcnNativeMachine {
     GcnNativePeripherals peripherals;
 #ifdef GCNLLR_GBA_LINK
     GbaHost* handhelds;
+#ifdef GCNLLR_GCMB
+    unsigned cartridge_ports;
+    bool swap_down;
+#endif
     u32 blocked_local_ports; /* Unused handheld ports must not turn into pads. */
     /* Always-on Joy Bus record (recompcore_link_events.h). */
     GcnLinkEvents link_events;
@@ -1372,6 +1376,15 @@ static bool debug_state_file(void* user,const char* path,bool load) {
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     /* A live native stack cannot be overwritten. Restart loads the file into
      * a fresh process and re-enters via the normal guest dispatch boundary. */
+#ifdef GCNLLR_GCMB
+    // A fresh host can restore a waiting receiver, never an active download.
+    for (unsigned i=0;m->handhelds && i<4;++i) {
+        GbaHostStatus status={0};
+        status.size=sizeof(status);
+        if (gba_host_status(m->handhelds,i,&status) && status.phase) return false;
+    }
+    if (m->peripherals.devices.ports || m->swap_down) return false;
+#endif
     if(load || m->ui_view_depth || m->copy_view_depth)return false;
 #else
     if(load)return machine_load_checkpoint(m,renderer,path,false);
@@ -2421,7 +2434,9 @@ int main(int argc, char** argv) {
             unsigned long selected=strtoul(local_ports,&end,10);
             if(!*end && selected<=all_ports) {
                 port_mask=(unsigned)selected;
+#ifndef GCNLLR_GCMB
                 machine.blocked_local_ports=~port_mask;
+#endif
             }
         }
     }
@@ -2453,6 +2468,12 @@ int main(int argc, char** argv) {
             return 2;
         }
         machine.peripherals.devices=(GcnSiDevices){handheld_transfer,handheld_finish,&machine,port_mask};
+#ifdef GCNLLR_GCMB
+        // Wait for the game's power-on prompt. Already powered devices
+        // do not produce the connection edge that cartridge games expect.
+        machine.cartridge_ports=port_mask;
+        machine.peripherals.devices.ports=0;
+#endif
         machine.peripherals.link_observer=handheld_norep;machine.peripherals.link_observer_user=&machine;
         for(unsigned i=0;i<GCN_LINK_PORTS;++i)
             if(port_mask&(1u<<i))machine.link_events.ports=i+1;

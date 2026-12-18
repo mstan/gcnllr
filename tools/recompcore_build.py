@@ -528,7 +528,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
                 raise ValueError("Handheld HUD requires a background from 0 to 3 and 1 to 160 top rows")
         configure.extend(['-DGCNLLR_GBA_HUD_BACKGROUND='+str(layer),
             '-DGCNLLR_GBA_HUD_ROWS='+str(rows),
-            '-DGCNLLR_GBA_CARTRIDGE='+gba_link.get('cartridge',''),
+            '-DGCNLLR_GBA_CARTRIDGE='+('gcmb' if 'gcmb' in gba_link else gba_link.get('cartridge','')),
             '-DGCNLLR_GBA_PROGRAM='+str(work/'gba'),
             '-DGCNLLR_GBA_ROOT='+os.environ.get('GCNLLR_GBA_ROOT',''),
             '-DGCNLLR_GBA_ACCESSORY_PORT='+str(gba_link.get('accessory_port',0)),

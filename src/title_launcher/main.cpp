@@ -214,6 +214,7 @@ struct Profile {
     bool solo_pad = false;
     bool accessory_enabled = false;
     std::string reader_rom;
+    std::array<RecompLauncherCPeripheral,4> cartridges{};
     bool reader_controls_saved=false;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = true;
@@ -292,6 +293,15 @@ struct Profile {
             }
             std::string tag, id;
             while (file >> tag >> id) {
+                if (tag == "gba-game" && id.size()==1 && id[0]>='1' && id[0]<='4') {
+                    auto& c=cartridges[id[0]-'1'].config;
+                    std::string rom,save;
+                    if (!(file >> c.kind >> std::quoted(rom) >> std::quoted(save))) break;
+                    c.kind=c.kind==1;
+                    if (rom.size()<sizeof(c.image_path)) std::strcpy(c.image_path,rom.c_str());
+                    if (save.size()<sizeof(c.save_path)) std::strcpy(c.save_path,save.c_str());
+                    continue;
+                }
                 if (tag == "reader" && id == "controls") {
                     reader_controls_saved = true;
                     continue;
@@ -379,6 +389,11 @@ struct Profile {
         }
         if (optional_handheld)
             file << "accessory " << accessory_enabled << '\n';
+        if (game_cartridges) for (size_t i=0;i<cartridges.size();++i) {
+            const auto& c=cartridges[i].config;
+            file << "gba-game " << i+1 << ' ' << c.kind << ' ' << std::quoted(c.image_path)
+                 << ' ' << std::quoted(c.save_path) << '\n';
+        }
         if (reader_supported && reader_controls_saved) file << "reader controls\n";
         if (reader_supported)
             file << "reader files " << std::quoted(reader_rom) << '\n';
@@ -456,6 +471,70 @@ std::string reader_error(const char* path) {
     SDL_free(data);
     SDL_DestroyProcess(child);
     return error;
+}
+
+// Validation is shared with Play. The game profile owns both file choices,
+// including while the port is temporarily switched back to a pad.
+bool cartridge_status(RecompLauncherCPeripheral& slot,const RecompLauncherCPeripheralConfig& c,
+                      char* error=nullptr,size_t capacity=0) {
+    std::string message;
+    bool ready=!c.kind;
+    if (c.kind && (*c.image_path || *c.save_path)) {
+        const auto base=fs::u8path(SDL_GetBasePath());
+        const auto python=player_python(base);
+        const auto tool=(base/"engine/tools/gba_client.py").u8string();
+        const auto title=(base/"title.json").u8string();
+        const char* args[]={python.c_str(),"-I","-B",tool.c_str(),"game",title.c_str(),
+                            c.image_path,c.save_path,nullptr};
+        int code=1;
+        if (SDL_Process* child=SDL_CreateProcess(args,true)) {
+            size_t length=0;
+            auto* data=static_cast<char*>(SDL_ReadProcess(child,&length,&code));
+            if (data && length && length<256) message.assign(data,length);
+            SDL_free(data);
+            SDL_DestroyProcess(child);
+        }
+        if (code && message.empty()) message="Unable to verify the GBA files.";
+        if (code && error && c.kind==slot.config.kind &&
+            (*c.image_path && std::strcmp(c.image_path,slot.config.image_path) ||
+             *c.save_path && std::strcmp(c.save_path,slot.config.save_path))) {
+            std::snprintf(error,capacity,"%s",message.c_str());
+            return false;
+        }
+        ready=!code && *c.image_path && *c.save_path;
+        if (!code && !ready) message.clear();
+    }
+    if (c.kind && !ready && message.empty())
+        message=*c.image_path ? "Select a battery save for this cartridge." : "Choose a GBA cartridge and its save.";
+    if (ready && c.kind) {
+        static const char* direction[]={"Up","Right","Down","Left"};
+        message+=" - Power on/off with P1 Z + D-pad ";
+        message+=direction[slot.controller_port-1];
+        message+=" at the connection prompt.";
+    }
+    slot.ready=ready;
+    std::snprintf(slot.status,sizeof(slot.status),"%s",message.c_str());
+    return true;
+}
+
+void bind_cartridges(Profile& profile, RecompLauncherCGameInfo& game) {
+    static const RecompLauncherCPeripheralKind kinds[]={{"GameCube controller",0},{"Game Boy Advance",0}};
+    game.peripherals=profile.cartridges.data();
+    game.num_peripherals=int(profile.cartridges.size());
+    game.peripheral_ctx=&profile;
+    for (int i=0;i<game.num_peripherals;++i) {
+        auto& slot=profile.cartridges[i];
+        slot.controller_port=i+1;
+        slot.label="Type";
+        slot.kinds=kinds;
+        slot.num_kinds=2;
+        slot.gba_kind=1;
+        cartridge_status(slot,slot.config);
+    }
+    game.peripheral_apply=[](void* user,int port,const RecompLauncherCPeripheralConfig* c,char* err,size_t cap) {
+        auto& slot=static_cast<Profile*>(user)->cartridges[port];
+        return cartridge_status(slot,*c,err,cap) ? 1 : 0;
+    };
 }
 
 struct ReaderSettings {
@@ -1016,7 +1095,15 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     }
     const auto scale = std::to_string(profile.supersampling ? profile.supersampling_scale : 1);
     if (handheld_ports) {
-        if (optional_handheld) {
+        if (game_cartridges) {
+            static const char* numbers[]={"1","2","3","4"};
+            for (unsigned i=0;i<profile.cartridges.size();++i) {
+                const auto& slot=profile.cartridges[i];
+                if (!slot.config.kind) continue;
+                if (!slot.ready) throw std::runtime_error(slot.status);
+                arguments.insert(arguments.end(),{"--gba-game",numbers[i],slot.config.image_path,slot.config.save_path});
+            }
+        } else if (optional_handheld) {
             arguments.push_back("--handheld-mask");
             arguments.push_back(local_ports.c_str());
         } else if (!match && solo_pad_supported) {
@@ -1300,7 +1387,9 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     }
     game.lock_device = !controller_profiles;
     game.settings_bindings = controller_profiles;
-    if (reader_supported) {
+    if (game_cartridges) {
+        bind_cartridges(profile,game);
+    } else if (reader_supported) {
         reader.bind(game);
     } else if (optional_handheld) {
         static constexpr unsigned bit = 1u << (title_players - 1);

@@ -31,6 +31,109 @@ def reader_image(path, spec):
         raise ValueError("This cartridge does not match the supported U.S. e-Reader.")
     return data
 
+def game_image(path, gcmb):
+    """Match a retail GBA image without extracting user-provided filenames."""
+    file = Path(path)
+    size = 16 << 20
+    if not file.is_file() or file.stat().st_size > 2*size:
+        raise ValueError("Choose an original GBA cartridge (.gba or .zip).")
+    if file.suffix.lower() == '.zip':
+        with zipfile.ZipFile(file) as archive:
+            roms = [x for x in archive.infolist() if x.filename.lower().endswith('.gba')]
+            if len(roms) != 1 or roms[0].file_size != size:
+                raise ValueError("Choose a ZIP with one supported GBA game.")
+            with archive.open(roms[0]) as stream:
+                data = stream.read(size+1)
+    elif file.suffix.lower() == '.gba':
+        with file.open('rb') as stream:
+            data = stream.read(size+1)
+    else:
+        raise ValueError("Choose a .gba file or a ZIP containing one .gba file.")
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) != size or digest not in gcmb['cartridges']:
+        raise ValueError("Unsupported cartridge revision. Choose an original English GBA game.")
+    return data, digest, gcmb['cartridges'][digest]
+
+
+def valid_flash_bank(bank, blocks):
+    # Two alternating 14-sector banks. Section IDs rotate on each save.
+    sizes = []
+    for value in blocks:
+        remaining = int(value, 0)
+        if not 0 < remaining <= 14 * 3968:
+            return False
+        while remaining:
+            size = min(remaining, 3968)
+            sizes.append(size)
+            remaining -= size
+    if len(sizes) != 14:
+        return False
+    seen = set()
+    for start in range(0, len(bank), 4096):
+        index, check, signature, _ = struct.unpack_from('<HHII', bank, start+4084)
+        if signature != 0x08012025 or index >= len(sizes) or index in seen:
+            return False
+        section = bank[start:start+sizes[index]]
+        total = sum(word for word, in struct.iter_unpack('<I', section)) & 0xffffffff
+        if ((total >> 16) + total) & 65535 != check:
+            return False
+        seen.add(index)
+    return len(seen) == 14
+
+
+def game_save(path, game=None):
+    source = Path(path)
+    if not source.is_file() or source.suffix.lower() not in ('.sav', '.srm'):
+        raise ValueError("Choose a GBA battery save (.sav or .srm).")
+    with source.open('rb') as stream:
+        data = stream.read(131073)
+    if len(data) != 131072 or len(set(data)) < 2:
+        raise ValueError("Choose a 128 KiB GBA save with existing progress.")
+    if game and 'save_blocks' in game:
+        bank = 14 * 4096
+        if not any(valid_flash_bank(data[i:i+bank], game['save_blocks']) for i in (0,bank)):
+            raise ValueError("No valid save for this game. Check the cartridge and save pairing.")
+    return data
+
+
+def gcmb_image(data, gcmb, offset=None):
+    start = int(offset, 0) if offset else 0
+    program = lz77(data, start + gcmb['offset'], 0x40000)
+    expected = gcmb['alternate_sha256' if offset else 'sha256']
+    if hashlib.sha256(program).hexdigest() != expected:
+        raise ValueError("Unexpected GBA link program.")
+    return program
+
+
+def prepare_games(gcmb, profile, env, mask):
+    # Keep separate working flash per port, game and imported save. Imports
+    # are immutable seeds. Switching away and back resumes the working copy.
+    for port in range(1, 5):
+        if not mask & (1 << (port-1)):
+            continue
+        key = f'GCNLLR_GAME_{port}'
+        data, digest, game = game_image(os.environ.get(key, ''), gcmb)
+        save = game_save(os.environ.get(key+'_SAVE', ''), game)
+        root = profile / 'gba' / f'P{port}' / digest[:16]
+        root.mkdir(parents=True, exist_ok=True)
+        rom = root / 'game.gba'
+        if not rom.exists() or rom.stat().st_size != len(data) or rom.read_bytes() != data:
+            rom.write_bytes(data)
+        backup = root / (hashlib.sha256(save).hexdigest() + '.sav')
+        if not backup.exists():
+            with backup.open('xb') as out:
+                out.write(save)
+        else:
+            game_save(backup, game)
+        env[key], env[key+'_SAVE'] = str(rom), str(backup)
+        env.pop(key+'_CLIENT', None)
+        if game.get('client_offset'):
+            program = gcmb_image(data, gcmb, game['client_offset'])
+            client = root / 'client.bin'
+            client.write_bytes(program)
+            env[key+'_CLIENT'] = str(client)
+
+
 def lz77(blob, offset, limit):
     from recomp_compression import LZ10, decode
     if not 0 <= offset <= len(blob):
@@ -102,6 +205,8 @@ def vpk0(blob):
 
 def program_image(data, spec, disc=None, header=None, total=None):
     base = 0x02000000
+    if 'gcmb' in spec:
+        return gcmb_image(data, spec['gcmb'])
     image = bytearray(data)
     if 'reader_download' in spec:
         # The cartridge still receives the actual program over the cable.
@@ -185,7 +290,15 @@ if __name__ == '__main__':
     # Same bounded decoder for launcher file choices and in-session changes.
     import sys
     try:
-        if sys.argv[1] == 'rom':
+        if sys.argv[1] == 'game':
+            import json
+            gcmb = json.loads(Path(sys.argv[2]).read_text(encoding='utf8'))['build']['gba_link']['gcmb']
+            game = game_image(sys.argv[3], gcmb)[2] if sys.argv[3] else None
+            if sys.argv[4]:
+                game_save(sys.argv[4], game)
+            if game:
+                sys.stdout.buffer.write(game['name'].encode('utf8'))
+        elif sys.argv[1] == 'rom':
             reader_image(sys.argv[2], {'sha256': sys.argv[3]})
         elif sys.argv[1] == 'card':
             sys.stdout.buffer.write(card_image(sys.argv[2]))

@@ -71,6 +71,9 @@ static void handheld_finish(void* context,u32 port,u64 cycle,u32 finish) {
 static void handheld_field(GcnNativeMachine* m) {
     u16 keys[GCN_SI_CHANNELS]={0};
     for(unsigned i=0;i<GCN_SI_CHANNELS;++i) {
+#ifdef GCNLLR_GCMB
+        if (!(m->peripherals.devices.ports&(1u<<i))) continue;
+#endif
         if(!(m->admitted.connected&(1u<<i)))continue;
         const GcnSessionPad* p=&m->admitted.port[i];
         const u16 b=p->buttons;
