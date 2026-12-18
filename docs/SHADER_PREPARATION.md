@@ -123,7 +123,8 @@ the specialized generator gains both, so neither is a refusal today.
 
 Counted refusals (`fallback_refusal` reasons) that keep the exact specialized
 shader, which may block: destination alpha without dual-source blending
-(`dst_alpha`); logic operations other than CLEAR, COPY and NOOP (`logic`);
+(`dst_alpha`); logic operations other than CLEAR, COPY, NOOP, AND, OR and XOR (`logic`;
+the last three use blend equations exact at zero and full-scale channels);
 expanded lines or points that also carry real TEX5/TEX6 (`high_uv`); draws
 without an original-input fallback scope (`no_fallback_scope`); little-endian
 or missing indexed arrays (`array_endian`, `array_missing`); planner,
