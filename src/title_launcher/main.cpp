@@ -210,14 +210,14 @@ struct Profile {
     bool handheld_widescreen = true;
     int handheld_aspect = 0;
     bool handheld_supersampling = true;
-    int handheld_scale = 2;
+    int handheld_scale = default_handheld_scale;
     bool solo_pad = false;
     bool accessory_enabled = false;
     std::string reader_rom;
     std::array<RecompLauncherCPeripheral,4> cartridges{};
     bool reader_controls_saved=false;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
-    bool handheld_interpolation = true;
+    bool handheld_interpolation = default_handheld_interpolation;
     bool supersampling = true;
     bool interpolation = default_interpolation;
     int interpolation_rate = default_presentation_rate;
@@ -714,7 +714,7 @@ constexpr ModOption supersampling_option{
     &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption handheld_scale_option{
     "scale", "GBA resolution scale", "Choose the internal rendering scale for all visible handhelds.",
-    &Profile::handheld_scale, 2, supersampling_choices, std::size(supersampling_choices)};
+    &Profile::handheld_scale, default_handheld_scale, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
     "target-fps", "Presentation rate", "Choose a target frame rate or use your display's refresh rate.",
     &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};

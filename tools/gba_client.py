@@ -105,6 +105,24 @@ def gcmb_image(data, gcmb, offset=None):
     return program
 
 
+def secondary_download(disc, header, total, spec, primary_size):
+    """Read a second verified client selected by the console's actual upload."""
+    config = spec['gcmb']
+    if config['console_code'].encode('ascii') != header[:4]:
+        raise ValueError("Handheld console code does not match the original disc")
+    if any('client_offset' in game for game in config['cartridges'].values()):
+        raise ValueError("Disc download selection conflicts with a cartridge client")
+    offset = config['offset']
+    if type(offset) is not int or offset < 0xc0 or offset % 4:
+        raise ValueError("Invalid link program header offset")
+    file = dict(config['secondary'], ports=spec['ports'])
+    data = read_client(disc, header, total, file)
+    program = gcmb_image(data, dict(offset=offset, sha256=config['alternate_sha256']))
+    if len(program) == primary_size:
+        raise ValueError("Link program sizes must distinguish the two downloads")
+    return program
+
+
 def prepare_games(gcmb, profile, env, mask):
     # Keep separate working flash per port, game and imported save. Imports
     # are immutable seeds. Switching away and back resumes the working copy.

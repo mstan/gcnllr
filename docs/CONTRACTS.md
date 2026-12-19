@@ -627,6 +627,15 @@ handheld windows separately from the console capture.
 
 ## Linked Game Boy Advance clients
 
+For cartridge links with two disc downloads, declare the second file and
+its SHA-256 under `build.gba_link.gcmb.secondary` using `file` and `sha256`.
+Set `gcmb.console_code` to the first four bytes of the disc ID. Both files
+use the same aligned LZ10 offset. The expanded hashes are `gcmb.sha256` and
+`gcmb.alternate_sha256`. Their expanded lengths must differ so the receiver
+can identify the requested program from its transferred LZ10 header.
+Compile both programs and let the game choose on each download. Cartridge
+entries supply the save geometry and omit `client_offset` in this mode.
+
 A title can declare `build.gba_link` to attach one to four independent
 Joy Bus devices starting at port 1. Omit the section for ordinary pad
 titles. Only linked builds fetch the GBArecomp revision pinned in

@@ -7,7 +7,7 @@ if(NOT GCNLLR_GBA_ROOT)
     include(FetchContent)
     FetchContent_Declare(gcnllr_gba
         GIT_REPOSITORY https://github.com/mstan/gbarecomp.git
-        GIT_TAG c5003288dce270bd01ec1dbadb592a2f4743f7f5
+        GIT_TAG 054f5d76c78cbd8aa7db0886d65ddbbd9d525984
         GIT_SUBMODULES external/arm-recomp-core
             external/shared-cores/recomp-audio-core external/shared-cores/recomp-input-core
             external/shared-cores/recomp-persistence-core external/shared-cores/recomp-mod-core
@@ -24,6 +24,10 @@ function(gcnllr_add_handhelds)
     set(GBARECOMP_BUILD_PROFILE release CACHE STRING "Optimized linked handhelds" FORCE)
     set(GBARECOMP_READER_UI_ROOT "${CMAKE_CURRENT_LIST_DIR}/../external/recomp-ui")
     set(GBARECOMP_LINK_CARTRIDGE "${GCNLLR_GBA_CARTRIDGE}")
+    if(GCNLLR_GBA_LINK_CODE)
+        set(GBARECOMP_LINK_CODE "${GCNLLR_GBA_LINK_CODE}")
+        set(GBARECOMP_LINK_STREAM_OFFSET "${GCNLLR_GBA_STREAM_OFFSET}")
+    endif()
     set(GBARECOMP_MULTIBOOT_DIR "${GCNLLR_GBA_PROGRAM}")
     add_subdirectory("${GCNLLR_GBA_ROOT}" "${CMAKE_BINARY_DIR}/handheld" EXCLUDE_FROM_ALL)
 endfunction()

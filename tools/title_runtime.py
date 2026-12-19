@@ -317,6 +317,7 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict, work: Pa
             sys.path.insert(0, str(work / "compression"))
         from gba_client import read_client, program_image
         spec = PROFILE["build"]["gba_link"]
+        env.pop("GCNLLR_HANDHELD_SECONDARY", None)
         if host["configuration"].get("gba_link") != spec:
             raise ValueError("The handheld runtime differs from the selected title")
         if 'gcmb' in spec:
@@ -339,6 +340,13 @@ def prepare_handhelds(host: dict, disc: Path, profile: Path, env: dict, work: Pa
             header, total = image.read(0x440), disc.stat().st_size
             client = read_client(image, header, total, spec)
             program = program_image(client, spec, image, header, total)
+            if 'secondary' in spec.get('gcmb', {}):
+                from gba_client import secondary_download
+                second = secondary_download(image, header, total, spec, len(program))
+                secondary = profile / "handheld-secondary.bin"
+                if not secondary.is_file() or secondary.read_bytes() != second:
+                    secondary.write_bytes(second)
+                env["GCNLLR_HANDHELD_SECONDARY"] = str(secondary)
         if spec.get("cartridge"):
             import gba_client
             env["GCNLLR_READER_PYTHON"] = sys.executable

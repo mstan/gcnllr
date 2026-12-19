@@ -515,6 +515,13 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
     configure.append('-DGCNLLR_GBA_LINK='+('ON' if gba_link else 'OFF'))
     if gba_link:
+        gcmb = gba_link.get('gcmb', {})
+        # Clear both cached values when an existing build returns to one download.
+        code, offset = '', ''
+        if 'secondary' in gcmb:
+            code = str(int.from_bytes(gcmb['console_code'].encode('ascii'), 'little'))
+            offset = str(gcmb['offset'])
+        configure.extend(['-DGCNLLR_GBA_LINK_CODE='+code, '-DGCNLLR_GBA_STREAM_OFFSET='+offset])
         camera = gba_link.get("camera_backgrounds", [])
         if not isinstance(camera, list) or any(type(bg) is not int or not 0 <= bg <= 3 for bg in camera):
             raise ValueError("Invalid handheld camera backgrounds")

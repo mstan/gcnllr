@@ -69,6 +69,11 @@ yaw to a Z-up actor basis without moving its origin.
 
 ## Linked handhelds
 
+Set `application.handheld_scale` to an integer from 1 to 4 and
+`application.handheld_interpolation` to a boolean for the initial linked
+display settings. They default to 2 and true. A fresh profile can start at
+native resolution and cadence with 1 and false. Saved choices take precedence.
+
 For titles with `build.gba_link`, set `application.handheld_widescreen` to
 `true` to expose an independent Handheld widescreen mod. When both are
 supported the console control is named Main screen widescreen. Each mod

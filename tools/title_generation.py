@@ -139,7 +139,8 @@ def prepare_handheld(image, header, total, spec, work):
     else:
         with path.open("xb") as out:
             out.write(client)
-    image = program_image(client, spec, image, header, total)
+    disc = image
+    image = program_image(client, spec, disc, header, total)
     base = 0x08000000 if spec.get("cartridge") else 0x02000000
     rows = []
     entries = dict(spec.get("entries", {}))
@@ -199,11 +200,14 @@ def prepare_handheld(image, header, total, spec, work):
                 config += f'[[extra_func]]\naddr = {runtime+offset}\nmode = "arm"\n'
         outputs.append(('cartridge.toml', config.encode()))
     if 'gcmb' in spec:
-        from gba_client import game_image, gcmb_image
-        alt, _, variant = game_image(os.environ.get('GCNLLR_GBA_ROM', ''), spec['gcmb'])
-        if not variant.get('client_offset'):
-            raise ValueError("Set GCNLLR_GBA_ROM to an original GBA game with the alternate link client.")
-        alt = gcmb_image(alt, spec['gcmb'], variant['client_offset'])
+        from gba_client import game_image, gcmb_image, secondary_download
+        if 'secondary' in spec['gcmb']:
+            alt = secondary_download(disc, header, total, spec, len(image))
+        else:
+            alt, _, variant = game_image(os.environ.get('GCNLLR_GBA_ROM', ''), spec['gcmb'])
+            if not variant.get('client_offset'):
+                raise ValueError("Set GCNLLR_GBA_ROM to an original GBA game with the alternate link client.")
+            alt = gcmb_image(alt, spec['gcmb'], variant['client_offset'])
         # Link clients install IRQ handlers and frame callbacks indirectly.
         def seeds(body):
             targets = {0x020000c0: 'arm', 0x02000104: 'arm'}
