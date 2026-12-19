@@ -367,8 +367,10 @@ It is host-only observation: guest execution is identical with it on or off.
   preparation session. It copies slot A into volatile memory. Pause outside
   draw scopes and use the development `save_state` command with a file path.
   The file contains guest registers and memory, GX register and framebuffer
-  state, audio and private card state. Use the same build, disc and rendering
-  configuration. Live stack replacement and linked sessions are unsupported.
+  state, audio and private card state. Use the same build and disc. Internal
+  resolution and widescreen may change between capture and Play. The renderer
+  maps the saved color and depth together onto the selected raster grid before
+  the next draw. Live stack replacement and linked sessions are unsupported.
 - A separate offline replay tool may set the gameplay case's
   `prepare.replay_checkpoint` to `{"directory":"<absolute replay folder>","field":4200}`.
   Keep session.replay, session.replay.state and disc.sha256 together outside
