@@ -1059,6 +1059,27 @@ bool dr_native_wait_frame_slot(DrNativeCpu* native,u32 pc,u32 ready_queue,
 bool dr_native_yield_wait(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending_slots,const u32* sdk) {
     return frame_wait_impl(native,pc,ready_queue,pending_slots,0,0,sdk);
 }
+
+/* At an SDK yield entry in a declared idle loop, advance only to the
+ * first real device event. The original yield and the caller's checks
+ * still run, including any GPU recovery or application timeout. */
+void dr_native_idle_yield(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 caller) {
+    GcnNativeMachine* m=native->host;
+    const u32 offset=caller-GC_RAM_BASE;
+    if((offset&3u) || offset>=m->cpu->ram_size || !m->function_entries[offset/4u] ||
+       !frame_wait_safe(native,ready_queue,false))return;
+    function_clock_commit(m,NATIVE_TIME_SERVICE);
+    if(m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts))
+        return;
+    const u64 delta=machine_device_deadline(m);
+    if(!delta || delta==UINT64_MAX)return;
+    ++m->function_waits;
+    ++m->frame_wait_count;
+    GCN_DEV(++m->dev_frame_slot_waits);
+    m->frame_wait_cycles+=delta;
+    function_advance_time(m,delta);
+    function_service(native,pc);
+}
 #undef FRAME_WAIT
 
 static void function_limit_deadline(GcnNativeMachine* m, DrNativeCpu* native) {
