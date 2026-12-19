@@ -1391,6 +1391,28 @@ static bool function_can_enter(GcnNativeMachine* m) {
     return function_native_at(m,m->cpu->pc,NULL)!=NULL;
 }
 
+#ifdef GCNLLR_GAME_STATE
+/* A fresh process has no dispatch entries for OSLink calls that ran before
+ * the snapshot. The restored SDK list supplies candidate headers only. Use
+ * the normal live section and instruction checks before publishing each
+ * module. Unrecognized or changed code retains counted fallback. */
+static void function_restore_rels(GcnNativeMachine* m) {
+    const u8* head=function_ram(m,0x30C8u,4);
+    u32 header=head ? dr_native_read_be(head,4) : 0;
+    u32 previous=0;
+    for(u32 visited=0;header && visited<1024u;++visited) {
+        if((header&3u) || header<GC_RAM_BASE)break;
+        const u8* module=function_ram(m,header-GC_RAM_BASE,12);
+        if(!module || dr_native_read_be(module+8,4)!=previous)break;
+        const u32 next=dr_native_read_be(module+4,4);
+        if(!gcn_native_rel_linked(m->function_rels,header,function_publish_rel,m))
+            fprintf(stderr,"[system-function-native-rel] snapshot binding rejected header=%08X\n",header);
+        previous=header;
+        header=next;
+    }
+}
+#endif
+
 static bool function_cpu_run(GcnNativeMachine* m) {
     if(!m->function_entries) {
     const u32 base=0x80000000u;
@@ -1477,6 +1499,9 @@ static bool function_cpu_run(GcnNativeMachine* m) {
     if(gcn_netplay_active(&m->netplay))m->function_cpu.observe_entry=function_observe_entry;
 #endif
     if(m->session_tick_p)m->function_cpu.observe_entry=function_observe_entry;
+#ifdef GCNLLR_GAME_STATE
+    if(m->restore_function_rels && m->function_rels)function_restore_rels(m);
+#endif
     m->function_code_dirty=true;
     }
     m->function_cpu.work=m->function_work;

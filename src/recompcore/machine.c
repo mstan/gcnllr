@@ -131,6 +131,9 @@ typedef struct GcnNativeMachine {
     DrNativeCpu function_cpu;
     GcnNativeAddressSpace function_memory;
     GcnNativeRel* function_rels;
+#ifdef GCNLLR_GAME_STATE
+    bool restore_function_rels;
+#endif
     const GcnNativeRelSection* function_rel_sections;
     DrNativeFunction* function_entries;
     struct GcnNativeInterruptFrame* function_interrupt;
@@ -1350,6 +1353,9 @@ static bool machine_load_checkpoint(GcnNativeMachine* m,const GcnllrNativeGxChec
                                     const char* path,bool fresh) {
     session_intervention("checkpoint load");
     if(!gcn_machine_checkpoint_load_file(m,renderer,m->checkpoint_build,path,fresh))return false;
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    m->restore_function_rels=fresh;
+#endif
     m->controller_overrides=0;
     apply_host_pads(m);
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
