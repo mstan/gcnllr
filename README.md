@@ -1,17 +1,80 @@
 # gcnllr
 
-> [!WARNING]
-> **Early preview — playtesters wanted**
->
-> These games boot and appear to run well, but haven’t been tested from start to finish.
->
-> We’re sharing the source to show what gcnllr can do and find early playtesters. Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
+gcnllr is a GameCube recompiler. It turns each supported game into a native
+PC app, with a shared launcher and runtime across all twelve projects.
 
-[**Watch all 12 games in 21:9**](https://1379.tech/content/media/2026/12/gcnllr-gamecube-preview-3328c6fbda.mp4) · 1 min 39 sec · Includes four linked GBA screens, LAN play and multiplayer.
+[**Watch all 12 games in 21:9 on YouTube**](https://youtu.be/uAEtUXGulQ0) · [GBA link cable](#game-boy-advance-link-cable) · [Local LAN](#local-lan-and-virtual-broadband-adapters) · [Games](#pick-a-game) · [Build a title](#building-a-title)
+
+## Game Boy Advance link cable
+
+In [Four Swords Adventures](https://github.com/mstan/FourSwordsAdventuresRecomp),
+all four players share the overworld. Walk into a cave and your Link moves to
+your own Game Boy Advance (GBA) screen while everyone else can keep playing
+outside. Resize each of the five windows independently.
+
+![Four players at Lake Hylia with the shared overworld and all four GBA screens visible](docs/preview/four-swords-link.jpg)
+
+The GameCube disc contains the program that the original game sends down
+the link cable. [gbarecomp](https://github.com/mstan/gbarecomp) statically
+recompiles its ARM code while gcnllr handles the GameCube’s PowerPC code.
+A virtual link cable connects the two native programs. Four Swords can run
+up to four handhelds without a separate GBA cartridge.
+
+| [The Wind Waker](https://github.com/mstan/windwakerrecomp#tingle-tuner) | [Mega Man X: Command Mission](https://github.com/mstan/MegamanXCommandMissionGCNRecomp) |
+|:---|:---|
+| ![The Tingle Tuner map beside Link on Outset Island](docs/preview/tingle-tuner.jpg) | ![The linked Treasure Radar alongside the main game](docs/preview/treasure-radar.jpg) |
+| Set Player 2 to **Game Boy Advance** and call Tingle. A second player can follow Link on the Tingle Tuner map. | After Chapter 3, choose **Treasure Radar** in the camp menu to track hidden items on the handheld. |
+
+[Pokémon Colosseum](https://github.com/mstan/PokemonColosseumGCNRecomp)
+can bring your own party into battle. Supply a supported GBA Pokémon game
+and save for each linked player.
+
+![Pokémon Colosseum with linked Game Boy Advance screens](docs/preview/colosseum-link.jpg)
+
+[Pokémon Channel](https://github.com/mstan/PokemonChannelGCNRecomp#e-reader)
+uses the same link for the **e-Reader**. Set Player 2 to **e-Reader** to
+bring scanned cards into Smeargle Paint.
+
+## Local LAN and virtual Broadband Adapters
+
+[Mario Kart: Double Dash!!](https://github.com/mstan/MarioKartDoubleDashRecomp#local-lan)
+links two GameCubes on one PC for up to eight players. Each window has its
+own controllers, monitor and audio settings. Here’s one seven-player race
+from both sides of the link.
+
+| GameCube 1 · Four drivers | GameCube 2 · Three drivers |
+|:---:|:---:|
+| ![Four drivers sharing the first window](docs/preview/lan-four.png) | ![Three drivers and one unused view in the second window](docs/preview/lan-three.png) |
+
+1. Turn on **Mods → Local LAN**. Assign different controllers to **P1** and **P5** first, one for each console.
+2. Hover over **GameCubes** to see the port assignments. Add the other players and choose a monitor and audio output for each window.
+3. Press **Play**. Wait for LAN Mode to find both consoles, then press **Start** and choose **Start Game**.
+
+![Both GameCubes at the Double Dash LAN Mode menu](docs/screenshots/double-dash-lan.png)
+
+<details>
+<summary>How the virtual Broadband Adapters work</summary>
+
+Development builds also offer three to eight consoles for testing.
+
+The shared runtime gives each console a virtual EXI Broadband Adapter, a
+distinct network identity and its own memory card files. It passes packets
+over a direct cable for two consoles or a virtual hub for larger groups.
+All consoles exchange packets at video field boundaries. The game handles
+discovery and racing. The link stays on the PC and needs no physical
+adapter, network driver or external server.
+
+Titles declare the `title.local-lan` mod and supply their own menu hooks.
+The optional `application.lan_karts` limit enables split-screen and Co-op
+layouts. Set `application.lan_public_consoles` to limit the console counts
+offered in player builds while keeping larger layouts available for development.
+The shared engine and recomp-ui handle port mapping, output routing and
+session startup. With the mod off, the ordinary single
+console starts without an adapter.
+
+</details>
 
 ## Pick a game
-
-Choose a game you know well and tell us how far you get. If something goes wrong, share the build, the last place you saved and the steps that led to the problem in [RAID](https://discord.gg/Ad9BwSzctP).
 
 | [The Legend of Zelda: The Wind Waker](https://github.com/mstan/windwakerrecomp) | [Luigi’s Mansion](https://github.com/mstan/LuigisMansionRecomp) |
 |:---:|:---:|
@@ -76,31 +139,6 @@ This lets Play accept scrubbed images and converted ISOs with different padding
 when the layout and all game data still match. A different revision, missing
 file or repacked file table fails validation. Netplay and recordings retain
 the exact mounted image hash.
-
-## Local LAN and virtual Broadband Adapters
-
-In **Mario Kart: Double Dash!!**, turn on **Mods → Local LAN** to link
-two GameCubes on one PC for up to eight players. Assign P1 and P5 first.
-Hover over **GameCubes** for port assignments. The launcher lists missing
-controllers before Play. Choose a monitor and audio output for each window.
-Development builds also offer three to eight consoles for testing.
-
-![Two local GameCube windows at the Double Dash LAN menu](docs/screenshots/double-dash-lan.png)
-
-The shared runtime gives each console a virtual EXI Broadband Adapter, a
-distinct network identity and its own memory card files. It passes packets
-over a direct cable for two consoles or a virtual hub for larger groups.
-All consoles exchange packets at video field boundaries. The game handles
-discovery and racing. The link stays on the PC and needs no physical
-adapter, network driver or external server.
-
-Titles declare the `title.local-lan` mod and supply their own menu hooks.
-The optional `application.lan_karts` limit enables split-screen and Co-op
-layouts. Set `application.lan_public_consoles` to limit the console counts
-offered in player builds while keeping larger layouts available for development.
-The shared engine and recomp-ui handle port mapping, output routing and
-session startup. With the mod off, the ordinary single
-console starts without an adapter.
 
 ## Building a title
 
