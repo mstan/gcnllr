@@ -7,6 +7,8 @@
 >
 > We’re sharing the source to show what gcnllr can do and find early playtesters. Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
 
+[**Watch all 12 games in 21:9**](https://1379.tech/content/media/2026/12/gcnllr-gamecube-preview-eceafa17a0.mp4) · 1 min 39 sec · Includes four linked GBA screens, LAN play and multiplayer.
+
 ## Pick a game
 
 Choose a game you know well and tell us how far you get. If something goes wrong, share the build, the last place you saved and the steps that led to the problem in [RAID](https://discord.gg/Ad9BwSzctP).
