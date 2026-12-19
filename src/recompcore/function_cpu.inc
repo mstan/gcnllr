@@ -987,7 +987,7 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
  * the original SDK scheduling path. Only an idle main thread advances time
  * straight to the next real device event or the existing abort deadline. */
 #define FRAME_WAIT(outcome,value) (++m->frame_wait[GCN_FRAME_WAIT_##outcome],(value))
-static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop) {
+static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop,bool sdk_yield) {
     GcnNativeMachine* m=native->host;
     if(m->function_interrupt)return FRAME_WAIT(BAIL_INTERRUPT,false);
     if(!(m->cpu->msr&PPC_MSR_EE))
@@ -998,7 +998,20 @@ static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop) {
        dr_native_read_be(context,4)!=dr_native_read_be(thread,4))
         return FRAME_WAIT(BAIL_NOT_THREAD,false);
     const u8* queue=dr_native_mem1(native,queue_addr,4);
-    if(!queue || dr_native_read_be(queue,4))
+    if(!queue)return FRAME_WAIT(BAIL_GUARD,false);
+    const u32 ready=dr_native_read_be(queue,4);
+    if(sdk_yield) {
+        /* SelectThread appends the running OSThread to its priority FIFO,
+         * then takes the head at the highest set bit. A strictly lower
+         * priority cannot run on this yield. Equal priority can. */
+        const u8* current=dr_native_mem1(native,dr_native_read_be(thread,4),0x2d4u);
+        if(!current || dr_native_read_be(current+0x2c8,2)!=2 ||
+           dr_native_read_be(current+0x2cc,4)!=0)return FRAME_WAIT(BAIL_NOT_THREAD,false);
+        const u32 priority=dr_native_read_be(current+0x2d0,4);
+        if(priority>=32)return FRAME_WAIT(BAIL_GUARD,false);
+        if(ready<(0x80000000u>>priority))return true;
+    }
+    if(ready)
         return loop ? FRAME_WAIT(LOOP_READY_QUEUE,false) : FRAME_WAIT(BAIL_READY_QUEUE,false);
     return true;
 }
@@ -1016,7 +1029,7 @@ static bool frame_wait_entries(GcnNativeMachine* m,const u32* sdk) {
 static bool frame_wait_impl(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending_slots,
                             u32 aborted,u64 started,const u32* sdk) {
     GcnNativeMachine* m=native->host;
-    if(!frame_wait_safe(native,ready_queue,false))return false;
+    if(!frame_wait_safe(native,ready_queue,false,false))return false;
     if(!frame_wait_entries(m,sdk) || !dr_native_mem1(native,pending_slots,4))
         return FRAME_WAIT(BAIL_GUARD,false);
     u64 abort_ticks=0;
@@ -1032,7 +1045,7 @@ static bool frame_wait_impl(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pendi
     for(;;) {
         function_service(native,pc);
         if(native->resume)return FRAME_WAIT(DONE_RESUME,true);
-        if(!frame_wait_safe(native,ready_queue,true))return false;
+        if(!frame_wait_safe(native,ready_queue,true,false))return false;
         const u8* pending=dr_native_mem1(native,pending_slots,4);
         const u8* stop=aborted ? dr_native_mem1(native,aborted,1) : NULL;
         if(!pending || (aborted && !stop) || !frame_wait_entries(m,sdk))
@@ -1067,7 +1080,7 @@ void dr_native_idle_yield(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 caller)
     GcnNativeMachine* m=native->host;
     const u32 offset=caller-GC_RAM_BASE;
     if((offset&3u) || offset>=m->cpu->ram_size || !m->function_entries[offset/4u] ||
-       !frame_wait_safe(native,ready_queue,false))return;
+       !frame_wait_safe(native,ready_queue,false,true))return;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
     if(m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts))
         return;
