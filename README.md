@@ -104,6 +104,8 @@ console starts without an adapter.
 
 ## Building a title
 
+[Download the Windows x64 compiler](https://github.com/mstan/gcnllr/releases/download/v0.1.0-preview.1/gcnllr-compiler-Windows-x64.zip) to generate C from a GameCube DOL. Run `.\dolrecomp.exe --help` in PowerShell for options. To build a playable game, use the title project and the steps below.
+
 Yaz0-compressed RELs, linked client archives, LZ10 expansion and VPK0 reader downloads use the pinned
 [compression core](https://github.com/RetroPortingToolKit/recomp-compression-core).
 Install stable Rust and Cargo on the build host and initialize submodules
