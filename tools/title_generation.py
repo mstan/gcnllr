@@ -113,6 +113,15 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
     # Some discs carry multiple builds of one module. The title identifies
     # the variants the retail loader leaves unused and their active sibling.
     build=PROFILE.get('build',{})
+    # The extension alone does not identify an SDK module. Keep other
+    # formats in the mounted disc and its content digest, outside SDK AOT.
+    non_sdk = build.get('non_sdk_rel_files', {})
+    if not isinstance(non_sdk, dict) or any(
+            not re.fullmatch(r'[A-Za-z0-9_]+\.rel', name) or
+            not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha)
+            for name, sha in non_sdk.items()):
+        raise ValueError('Expected non-SDK REL filenames and SHA-256 digests')
+    seen_non_sdk = set()
     variants=build.get('rel_alternates',{})
     if not isinstance(variants,dict) or any(not isinstance(name,str) or
             not re.fullmatch(r'[A-Za-z0-9_]+\.rel',name)
@@ -153,6 +162,11 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
         payload = image.read(size)
         if len(payload) != size:
             raise ValueError(f"Incomplete retail REL: {name}")
+        if name in non_sdk:
+            if name in seen_non_sdk or hashlib.sha256(payload).hexdigest() != non_sdk[name]:
+                raise ValueError('Duplicate or changed non-SDK REL: ' + name)
+            seen_non_sdk.add(name)
+            continue
         try:
             if name in archives:
                 if name in found_archives:raise ValueError('Ambiguous REL archive: '+name)
@@ -164,6 +178,8 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
         except ValueError as error:
             raise ValueError(f"Invalid retail REL {name}: {error}") from error
     if found_archives!=archives:raise ValueError('Missing declared retail REL archive')
+    if seen_non_sdk != non_sdk.keys():
+        raise ValueError('Missing declared non-SDK REL file')
     for alternate,active in variants.items():
         if active not in modules or alternate_ids.get(alternate)!=struct.unpack_from('>I',modules[active])[0]:
             raise ValueError('Missing or mismatched alternate REL: '+alternate)
