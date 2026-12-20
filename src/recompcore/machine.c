@@ -2467,6 +2467,7 @@ int main(int argc, char** argv) {
         // This executable owns provider selection; the shared graphics library
         // is deliberately compiled without a native-renderer selection macro.
         gcnllr_native_gx_set_hitch_sink(gcn_hitch_record,gcn_hitch_count);
+        machine.graphics.ui_transform=gcnllr_native_gx_ui_transform;
 #endif
         if (!gcn_native_graphics_start(&machine.graphics,gcnllr_native_gx_get_api(GCNLLR_NATIVE_GX_ABI),data,cache,hidden)) {
             fprintf(stderr,"[system-native] native renderer initialization failed\n");

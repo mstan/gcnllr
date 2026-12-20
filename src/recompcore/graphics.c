@@ -374,7 +374,36 @@ static bool submit_batch(GcnNativeGraphics* g) {
 #endif
     g->batch_size=0;return true;
 }
+/* A CP breakpoint holds commands in guest RAM, sometimes for most of a
+ * frame. Flush the batch before changing the view, at the consumer's
+ * position. Never advance a breakpoint or insert markers in guest RAM. */
+static bool apply_ui_change(GcnNativeGraphics* g,const GcnUiFifoChange* change) {
+    return (submit_batch(g) && g->ui_transform &&
+            g->ui_transform(change->scale,1.f,change->anchor,0.f)) || fail(g);
+}
+bool gcn_native_graphics_ui_view(GcnNativeGraphics* g,float scale,float anchor) {
+    if(!gcn_native_graphics_flush_gather(g))return false;
+    GcnUiFifo* q=&g->ui_fifo;
+    const u32 pending=gcn_cp_fifo_rw_distance(&g->cp);
+    const GcnUiFifoChange change={q->consumed+pending,scale,anchor};
+    if(!pending)return apply_ui_change(g,&change);
+    if(pending%GCN_CP_GATHER_PIPE_SIZE)return fail(g);
+    const u32 end=q->first+q->count;
+    if(q->count) {
+        GcnUiFifoChange* last=&q->changes[(end-1)%GCN_UI_FIFO_CAPACITY];
+        if(last->position==change.position) {
+            /* No commands were submitted between these two scopes. */
+            *last=change;
+            return true;
+        }
+    }
+    if(q->count==GCN_UI_FIFO_CAPACITY)return fail(g);
+    q->changes[end%GCN_UI_FIFO_CAPACITY]=change;
+    ++q->count;
+    return true;
+}
 static bool consume(GcnNativeGraphics* g) {
+    GcnUiFifo* q=&g->ui_fifo;
     while (g->cp.gp_read_enable && gcn_cp_fifo_rw_distance(&g->cp)>=32 &&
            !gcn_cp_at_breakpoint(&g->cp)) {
         const u32 offset=gcn_cp_fifo_read_pointer(&g->cp)&0x1FFFFFFFu;
@@ -384,6 +413,18 @@ static bool consume(GcnNativeGraphics* g) {
         if (g->batch_size==sizeof(g->batch) && !submit_batch(g)) return false;
         memcpy(g->batch+g->batch_size,g->cpu->ram+offset,32);g->batch_size+=32;
         gcn_cp_gpu_consume_chunk(&g->cp);
+        if(q->count) {
+            q->consumed+=GCN_CP_GATHER_PIPE_SIZE;
+            const GcnUiFifoChange* next=&q->changes[q->first];
+            if(q->consumed==next->position) {
+                if(!apply_ui_change(g,next))return false;
+                q->first=(q->first+1)%GCN_UI_FIFO_CAPACITY;
+                if(!--q->count) {
+                    q->first=0;
+                    q->consumed=0;
+                }
+            }
+        }
     }
     return true;
 }
@@ -660,7 +701,19 @@ bool gcn_native_graphics_write(GcnNativeGraphics* g,u32 address,u8 size,u64 valu
 #if GCNLLR_GX_ONE_COPY
             const bool armed=g->cp.bp_enable,stopped=gcn_cp_at_breakpoint(&g->cp);
 #endif
+            const u32 distance=gcn_cp_fifo_rw_distance(&g->cp);
+            const u32 reader=gcn_cp_fifo_read_pointer(&g->cp);
             gcn_cp_write(&g->cp,g->cpu,address,(u32)value,size);
+            /* Reprogramming the read cursor or discarding queued bytes
+             * invalidates their positions. Retain the producer's last view. */
+            GcnUiFifo* q=&g->ui_fifo;
+            if(q->count && (reader!=gcn_cp_fifo_read_pointer(&g->cp) ||
+                            distance!=gcn_cp_fifo_rw_distance(&g->cp))) {
+                const u32 last=(q->first+q->count-1)%GCN_UI_FIFO_CAPACITY;
+                if(!apply_ui_change(g,&q->changes[last]))return true;
+                q->first=q->count=0;
+                q->consumed=0;
+            }
 #if GCNLLR_GX_ONE_COPY
             g->cp_breakpoint_arms+=!armed && g->cp.bp_enable;
             g->cp_control_stops+=!stopped && gcn_cp_at_breakpoint(&g->cp);

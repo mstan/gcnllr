@@ -616,8 +616,7 @@ static void function_ui_view(DrNativeCpu* native,float scale,float anchor) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
     GcnNativeMachine* m=native->host;
     if(m->ui_view_scale==scale && m->ui_view_anchor==anchor)return;
-    if(!gcn_native_graphics_flush_gather(&m->graphics) ||
-       !gcnllr_native_gx_ui_transform(scale,1.f,anchor,0.f)) {
+    if(!gcn_native_graphics_ui_view(&m->graphics,scale,anchor)) {
         m->failed=true;function_leave(m);
     }
     m->ui_view_scale=scale;m->ui_view_anchor=anchor;

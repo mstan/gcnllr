@@ -3,6 +3,8 @@
  * host output and frame timing instrumentation remain with the live machine.
  * The full checkpoint owner pairs this with the renderer checkpoint.
  */
+#include <math.h>
+
 typedef struct GcnCoreCheckpoint {
     u8 cpu_registers[offsetof(CPUState,external_read)];
     u64 cycles,dispatch_cycles,scheduler_cursor,domains_cursor[4],domains_due[4];
@@ -145,6 +147,7 @@ static bool gcn_core_checkpoint_restore(GcnNativeMachine* m,const GcnCoreCheckpo
 typedef struct GcnGraphicsCheckpoint {
     u8 cp[offsetof(GcnCp,irq)],pe[offsetof(GcnPe,irq)];
     u8 gather[sizeof(((GcnNativeGraphics*)0)->gather)];
+    GcnUiFifo ui_fifo;
     u32 gather_size;
     u64 elapsed,xfb_generation;
     void* renderer;
@@ -192,6 +195,7 @@ static GcnMachineCheckpoint* gcn_machine_checkpoint_capture(GcnNativeMachine* m,
     const u8* prefix=g->direct_gather ? g->direct_fifo.storage+g->direct_fifo.cursor : g->gather;
     memcpy(graphics->gather,prefix,g->gather_size);
     graphics->gather_size=g->gather_size;
+    graphics->ui_fifo=g->ui_fifo;
     graphics->elapsed=g->elapsed;
     graphics->xfb_generation=g->xfb_generation;
     return state;
@@ -201,6 +205,22 @@ static bool gcn_machine_checkpoint_apply(GcnNativeMachine* m,const GcnllrNativeG
                                          const GcnMachineCheckpoint* state) {
     GcnNativeGraphics* g=&m->graphics;
     const GcnGraphicsCheckpoint* graphics=&state->graphics;
+    const GcnUiFifo* q=&graphics->ui_fifo;
+    if(q->first>=GCN_UI_FIFO_CAPACITY || q->count>GCN_UI_FIFO_CAPACITY ||
+       (!q->count && q->consumed) ||
+       (q->count && !g->ui_transform))return false;
+    if(q->count) {
+        GcnCp cp={0};
+        memcpy(&cp,graphics->cp,sizeof(graphics->cp));
+        u64 previous=q->consumed;
+        for(u32 i=0;i<q->count;++i) {
+            const GcnUiFifoChange* change=&q->changes[(q->first+i)%GCN_UI_FIFO_CAPACITY];
+            if(change->position<=previous || change->position-q->consumed>gcn_cp_fifo_rw_distance(&cp) ||
+               (change->position-q->consumed)%GCN_CP_GATHER_PIPE_SIZE ||
+               !isfinite(change->scale) || change->scale<=0.f || !isfinite(change->anchor))return false;
+            previous=change->position;
+        }
+    }
     if(graphics->gather_size>sizeof(g->gather) ||
        !gcn_core_checkpoint_restore(m,state->core) ||
        !renderer->restore(graphics->renderer,graphics->renderer_size))return false;
@@ -211,6 +231,7 @@ static bool gcn_machine_checkpoint_apply(GcnNativeMachine* m,const GcnllrNativeG
     g->direct_gather=false;
     memcpy(g->gather,graphics->gather,graphics->gather_size);
     g->gather_size=graphics->gather_size;
+    g->ui_fifo=graphics->ui_fifo;
     g->elapsed=graphics->elapsed;
     g->xfb_generation=graphics->xfb_generation;
     g->presented_generation=UINT64_MAX;

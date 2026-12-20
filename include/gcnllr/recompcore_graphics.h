@@ -14,6 +14,18 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Positions are relative to bytes consumed since the first queued change.
+ * A FIFO wrap must not reorder a later view ahead of earlier draws. */
+enum { GCN_UI_FIFO_CAPACITY = 512 };
+typedef struct GcnUiFifoChange {
+    u64 position;
+    float scale,anchor;
+} GcnUiFifoChange;
+typedef struct GcnUiFifo {
+    u64 consumed;
+    u32 first,count;
+    GcnUiFifoChange changes[GCN_UI_FIFO_CAPACITY];
+} GcnUiFifo;
 typedef struct GcnNativeGraphics {
     CPUState* cpu;
     u32* pi;
@@ -37,6 +49,8 @@ typedef struct GcnNativeGraphics {
     void* written_user;
     u8 gather[32], batch[16384];
     u32 gather_size,batch_size;
+    GcnUiFifo ui_fifo;
+    int (*ui_transform)(float,float,float,float);
     GcnGxFifoOwner direct_fifo;
     bool direct_gather,publication_pending;
     u64 direct_bytes,direct_observed_blocks,direct_reclaimed_blocks,direct_rebinds;
@@ -77,6 +91,7 @@ bool gcn_native_graphics_finish_word(GcnNativeGraphics*,u32,u32);
 #endif
 bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
+bool gcn_native_graphics_ui_view(GcnNativeGraphics*,float scale,float anchor);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
 /* Retrace-boundary GX service: submit consumed FIFO bytes and publish completed
