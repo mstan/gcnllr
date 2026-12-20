@@ -94,6 +94,8 @@ static bool read_pcm(void* user,uint32_t address,uint8_t* data,uint32_t size) {
        !prepare(a,at,size,false))return fail(a);
     memcpy(data,c->mem1+at,size);
     if(!bluewake_audio_dma_rl_to_lr(data,size))return fail(a);
+    if(a->config.stream && !a->config.stream(a->config.disc,0,a->ai.control,a->ai.volume,
+            a->dma.sample_rate,true,data,size/4u))return fail(a);
     a->stats.pcm_frames+=size/4u;return true;
 }
 uint64_t gcn_native_audio_cycles(const GcnNativeAudio* a) {
@@ -106,7 +108,11 @@ bool gcn_native_audio_advance(GcnNativeAudio* a,uint64_t cycles) {
         if(step>UINT32_MAX)step=UINT32_MAX;
         const bool pcm_due=step>=dma_deadline(a);
         a->stats.cpu_cycles+=step;a->owed+=step;
+        const uint32_t counter=a->ai.counter;
         gcn_native_ai_advance(&a->ai,(uint32_t)step);
+        if(a->ai.counter!=counter && a->config.stream &&
+           !a->config.stream(a->config.disc,a->ai.counter-counter,a->ai.control,a->ai.volume,
+              a->dma.sample_rate,(a->dma.control&DOL_AUDIO_DMA_ENABLE)!=0,NULL,0))return fail(a);
         if(a->aram_active) {
             if(step>=a->aram_left) {a->aram_active=false;a->aram_left=0;a->aram_irq=true;}
             else a->aram_left-=step;

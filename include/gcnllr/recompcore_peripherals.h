@@ -27,6 +27,12 @@ typedef struct GcnSiSpacing {
     u32 bins[GCN_SI_SPACING_KINDS][GCN_SI_SPACING_BINS];
 } GcnSiSpacing;
 
+typedef struct GcnDiscStream {
+    u32 start, length, next_start, next_length, position;
+    u32 playing, stop_at_end, sample, phase, queued;
+    int32_t history[2][2], previous[2], pcm[16][2];
+} GcnDiscStream;
+
 typedef struct GcnNativePeripherals {
     DolDi di;
     GcnSi si;
@@ -47,6 +53,9 @@ typedef struct GcnNativePeripherals {
     u32 drive_error;
     u8 drive_state;
     bool streaming_enabled;
+    GcnDiscStream stream;
+    u32 cache_start,cache_size;
+    u8 stream_cache[32768];
     GcnNativeDiscRead read;
     void* written_user;
     void (*written)(void*,u32 address,u32 size);
@@ -61,10 +70,12 @@ typedef struct GcnNativePeripheralsState {
     u32 next_poll_halfline,drive_error;
     u64 disc_size;
     u8 drive_state,streaming_enabled,disc_present;
+    GcnDiscStream stream;
     GcnNativeDiscRead read;
 } GcnNativePeripheralsState;
 void gcn_native_peripherals_capture(const GcnNativePeripherals*,GcnNativePeripheralsState*);
 bool gcn_native_peripherals_restore(GcnNativePeripherals*,const GcnNativePeripheralsState*);
+bool gcn_disc_audio(void*,u32 ticks,u32 control,u32 volume,u32 rate,bool dma,u8* bytes,u32 frames);
 void gcn_native_peripherals_init(GcnNativePeripherals*);
 bool gcn_native_peripherals_resident(GcnNativePeripherals*,const GcnDiscSpan*,size_t,
                                      bool (*eligible)(void*),void* user);

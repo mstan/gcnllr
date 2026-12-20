@@ -39,7 +39,9 @@ static inline void gcn_card_format_blank(uint8_t* data, unsigned blocks, unsigne
     memcpy(data, serial, 12);
     for (unsigned i = 0; i < 8; ++i)
         data[12 + i] = (uint8_t)(ticks >> (56 - 8 * i));
-    gcn_card_store_word(data + 0x20, slot);
+    /* A single-device card has device ID zero, whichever EXI port owns it. */
+    (void)slot;
+    gcn_card_store_word(data + 0x20, 0);
     gcn_card_store_word(data + 0x22, blocks / 16);
     gcn_card_seal(data, 0x1fc, data + 0x1fc);
 

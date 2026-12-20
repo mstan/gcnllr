@@ -186,6 +186,8 @@ static void dma_after(GcnNativePeripherals* p,DolDiCommand* command, u32 size) {
     dol_guest_memory_dirty_mark(command->dma_address,size);
     if(p->written)p->written(p->written_user,command->dma_address,size);
 }
+#include "disc_audio.inc"
+
 static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
     GcnNativePeripherals* p=user;
     static u32 reported;
@@ -215,6 +217,7 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         p->drive_error=0x00023A00u; /* medium not present; state is separate */
         return DOL_DI_COMMAND_ERROR;
     }
+    if(opcode==0xE1 || opcode==0xE2)return disc_stream_command(p,command);
     if(opcode==0xE4) { /* AudioBufferConfig: valid between spinup/ID and data reads. */
         if(command->dma || command->write || !can_read(p))return DOL_DI_COMMAND_ERROR;
         if(p->drive_state==DRIVE_READY){p->drive_error=0x52402;return DOL_DI_COMMAND_ERROR;}
@@ -367,6 +370,7 @@ void gcn_native_peripherals_reset_drive(GcnNativePeripherals* p,bool spinup) {
     p->drive_state=!p->disc ? DRIVE_COVER_OPEN:spinup ? DRIVE_ID_NOT_READ:DRIVE_CHANGED;
     p->drive_error=0;
     p->streaming_enabled=false;
+    memset(&p->stream,0,sizeof(p->stream));p->cache_size=0;
 }
 bool gcn_native_peripherals_mount(GcnNativePeripherals* p, const char* path) {
     FILE* file=fopen(path,"rb");
@@ -528,6 +532,7 @@ void gcn_native_peripherals_capture(const GcnNativePeripherals* p,GcnNativePerip
     state->next_poll_halfline=p->si.next_poll_halfline;
     state->drive_error=p->drive_error;state->drive_state=p->drive_state;
     state->streaming_enabled=p->streaming_enabled;
+    state->stream=p->stream;
     state->disc_present=p->disc!=NULL;state->disc_size=p->disc_size;
     state->read=p->read;
 }
@@ -535,7 +540,7 @@ void gcn_native_peripherals_capture(const GcnNativePeripherals* p,GcnNativePerip
 bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePeripheralsState* state) {
     if(!p || !state || state->drive_state>DRIVE_ID_NOT_READ ||
        (state->drive_state>DRIVE_CHANGED && state->drive_state<DRIVE_MOTOR_STOPPED) ||
-       state->streaming_enabled>1u ||
+       state->streaming_enabled>1u || !disc_stream_valid(state) ||
        state->disc_present!=(p->disc!=NULL) || state->disc_size!=p->disc_size ||
        state->read.pending>1u || state->read.timing.core_clock!=486000000u)return false;
     DolDi drive={0};memcpy(&drive,state->di,sizeof(state->di));
@@ -565,6 +570,7 @@ bool gcn_native_peripherals_restore(GcnNativePeripherals* p,const GcnNativePerip
     p->si.next_poll_halfline=state->next_poll_halfline;
     p->drive_error=state->drive_error;p->drive_state=state->drive_state;
     p->streaming_enabled=state->streaming_enabled!=0;
+    p->stream=state->stream;p->cache_size=0;
     p->read=state->read;
     return true;
 }

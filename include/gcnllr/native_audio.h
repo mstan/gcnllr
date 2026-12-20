@@ -11,6 +11,10 @@ typedef struct GcnNativeAudioConfig {
      * The common device supplies its own engine interrupt latch. */
     GcnDspEngineConfig engine;
     void (*irq)(void* user,uint32_t pi_cause,bool asserted);
+    /* Clock the disc stream on AI sample boundaries and mix at AID delivery. */
+    void* disc;
+    bool (*stream)(void*,uint32_t ticks,uint32_t control,uint32_t volume,uint32_t rate,
+                   bool dma,uint8_t* bytes,uint32_t frames);
 } GcnNativeAudioConfig;
 typedef struct GcnNativeAudioStats {
     uint64_t cpu_cycles,engine_updates,dsp_cycle_budget,pcm_frames;

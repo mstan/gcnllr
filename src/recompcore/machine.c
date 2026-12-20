@@ -1954,6 +1954,7 @@ static bool audio_start(GcnNativeMachine* m,const char* ipl) {
 #endif
     c.engine.user=m;c.engine.prepare=memory_prepare;c.engine.written=dma_memory_written;
     c.engine.timebase=audio_timebase;c.irq=audio_irq;
+    c.disc=&m->peripherals;c.stream=gcn_disc_audio;
     m->native_audio=gcn_native_audio_create(&c);return m->native_audio && audio_ok(m);
 }
 

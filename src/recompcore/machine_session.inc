@@ -493,6 +493,16 @@ static u64 session_device_digest(const GcnNativeMachine* m) {
     gcn_session_digest_u32s(&b,drive,sizeof(drive)/sizeof(drive[0]));
     gcn_session_digest_u8(&b,p->drive_state);
     gcn_session_digest_bools(&b,&p->streaming_enabled,1);
+    const GcnDiscStream* s=&p->stream;
+    const u32 stream[]={s->start,s->length,s->next_start,s->next_length,s->position,
+        s->playing,s->stop_at_end,s->sample,s->phase,s->queued};
+    gcn_session_digest_u32s(&b,stream,sizeof(stream)/sizeof(stream[0]));
+    for(unsigned c=0;c<2;c++) {
+        gcn_session_digest_u32(&b,(u32)s->history[c][0]);
+        gcn_session_digest_u32(&b,(u32)s->history[c][1]);
+        gcn_session_digest_u32(&b,(u32)s->previous[c]);
+        for(unsigned i=0;i<s->queued;i++)gcn_session_digest_u32(&b,(u32)s->pcm[i][c]);
+    }
     gcn_session_digest_u8(&b,p->disc!=NULL);
     gcn_session_digest_u64(&b,p->disc_size);
     const GcnNativeDiscRead* r=&p->read;
