@@ -180,9 +180,17 @@ def module_overlay(root, record, original, *, rel, extents=None):
         size = int(props.get('size', '0'), 0)
         if name in pending:
             begin, end = (int(value, 0) for value in pending.pop(name))
-            if (props.get('type') != 'function' or 'size' in props or start != begin
+            if (props.get('type') not in ('function', 'label') or 'size' in props or start != begin
+                    or declarations.get(section, {}).get('kind') != 'code'
                     or begin % 4 or end % 4 or end <= begin):
                 raise ValueError('Invalid supplemental function extent: ' + name)
+            if props['type'] == 'label':
+                # Assembly entries can have only a DTK label. Require an
+                # explicit extent wholly inside one known source unit.
+                if not any(u['section'] == section and u['start'] <= begin and end <= u['end']
+                           for u in units):
+                    raise ValueError('Unbounded supplemental code label: ' + name)
+                props['type'] = 'function'
             size = end - begin
         check_extent(section, start, start + size, declarations, binary, rel)
         owners = sorted({unit['source'] for unit in units if unit['section'] == section
@@ -245,7 +253,8 @@ def compiler_symbols(checkout, module, output):
         indices = [i for i, line in enumerate(lines) if line.strip().startswith(name + ' = ')]
         if len(indices) != 1:
             raise ValueError('Ambiguous supplemental function extent: ' + name)
-        lines[indices[0]] += f' size:0x{int(end, 0) - int(begin, 0):X}'
+        line = re.sub(r'\btype:label\b', 'type:function', lines[indices[0]])
+        lines[indices[0]] = line + f' size:0x{int(end, 0) - int(begin, 0):X}'
     path = output / (module['module'] + '.symbols.txt')
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return path
