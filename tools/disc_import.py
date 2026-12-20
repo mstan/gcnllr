@@ -77,6 +77,13 @@ def import_disc(path, title, content, profile):
     total = title.get("disc_size", DISC_SIZE)
     info = path.stat()
     image = describe(path)
+    # Some titles were generated from an original compact ISO. Its FST
+    # addresses refer to the compact layout. Restoring the full disc would
+    # change those addresses. Only the exact declared input can use it.
+    if (image["container"] == "nkit-iso" and info.st_size == total
+            and total < image["size"] and total < DISC_SIZE):
+        import workflow_support as workflow
+        return path, workflow.validate_original_identity(path, title)
     plain = image["container"] == "gcm"
     if plain and (image["size"] == total or not content):
         return path, verify(path, title, content)
