@@ -100,14 +100,14 @@ def disc_content(image, prepared):
 
 
 def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, bytes]:
-    from rel_format import archive_files, decompress, executable_sections, fsys_rels
+    from rel_format import archive_files, decompress, executable_sections, fsys_rels, u8_rels
 
     _, table, count = file_table(image, header, disc_size)
     names = table[12 * count:]
     modules = {}
     ids = set()
     archives=set(PROFILE.get('build',{}).get('rel_archives',[]))
-    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.(arc|fsys)',name) for name in archives):
+    if any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]+\.(arc|fsys|bin)',name) for name in archives):
         raise ValueError('REL archives must be declared disc filenames')
     found_archives=set()
     # Some discs carry multiple builds of one module. The title identifies
@@ -145,8 +145,8 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
         name = names[name_start:name_end].decode("ascii")
         if flags >> 24 or not (name.endswith(".rel") or name in archives):
             continue
-        limit=32<<20 if name in archives else 1<<20
-        if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc|fsys)", name) or
+        limit=(128<<20 if name.endswith('.bin') else 32<<20) if name in archives else 1<<20
+        if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc|fsys|bin)", name) or
                 not 0 < size <= limit or not 0x440 <= offset <= disc_size - size):
             raise ValueError(f"Invalid REL file table entry: {name}")
         image.seek(offset)
@@ -157,7 +157,7 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
             if name in archives:
                 if name in found_archives:raise ValueError('Ambiguous REL archive: '+name)
                 found_archives.add(name)
-                reader = fsys_rels if name.endswith('.fsys') else archive_files
+                reader = {'.fsys': fsys_rels, '.bin': u8_rels, '.arc': archive_files}[Path(name).suffix]
                 for member,data in reader(payload, work=work):
                     if member.endswith('.rel'):add(member,data)
             else:add(name,payload)
@@ -309,6 +309,22 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
 
 
 
+def module_symbols(config, stem, build):
+    roots = build.get('rel_symbol_roots', ['rels'])
+    if not isinstance(roots, list) or not roots:
+        raise ValueError('Expected REL symbol directories')
+    matches = []
+    for root in roots:
+        path = (config / root / stem / 'symbols.txt').resolve()
+        if not path.is_relative_to(config.resolve()):
+            raise ValueError('REL symbols outside the annotation directory')
+        if path.is_file():
+            matches.append(path)
+    if len(matches) != 1:
+        raise ValueError('Expected one symbol map for ' + stem)
+    return matches[0]
+
+
 def native_functions(work,compiler,annotations,**options):
     from native_hook_codegen import source_hooks
     from native_title import checked_checkout
@@ -396,7 +412,7 @@ def native_functions(work,compiler,annotations,**options):
         for name in sorted(modules):
             rel=rel_root/name;destination='rels/'+rel.stem
             rel_symbols=(compiler_symbols(annotations,overlay[name],output) if overlay is not None
-                         else config/'rels'/rel.stem/'symbols.txt')
+                         else module_symbols(config, rel.stem, build))
             subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(rel_symbols),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
             if hooks is not None:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Bounded GameCube REL, Yaz0, RARC and FSYS input readers. No machine state."""
+"""Bounded GameCube REL, Yaz0, RARC, U8 and FSYS input readers. No machine state."""
 from dataclasses import dataclass
 import struct
 
@@ -71,6 +71,35 @@ def fsys_rels(data, *, work=None):
         yield name, payload
     if not seen:
         raise ValueError('No REL members in declared FSYS archive')
+
+
+def u8_rels(data, *, work=None):
+    """Read REL members from a declared, uncompressed Nintendo U8 archive."""
+    if u32(data, 0) != 0x55AA382D:
+        raise ValueError("Invalid U8 magic")
+    root, size, payload = struct.unpack(">III", extent(data, 4, 12))
+    if not (0x20 <= root <= root + size <= payload <= len(data)):
+        raise ValueError("Invalid U8 table bounds")
+    count = u32(data, root + 8)
+    if u32(data, root) != 0x01000000 or not 1 <= count <= size // 12:
+        raise ValueError("Invalid U8 root")
+    names = extent(data, root + count * 12, size - count * 12)
+    seen = set()
+    for index in range(1, count):
+        entry, offset, length = struct.unpack_from(">III", data, root + 12 * index)
+        if entry >> 24 == 1:
+            continue
+        start = entry & 0xffffff
+        end = names.find(bytes(1), start)
+        if entry >> 24 or end <= start or not payload <= offset <= len(data) - length:
+            raise ValueError("Invalid U8 file")
+        if not names[start:end].endswith(b".rel"):
+            continue
+        name = names[start:end].decode("ascii")
+        if name in seen or not 0 < length <= 1 << 20:
+            raise ValueError("Invalid or duplicate U8 module")
+        seen.add(name)
+        yield name, extent(data, offset, length)
 
 
 def archive_files(data, *, work=None):
