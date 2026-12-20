@@ -1231,7 +1231,14 @@ static void function_gather(DrNativeCpu* native,u32 address,unsigned size,u32 va
     native->gather.reserve_first=!gpu->direct_gather || gpu->gather_size!=0;
 #endif
     if(m->failed)function_memory_fault(native,address);
-    if(!pending && gcn_native_graphics_service_needed(gpu))
+    /* The CP high-water interrupt can become pending during an already
+     * scheduled batch. With the reader stopped at a breakpoint, waiting
+     * for the next device tick can let the producer lap the read pointer.
+     * Yield at the next native boundary, after the store has completed. */
+    if(complete && gpu->cp.irq_level && (m->cpu->msr&PPC_MSR_EE) &&
+       dol_interrupts_external_pending(&m->interrupts))
+        native->deadline=native->work;
+    else if(!pending && gcn_native_graphics_service_needed(gpu))
         function_limit_deadline(m,native);
 }
 
