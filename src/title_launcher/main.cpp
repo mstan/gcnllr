@@ -74,7 +74,8 @@ constexpr char interpolation_id[] = "gcn.frame-interpolation";
 constexpr char keyboard_mouse_id[] = "gcn.mouse-keyboard";
 constexpr bool default_interpolation = title_default_interpolation_fps != title_native_fps;
 constexpr int default_presentation_rate = default_interpolation ? title_default_interpolation_fps : 0;
-constexpr int default_supersampling = title_default_scale;
+constexpr int default_supersampling = title_default_scale > 1 ? title_default_scale : 2;
+constexpr int default_handheld_supersampling = default_handheld_scale > 1 ? default_handheld_scale : 2;
 
 std::string absolute_host_path(const std::string& value) {
 #ifdef _WIN32
@@ -99,7 +100,19 @@ constexpr Choice multiplayer_aspect_choices[]{
     {4, "4:3", "4:3"}, {16, "16:9", "16:9"}, {21, "21:9", "21:9"}, {32, "32:9", "32:9"},
 };
 constexpr int default_multiplayer_aspect = 16;
-constexpr Choice supersampling_choices[]{{1, "1", "1× (native)"}, {2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
+constexpr Choice supersampling_choices[]{{2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
+
+void load_scale(std::istream& file, bool& enabled, int& scale) {
+    int saved;
+    if (!(file >> saved)) return;
+    if (saved == 1) {
+        // Older profiles could select native while the mod was enabled.
+        enabled = false;
+        scale = 2;
+    } else if (saved >= 2 && saved <= 4) {
+        scale = saved;
+    }
+}
 constexpr Choice rate_choices[]{
     {0, "display", "Display refresh"},
 #if GCNLLR_TITLE_NATIVE_FPS < 60
@@ -209,8 +222,8 @@ struct Profile {
     bool widescreen = true;
     bool handheld_widescreen = true;
     int handheld_aspect = 0;
-    bool handheld_supersampling = true;
-    int handheld_scale = default_handheld_scale;
+    bool handheld_supersampling = default_handheld_scale > 1;
+    int handheld_scale = default_handheld_supersampling;
     bool solo_pad = false;
     bool accessory_enabled = false;
     std::string reader_rom;
@@ -218,7 +231,7 @@ struct Profile {
     bool reader_controls_saved=false;
     unsigned local_handheld_mask = (1u << handheld_ports) - 1u;
     bool handheld_interpolation = default_handheld_interpolation;
-    bool supersampling = true;
+    bool supersampling = title_default_scale > 1;
     bool interpolation = default_interpolation;
     int interpolation_rate = default_presentation_rate;
     int supersampling_scale = default_supersampling;
@@ -264,7 +277,7 @@ struct Profile {
                                      [rate](const Choice& choice) { return choice.value == rate; }))
                     interpolation_rate = rate;
             }
-            load_choice(file, supersampling_scale, std::begin(supersampling_choices), std::end(supersampling_choices));
+            load_scale(file, supersampling, supersampling_scale);
             load_choice(file, widescreen_aspect, std::begin(aspect_choices), std::end(aspect_choices));
             bool mouse;
             if (file >> mouse) {
@@ -335,7 +348,7 @@ struct Profile {
                 }
                 if (tag == "handheld-scale" && (id == "0" || id == "1")) {
                     handheld_supersampling = id == "1";
-                    load_choice(file, handheld_scale, std::begin(supersampling_choices), std::end(supersampling_choices));
+                    load_scale(file, handheld_supersampling, handheld_scale);
                     continue;
                 }
                 if (tag == "handheld-interpolation" && (id == "0" || id == "1")) {
@@ -710,11 +723,11 @@ constexpr ModOption multiplayer_aspect_option{
     &Profile::multiplayer_aspect, default_multiplayer_aspect,
     multiplayer_aspect_choices, std::size(multiplayer_aspect_choices)};
 constexpr ModOption supersampling_option{
-    "scale", "Resolution scale", "Choose native resolution or a higher internal rendering scale.",
+    "scale", "Resolution scale", "Turn off Internal resolution to use native resolution.",
     &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption handheld_scale_option{
     "scale", "GBA resolution scale", "Choose the internal rendering scale for all visible handhelds.",
-    &Profile::handheld_scale, default_handheld_scale, supersampling_choices, std::size(supersampling_choices)};
+    &Profile::handheld_scale, default_handheld_supersampling, supersampling_choices, std::size(supersampling_choices)};
 constexpr ModOption interpolation_option{
     "target-fps", "Presentation rate", "Choose a target frame rate or use your display's refresh rate.",
     &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};
