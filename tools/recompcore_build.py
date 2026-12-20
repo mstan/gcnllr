@@ -322,7 +322,7 @@ def copy_ownership(graphics='aurora', gx_copies='auto', *, direct_display_copy=F
             'gpu_owned_textures':mode=='gpu-owned'}
 
 
-def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
+def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,resource_epochs:bool|None=None,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
     shared_objects=resolve_object_cache(object_cache,object_cache_size)
@@ -398,6 +398,11 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         fifo_worker=False;cooperative_vi=False
     if not 1<=cycle_cap<=65536:raise ValueError('CPU window must be 1..65536 cycles')
     if fifo_worker and memory_watch:raise ValueError('Concurrent FIFO translation requires content hashing; write-watch queries require stopped writers')
+    can_track=bool(function_manifest and sdk_hle and resident_xfb and render_pipeline=='retail'
+                   and not (fifo_worker or memory_watch or gpu_visible_cache or protected_xfb_memory))
+    if resource_epochs is None:resource_epochs=False
+    if resource_epochs and not can_track:
+        raise ValueError('Resource tracking requires synchronous retail HLE and checked MEM1 writes')
     if cooperative_vi and not fifo_worker and not (streamed_copies or resident_xfb):raise ValueError('Cooperating VI requires threaded translation or an observed owner-copy group')
     if firmware_blocks not in ('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'):raise ValueError('Unknown firmware native-block provider')
     if firmware_services not in ('original','sdk','native-gx','native-gx-inline','module-native'):raise ValueError('Unknown firmware caller-service provider')
@@ -510,6 +515,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         '-DGCNLLR_MEMORY_WATCH='+('ON' if memory_watch else 'OFF'),
         '-DGCNLLR_GX_FIFO_WORKER='+('ON' if fifo_worker else 'OFF'),
         '-DGCNLLR_GX_COOPERATIVE_VI='+('ON' if cooperative_vi else 'OFF'),
+        '-DGCNLLR_GPU_RESOURCE_EPOCHS='+('ON' if resource_epochs else 'OFF'),
         '-DGCNLLR_GPU_VISIBLE_CACHE='+('ON' if gpu_visible_cache else 'OFF'),
         '-DGCNLLR_COPY_OWNER='+copy_owner,
         '-DGCNLLR_GX_SUBMISSION='+gx_submission,'-DGCNLLR_GX_COMPLETION='+gx_completion,'-DGCNLLR_NATIVE_PIPELINE='+('ON' if native_pipeline else 'OFF'),'-DGCNLLR_NATIVE_DRAW_SINK=OFF']
@@ -650,7 +656,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
             'boot':'hle' if hle_boot else 'ipl',
             'firmware_cpu':firmware_cpu,
             'scheduler':scheduler,'native_rel':native_rel,'dsp':dsp,'sdk':'hle' if sdk_hle else 'lle',
-            'title_math':title_math,'memory_cache':'watch' if memory_watch else 'visible' if gpu_visible_cache else 'hash'},
+            'title_math':title_math,'memory_cache':'resources' if resource_epochs else 'watch' if memory_watch else 'visible' if gpu_visible_cache else 'hash'},
         'native_cycle_cap':cycle_cap,'native_device_deadlines':True,'native_boot_chassis':True,'native_inline_boundary':True,
         'providers':{'cpu':'RecompCore native ABI6','clock':'BlueWake cycle_domain',
             'firmware_cpu':'none' if hle_boot else 'shared fixed CPU/MEM1 native module' if firmware_cpu=='module' else 'reference native bodies',
@@ -685,6 +691,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
             'title_math':'optional title-native geometry/math' if title_math else 'original native guest bodies',
             'memory_generations':'host write-watch with actual-content fallback' if memory_watch else 'actual-content hashing'},
         'gpu_texture_generations':('software reads current MEM1' if graphics=='software' else
+            'observed writes with exact refresh' if resource_epochs else
             'cache-flush/device-write publication' if gpu_visible_cache else 'actual-content hashing'),
         'qualification':'unverified native-system bring-up; no BIOS menu or performance claim'})
     return executable
@@ -706,7 +713,7 @@ def add_selection_arguments(parser):
     parser.add_argument('--native-rel',choices=('checked','observed'),default='checked',help='Build-time REL validation/dispatch provider; observed requires a compatible native module')
     parser.add_argument('--sdk',choices=('hle','lle'),default='hle')
     parser.add_argument('--title-math',action=argparse.BooleanOptionalAction,default=False,help='Test the title module optional geometry/math provider')
-    parser.add_argument('--memory-cache',choices=('watch','hash','visible'),default='hash')
+    parser.add_argument('--memory-cache',choices=('auto','resources','watch','hash','visible'),default='hash')
     parser.add_argument('--gx-worker',choices=('threaded','synchronous'),default='threaded')
     parser.add_argument('--gx-sync',choices=('barrier','cooperative'),default='barrier')
     parser.add_argument('--gx-one-copy',action=argparse.BooleanOptionalAction,default=False,
@@ -745,6 +752,7 @@ def add_selection_arguments(parser):
 def selection_keywords(args) -> dict:
     """Map parsed selections onto build() keywords; one mapping for CLI and titles."""
     return dict(cycle_cap=args.cycle_cap,sdk_hle=args.sdk=='hle',title_math=args.title_math,
+        resource_epochs=None if args.memory_cache=='auto' else args.memory_cache=='resources',
         memory_watch=args.memory_cache=='watch',fifo_worker=args.gx_worker=='threaded',
         gpu_visible_cache=args.memory_cache=='visible',cooperative_vi=args.gx_sync=='cooperative',
         graphics=args.graphics,dsp=args.dsp,

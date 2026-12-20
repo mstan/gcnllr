@@ -113,6 +113,35 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
     }
     return 1;
 }
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+/* The synchronous FIFO and machine are the only owners of this byte map.
+ * Bit 4 is write-only for scalar reads (DR_NATIVE_WRITE_ONLY_MASK). Mixed
+ * read/write handles and stack spans must still treat it as observed. */
+enum { RESOURCE_PAGE=4u };
+_Static_assert(!(RESOURCE_PAGE&(GCN_RESIDENT_PAGE_FLAG|GCN_GX_FIFO_PAGE_FLAG)), "MEM1 observer collision");
+int gcn_native_graphics_resource_epoch(void* user,uint32_t address,uint32_t size,uint64_t* epoch) {
+    GcnNativeGraphics* g=user;
+    const u32 offset=address&0x1fffffffu;
+    if(!g->resident_pages || !size || offset>=g->cpu->ram_size || size>g->cpu->ram_size-offset ||
+       !dol_guest_memory_write_epoch(offset,size,epoch))return 0;
+    for(u32 p=offset>>12,last=(offset+size-1u)>>12;p<=last;++p) {
+        if(!(g->resident_pages[p]&RESOURCE_PAGE)) {
+            g->resource_bounds[p]=((u64)(offset+size)<<32)|offset;
+            g->resident_pages[p]|=RESOURCE_PAGE;
+            ++g->resource_arms;
+        } else {
+            /* Multiple resources may occupy a page. Gaps in the envelope
+             * remain conservative until the next write invalidates it. */
+            const u64 range=g->resource_bounds[p];
+            u32 lo=gcn_resident_page_first(range),hi=gcn_resident_page_limit(range);
+            if(offset<lo)lo=offset;
+            if(offset+size>hi)hi=offset+size;
+            g->resource_bounds[p]=((u64)hi<<32)|lo;
+        }
+    }
+    return 1;
+}
+#endif
 enum { MEMORY_COPY_PAGE=1u, MEMORY_COPY_BYTES=2u, MEMORY_FIFO_BYTES=4u };
 
 static unsigned memory_owners(const GcnNativeGraphics* g,u32 offset,u32 size) {
@@ -139,6 +168,19 @@ bool gcn_native_graphics_prepare_memory(GcnNativeGraphics* g,u32 offset,u32 size
     if(!g->resident)return true;
     if(offset>g->cpu->ram_size || size>g->cpu->ram_size-offset)return fail(g);
     if(!size)return true;
+    ++g->prepares[writing];
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+    if(g->resident_pages[offset>>12]&RESOURCE_PAGE)++g->resource_prepares[writing];
+    if(writing) {
+        for(u32 p=offset>>12,last=(offset+size-1u)>>12;p<=last;++p) {
+            if(!(g->resident_pages[p]&RESOURCE_PAGE) ||
+               !gcn_resident_page_overlaps(g->resource_bounds[p],offset,offset+size))continue;
+            g->resident_pages[p]&=(u8)~RESOURCE_PAGE;
+            dol_guest_memory_dirty_mark(p<<12,4096);
+            ++g->resource_traps;
+        }
+    }
+#endif
     const unsigned owners=memory_owners(g,offset,size);
 #if GCNLLR_GX_ONE_COPY
     if(owners&MEMORY_FIFO_BYTES)observe_fifo_memory(g,offset,size);
@@ -298,6 +340,10 @@ bool gcn_native_graphics_start(GcnNativeGraphics* g,const GcnllrNativeGxApi* ren
     /* A host page-write watch observes every actual store, including generated
      * raw stores and device DMA. Without it, compare actual texture bytes. */
     if(g->memory_watch)config.memory_epoch=memory_epoch;
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+    if(!g->resident_pages || g->memory_watch || g->memory_guards)return fail(g);
+    config.memory_epoch=gcn_native_graphics_resource_epoch;
+#endif
 #if GCNLLR_GPU_VISIBLE_CACHE
     config.texture_epoch=texture_epoch;
 #endif
@@ -739,6 +785,8 @@ void gcn_native_graphics_stop(GcnNativeGraphics* g) {
     }
     if(g->resident) {
         const bool flushed=gcn_resident_memory_flush(g->resident);
+        fprintf(stderr,"[gpu-resource-pages] armed=%llu traps=%llu\n",
+            (unsigned long long)g->resource_arms,(unsigned long long)g->resource_traps);
         fprintf(stderr,"[native-memory-coverage] rejected-neighbor-ranges=%llu\n",
             (unsigned long long)g->resident_bound_skips);
         const GcnResidentMemoryStats s=gcn_resident_memory_stats(g->resident);

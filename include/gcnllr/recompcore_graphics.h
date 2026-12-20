@@ -7,6 +7,7 @@
 #include "pe/pe.h"
 #include "gcnllr/native_gx.h"
 #include "gcnllr/memory_watch.h"
+#include "gcnllr/memory_access.h"
 #include "gcnllr/gx_fifo_owner.h"
 #include "gcnllr/resident_memory.h"
 #include "gcnllr/recompcore_frame_cost.h"
@@ -24,8 +25,10 @@ typedef struct GcnNativeGraphics {
     GcnMemoryWatch* memory_watch;
     GcnMemoryGuards* memory_guards;
     GcnResidentMemory* resident;
+    u64 resource_arms,resource_traps,prepares[2],resource_prepares[2];
     u8* resident_pages; /* Same owner-only flags bound by native CPU. */
     const GcnResidentPageBounds* resident_bounds;
+    GcnResidentPageBounds resource_bounds[GCN_NATIVE_MEMORY_PAGE_COUNT];
     u64 resident_bound_skips;
     bool materializing;
     u64 materializing_token;
@@ -58,6 +61,9 @@ void gcn_native_graphics_init(GcnNativeGraphics*,CPUState*,u32* pi);
 bool gcn_native_graphics_start(GcnNativeGraphics*,const GcnllrNativeGxApi*,const char* data,const char* cache,bool hidden);
 /* Install only when all CPU/DMA/debug consumers use the memory contract.
  * The page bytes belong to the native CPU module and outlive graphics stop. */
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+int gcn_native_graphics_resource_epoch(void*,uint32_t,uint32_t,uint64_t*);
+#endif
 bool gcn_native_graphics_residency(GcnNativeGraphics*,u8* pages,u32 count);
 /* Optional eager CPU view. Call before GX starts, after selecting residency.
  * All other clients observe offsets through prepare_memory before access. */

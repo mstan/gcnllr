@@ -199,6 +199,8 @@ target_compile_definitions(gcnllr_recompcore_graphics PRIVATE
   GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>)
 target_include_directories(gcnllr_recompcore_graphics PUBLIC "${GCNLLR_ROOT}/include" "${_floor}/include")
 target_link_libraries(gcnllr_recompcore_graphics PUBLIC gcnllr_recompcore_cpu gcnllr_memory_watch gcnllr_resident_memory)
+option(GCNLLR_GPU_RESOURCE_EPOCHS "Observe first writes to synchronous retail GX resources" OFF)
+target_compile_definitions(gcnllr_recompcore_graphics PRIVATE GCNLLR_GPU_RESOURCE_EPOCHS=$<BOOL:${GCNLLR_GPU_RESOURCE_EPOCHS}>)
 option(GCNLLR_GPU_VISIBLE_CACHE "Use native cache-flush/device-write GPU texture generations" OFF)
 target_compile_definitions(gcnllr_recompcore_graphics PRIVATE GCNLLR_GPU_VISIBLE_CACHE=$<BOOL:${GCNLLR_GPU_VISIBLE_CACHE}>
   GCNLLR_GX_COOPERATIVE_VI=$<BOOL:${GCNLLR_GX_COOPERATIVE_VI}>)
@@ -367,6 +369,8 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
   endif()
   if(GCNLLR_FUNCTION_NATIVE_SOURCES)
     unset(DR_NATIVE_FUNCTION_ABI)
+    unset(DR_NATIVE_IDLE_DATA)
+    unset(DR_NATIVE_IDLE_MISMATCH)
     unset(DR_NATIVE_THP_SOURCE)
     unset(DR_NATIVE_KEYBOARD_MOUSE_SOURCE)
       unset(DR_NATIVE_TITLE_HUD_SOURCE)
@@ -376,6 +380,12 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
     unset(DR_NATIVE_INSTRUCTION_STATE)
     set(DR_NATIVE_REL_INSTRUCTION_STATES)
     include("${GCNLLR_FUNCTION_NATIVE_SOURCES}")
+    if(DR_NATIVE_IDLE_DATA)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        "GCNLLR_IDLE_DATA=\"${DR_NATIVE_IDLE_DATA}\"")
+    elseif(DR_NATIVE_IDLE_MISMATCH)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_IDLE_MISMATCH=1)
+    endif()
     if(DR_NATIVE_KEYBOARD_MOUSE_SOURCE)
       target_sources(gcnllr-native-reset PRIVATE "${DR_NATIVE_KEYBOARD_MOUSE_SOURCE}")
     endif()
@@ -439,6 +449,12 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
     endif()
     target_sources(gcnllr-native-reset PRIVATE
       "${GCNLLR_POWERPC_SOURCE_DIR}/src/backend/native_function_memory.c")
+    if(GCNLLR_GPU_RESOURCE_EPOCHS)
+      set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS GCNLLR_GPU_RESOURCE_EPOCHS=1)
+      set_property(SOURCE "${GCNLLR_POWERPC_SOURCE_DIR}/src/backend/native_function_memory.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS DR_NATIVE_WRITE_ONLY_MASK=4u DR_NATIVE_WRITE_BOUNDS=1)
+    endif()
     if(NOT DR_NATIVE_SOURCES)
       message(FATAL_ERROR "The selected function-native manifest has no CPU sources")
     endif()
@@ -700,6 +716,19 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
   include("${GCNLLR_ROOT}/src/native_audio/CMakeLists.txt")
   gcnllr_add_native_audio(gcnllr_machine_audio gcnllr_machine_dsp "${_gxr}" "${_host}")
   target_link_libraries(gcnllr-native-reset PRIVATE gcnllr_machine_audio)
+  if(GCNLLR_GPU_RESOURCE_EPOCHS AND GCNLLR_DEVELOPMENT)
+    add_executable(test_fallback_ownership EXCLUDE_FROM_ALL
+      "${GCNLLR_ROOT}/tests/test_fallback_ownership.cpp"
+      "${CMAKE_CURRENT_LIST_DIR}/fallback.c"
+      "${GCNLLR_POWERPC_SOURCE_DIR}/src/frontend/decoder.c"
+      "${GCNLLR_POWERPC_SOURCE_DIR}/src/backend/ppc_cycles.c")
+    target_include_directories(test_fallback_ownership PRIVATE
+      "${GCNLLR_POWERPC_SOURCE_DIR}/include" "${GCNLLR_POWERPC_SOURCE_DIR}/src")
+    target_compile_definitions(test_fallback_ownership PRIVATE
+      GCNLLR_GPU_RESOURCE_EPOCHS=1 GCNLLR_SHADER_VALIDATION=1)
+    target_compile_features(test_fallback_ownership PRIVATE cxx_std_20)
+    target_link_libraries(test_fallback_ownership PRIVATE gcnllr_recompcore_graphics)
+  endif()
   target_sources(gcnllr-native-reset PRIVATE "${CMAKE_CURRENT_LIST_DIR}/fallback.c"
     "${GCNLLR_POWERPC_SOURCE_DIR}/src/frontend/decoder.c"
     "${GCNLLR_POWERPC_SOURCE_DIR}/src/backend/ppc_cycles.c")

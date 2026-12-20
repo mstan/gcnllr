@@ -27,6 +27,53 @@ def file_table(image, header, disc_size):
     return fst_start, table, count
 
 
+def resident_files(image, prepared):
+    """Produce offsets only. The player supplies the bytes at mount time."""
+    phase = PROFILE.get('build', {}).get('idle_sdk', {}).get('loading', {})
+    roots = phase.get('resident_roots', [])
+    if not roots:
+        return []
+    if not isinstance(roots, list) or any(not re.fullmatch(r'[A-Za-z0-9_-]+', s) for s in roots):
+        raise ValueError("Resident roots must be top-level disc directories")
+    total = prepared['disc']['size']
+    _, table, count = file_table(image, prepared['header'], total)
+    names = table[count * 12:]
+    found, spans = set(), []
+    index = 1
+    while index < count:
+        flags, parent, end = struct.unpack_from('>III', table, index * 12)
+        if not flags >> 24:
+            index += 1
+            continue
+        if parent or not index < end <= count:
+            raise ValueError('Invalid root directory in disc table')
+        start = flags & 0xffffff
+        name = names[start:names.index(b'\0', start)].decode('ascii', 'replace')
+        if name in roots:
+            found.add(name)
+            for child in range(index + 1, end):
+                kind, offset, size = struct.unpack_from('>III', table, child * 12)
+                if kind >> 24 or not size:
+                    continue
+                # DVDMgr rounds the transfer length to a cache line.
+                stop = offset + ((size + 31) & ~31)
+                if offset < 0x440 or offset + size > total:
+                    raise ValueError('Invalid resident file extent')
+                spans.append((offset, min(stop, total)))
+        index = end
+    if found != set(roots) or not spans:
+        raise ValueError("Missing resident directory or no files")
+    ranges = []
+    for begin, end in sorted(spans):
+        if ranges and begin <= ranges[-1][1]:
+            ranges[-1][1] = max(end, ranges[-1][1])
+        else:
+            ranges.append([begin, end])
+    if len(ranges) > 4096 or sum(end - begin for begin, end in ranges) > 512 << 20:
+        raise ValueError('Resident disc plan exceeds the supported budget')
+    return [[begin, end - begin] for begin, end in ranges]
+
+
 def disc_content(image, prepared):
     """Derive the trusted layout only from the SHA-256 verified build input."""
     from disc_import import content_digest
@@ -231,6 +278,7 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
         modules = retail_rels(image, prepared['header'],prepared['disc']['size'], work=work) if include_rels else {}
         if include_rels:
             content = disc_content(image, prepared)
+            resident = resident_files(image, prepared)
         spec = PROFILE.get("build", {}).get("gba_link")
         if spec is not None:
             prepare_handheld(image, prepared["header"], prepared["disc"]["size"], spec, work)
@@ -254,6 +302,7 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
         write_json(rel_root / "identity.json", {
             "disc_sha256": PROFILE["disc_sha256"],
             "disc_content": content,
+            "resident": resident,
             "modules": {name: hashlib.sha256(data).hexdigest() for name, data in modules.items()},
         })
     return work / "main.dol"
@@ -309,6 +358,8 @@ def native_functions(work,compiler,annotations,**options):
     simple_wait=options.get('native_frame_wait') and slot.get('yield_sha256')
     if simple_wait:
         identity['yield_loop']=digest(Path(__file__).with_name('native_frame_wait.py'))
+    if options.get('native_idle_pollers'):
+        identity['idle_pollers']=digest(Path(__file__).with_name('native_idle_pollers.py'))
     if overlay is not None:
         identity['annotation_overlay']=digest(Path(__file__).with_name('decomp_overlay.py'))
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
@@ -332,6 +383,11 @@ def native_functions(work,compiler,annotations,**options):
             bind_yield_loop(output/'dol',dol,slot)
         if hooks is not None:
             with source_hooks(output/'dol'):hooks.after_dol(output/'dol',title,options)
+        declarations=[]
+        if options.get('native_idle_pollers'):
+            from native_idle_pollers import bind
+            declarations.append(bind(output/'dol',dol,build,config/'symbols.txt' if config else symbols,
+                                     rels.get('resident', [])))
         if overlay is not None:
             from decomp_overlay import annotate,export
             export(PROFILE,overlay,output/'annotations')
@@ -348,7 +404,6 @@ def native_functions(work,compiler,annotations,**options):
             if overlay is not None:annotate(output/destination,overlay[name],canonical)
             includes.append(destination+'/native_rel_sources.cmake')
             canonical+=(rel.stat().st_size+0x1ffff)&~0xffff
-        declarations=[]
         for variable,relative in build.get('sources',{}).items():
             if not re.fullmatch('DR_NATIVE_[A-Z_]+',variable):raise ValueError('Invalid source binding')
             path=(ROOT/relative).resolve(strict=True)

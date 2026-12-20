@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
+extern const u8* dr_native_mem1_read_span(const DrNativeCpu*,u32,unsigned);
 extern const DrNativeEntry dr_native_dol_entries[];
 extern const size_t dr_native_dol_count;
 extern const u32 dr_native_dol_entry;
@@ -922,7 +923,7 @@ static void function_poll_wait(DrNativeCpu* native,u32 pc) {
        native->deadline-native->work<=3 || (pc&3))return;
     // A speculative poll must never materialize producer data or bypass
     // an observed byte, an alias override or a device callback.
-    const u8* code=dr_native_mem1(native,pc,12);
+    const u8* code=dr_native_mem1_read_span(native,pc,12);
     if(!code)return;
     const u32 load=dr_native_read_be(code,4),cmp=dr_native_read_be(code+4,4);
     const u32 rd=(load>>21)&31u,ra=(load>>16)&31u;
@@ -932,7 +933,7 @@ static void function_poll_wait(DrNativeCpu* native,u32 pc) {
     const u32 base=ra<14 ? native->gpr[ra] : native->nonvolatile_gpr[ra-14];
     const u32 address=base+(u32)(int16_t)load;
     if(address&3u)return;
-    const u8* word=dr_native_mem1(native,address,4);
+    const u8* word=dr_native_mem1_read_span(native,address,4);
     if(!word || dr_native_read_be(word,4)!=0)return;
     const u64 skip=(native->deadline-native->work-1)/3*3;
     native->work+=skip;
@@ -987,29 +988,56 @@ static void function_wait_timebase(DrNativeCpu* native,u32 pc,u32 target) {
  * the original SDK scheduling path. Only an idle main thread advances time
  * straight to the next real device event or the existing abort deadline. */
 #define FRAME_WAIT(outcome,value) (++m->frame_wait[GCN_FRAME_WAIT_##outcome],(value))
-static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop,bool sdk_yield) {
+#include "idle_pollers.inc"
+
+#if defined(GCNLLR_LOAD_PHASE) && defined(GCNLLR_RESIDENT_FILES)
+static bool function_resident_load(void* user) {
+    GcnNativeMachine* m=user;
+    if(!m->title_entered || !m->function_entries || m->function_code_dirty ||
+       load_pc-GC_RAM_BASE>=m->cpu->ram_size || !m->function_entries[(load_pc-GC_RAM_BASE)/4] ||
+       m->session_fast || gcn_recompcore_linked(m->firmware))return false;
+#ifdef GCNLLR_RECOMP_NETPLAY
+    if(gcn_netplay_active(&m->netplay))return false;
+#endif
+    const u8* seq=dr_native_mem1_read_span(&m->function_cpu,load_seq,8);
+    if(!seq || dr_native_read_be(seq,4)!=load_value)return false;
+    const u32 state=dr_native_read_be(seq+4,4);
+    return state>=load_first && state<=load_last;
+}
+#endif
+static bool frame_wait_safe(DrNativeCpu* native,u32 queue_addr,bool loop,bool sdk_yield,bool* group) {
     GcnNativeMachine* m=native->host;
     if(m->function_interrupt)return FRAME_WAIT(BAIL_INTERRUPT,false);
     if(!(m->cpu->msr&PPC_MSR_EE))
         return loop ? FRAME_WAIT(LOOP_EE_OFF,false) : FRAME_WAIT(BAIL_EE_OFF,false);
-    const u8* context=dr_native_mem1(native,GC_RAM_BASE+0xd4u,4);
-    const u8* thread=dr_native_mem1(native,GC_RAM_BASE+0xe4u,4);
+    const u8* context=dr_native_mem1_read_span(native,GC_RAM_BASE+0xd4u,4);
+    const u8* thread=dr_native_mem1_read_span(native,GC_RAM_BASE+0xe4u,4);
     if(!context || !thread || !dr_native_read_be(thread,4) ||
        dr_native_read_be(context,4)!=dr_native_read_be(thread,4))
         return FRAME_WAIT(BAIL_NOT_THREAD,false);
-    const u8* queue=dr_native_mem1(native,queue_addr,4);
+    const u8* queue=dr_native_mem1_read_span(native,queue_addr,4);
     if(!queue)return FRAME_WAIT(BAIL_GUARD,false);
     const u32 ready=dr_native_read_be(queue,4);
     if(sdk_yield) {
         /* SelectThread appends the running OSThread to its priority FIFO,
          * then takes the head at the highest set bit. A strictly lower
          * priority cannot run on this yield. Equal priority can. */
-        const u8* current=dr_native_mem1(native,dr_native_read_be(thread,4),0x2d4u);
+        const u8* current=dr_native_mem1_read_span(native,dr_native_read_be(thread,4),0x2d4u);
         if(!current || dr_native_read_be(current+0x2c8,2)!=2 ||
            dr_native_read_be(current+0x2cc,4)!=0)return FRAME_WAIT(BAIL_NOT_THREAD,false);
         const u32 priority=dr_native_read_be(current+0x2d0,4);
         if(priority>=32)return FRAME_WAIT(BAIL_GUARD,false);
-        if(ready<(0x80000000u>>priority))return true;
+        const u32 eligible=ready>>(31u-priority);
+        if(!eligible)return true;
+        if(eligible>1)return FRAME_WAIT(HIGHER,false);
+#ifdef GCNLLR_IDLE_DATA
+        if(group) {
+            *group=true;
+            return idle_peers(native,dr_native_read_be(thread,4),priority);
+        }
+#else
+        (void)group;
+#endif
     }
     if(ready)
         return loop ? FRAME_WAIT(LOOP_READY_QUEUE,false) : FRAME_WAIT(BAIL_READY_QUEUE,false);
@@ -1029,13 +1057,13 @@ static bool frame_wait_entries(GcnNativeMachine* m,const u32* sdk) {
 static bool frame_wait_impl(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending_slots,
                             u32 aborted,u64 started,const u32* sdk) {
     GcnNativeMachine* m=native->host;
-    if(!frame_wait_safe(native,ready_queue,false,false))return false;
-    if(!frame_wait_entries(m,sdk) || !dr_native_mem1(native,pending_slots,4))
+    if(!frame_wait_safe(native,ready_queue,false,false,NULL))return false;
+    if(!frame_wait_entries(m,sdk) || !dr_native_mem1_read_span(native,pending_slots,4))
         return FRAME_WAIT(BAIL_GUARD,false);
     u64 abort_ticks=0;
     if(aborted) {
-        const u8* bus_clock=dr_native_mem1(native,GC_RAM_BASE+0xf8u,4);
-        if(!bus_clock || !dr_native_mem1(native,aborted,1))return FRAME_WAIT(BAIL_GUARD,false);
+        const u8* bus_clock=dr_native_mem1_read_span(native,GC_RAM_BASE+0xf8u,4);
+        if(!bus_clock || !dr_native_mem1_read_span(native,aborted,1))return FRAME_WAIT(BAIL_GUARD,false);
         abort_ticks=(u64)(dr_native_read_be(bus_clock,4)/4000u)*250u;
         if(!abort_ticks)return FRAME_WAIT(BAIL_GUARD,false);
     }
@@ -1045,9 +1073,9 @@ static bool frame_wait_impl(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pendi
     for(;;) {
         function_service(native,pc);
         if(native->resume)return FRAME_WAIT(DONE_RESUME,true);
-        if(!frame_wait_safe(native,ready_queue,true,false))return false;
-        const u8* pending=dr_native_mem1(native,pending_slots,4);
-        const u8* stop=aborted ? dr_native_mem1(native,aborted,1) : NULL;
+        if(!frame_wait_safe(native,ready_queue,true,false,NULL))return false;
+        const u8* pending=dr_native_mem1_read_span(native,pending_slots,4);
+        const u8* stop=aborted ? dr_native_mem1_read_span(native,aborted,1) : NULL;
         if(!pending || (aborted && !stop) || !frame_wait_entries(m,sdk))
             return FRAME_WAIT(BAIL_GUARD,false);
         if((s32)dr_native_read_be(pending,4)<=0 || (stop && *stop))return FRAME_WAIT(DONE_SLOTS,true);
@@ -1076,16 +1104,19 @@ bool dr_native_yield_wait(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 pending
 /* At an SDK yield entry in a declared idle loop, advance only to the
  * first real device event. The original yield and the caller's checks
  * still run, including any GPU recovery or application timeout. */
-void dr_native_idle_yield(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 caller) {
+#ifdef GCNLLR_IDLE_DATA
+static void idle_yield_event(DrNativeCpu* native,u32 pc,u32 ready_queue) {
     GcnNativeMachine* m=native->host;
-    const u32 offset=caller-GC_RAM_BASE;
-    if((offset&3u) || offset>=m->cpu->ram_size || !m->function_entries[offset/4u] ||
-       !frame_wait_safe(native,ready_queue,false,true))return;
+    bool group=false;
+    if(!frame_wait_safe(native,ready_queue,false,true,&group))return;
     function_clock_commit(m,NATIVE_TIME_SERVICE);
-    if(m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts))
+    if(m->clock_registers.decrementer_pending || dol_interrupts_external_pending(&m->interrupts)) {
+        ++m->frame_wait[GCN_FRAME_WAIT_PENDING];
         return;
+    }
     const u64 delta=machine_device_deadline(m);
-    if(!delta || delta==UINT64_MAX)return;
+    if(!delta || delta==UINT64_MAX){++m->frame_wait[GCN_FRAME_WAIT_BAIL_GUARD];return;}
+    ++m->frame_wait[group ? GCN_FRAME_WAIT_GROUP : GCN_FRAME_WAIT_SOLO];
     ++m->function_waits;
     ++m->frame_wait_count;
     GCN_DEV(++m->dev_frame_slot_waits);
@@ -1093,6 +1124,29 @@ void dr_native_idle_yield(DrNativeCpu* native,u32 pc,u32 ready_queue,u32 caller)
     function_advance_time(m,delta);
     function_service(native,pc);
 }
+
+void dr_native_idle_poll(DrNativeCpu* native) {
+    GcnNativeMachine* m=native->host;
+    for(unsigned i=0;i<IDLE_COUNT;i++) {
+        const IdlePoller* p=&idle_pollers[i];
+        if(native->lr!=p->return_pc)continue;
+        const u8* thread=dr_native_mem1_read_span(native,GC_RAM_BASE+0xe4u,4);
+        if(!thread || (p->thread && dr_native_read_be(thread,4)!=p->thread)) {
+            ++m->frame_wait[GCN_FRAME_WAIT_BAIL_NOT_THREAD];return;
+        }
+        if(m->function_code_dirty){++m->frame_wait[GCN_FRAME_WAIT_PIN];return;}
+        for(unsigned j=0;j<sizeof(idle_sdk_entries)/sizeof(idle_sdk_entries[0]);j++) {
+            const u32 at=idle_sdk_entries[j]-GC_RAM_BASE;
+            if(at>=m->cpu->ram_size || !m->function_entries[at/4u]) {
+                ++m->frame_wait[GCN_FRAME_WAIT_PIN];return;
+            }
+        }
+        if(!idle_conditions(native,i))return;
+        idle_yield_event(native,idle_sdk_entries[0],idle_bits);
+        return;
+    }
+}
+#endif
 #undef FRAME_WAIT
 
 static void function_limit_deadline(GcnNativeMachine* m, DrNativeCpu* native) {
@@ -1120,6 +1174,14 @@ static _Noreturn void function_memory_fault(DrNativeCpu* native,u32 address) {
     function_leave(m);
 }
 
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+/* The scalar memory unit asks only for flagged pages. Keep the optional
+ * observer on the host side of the existing generated CPU ABI. */
+bool dr_native_write_overlaps(const DrNativeCpu* native,u32 page,u32 offset,u32 limit) {
+    const GcnNativeMachine* m=native->host;
+    return gcn_resident_page_overlaps(m->graphics.resource_bounds[page],offset,limit);
+}
+#endif
 static u32 function_read(DrNativeCpu* native, u32 address, unsigned size) {
     GcnNativeMachine* m=native->host;
     const bool device=canonical_io(address)-0xC8000000u<0x08000000u;
@@ -1145,8 +1207,21 @@ static void function_write(DrNativeCpu* native, u32 address, unsigned size, u32 
         /* The gather pipe is unobserved while accepting bytes. Publish the
          * clock only when a burst starts pending GPU work or can synchronously
          * submit a full batch. Honor the deadline of newly pending work. */
-        const bool pending=gcn_native_graphics_service_needed(gpu);
         const bool complete=gpu->gather_size+size>=32u;
+#if !GCNLLR_GX_ONE_COPY
+        // Incomplete stores can only append to the private pipe. Every
+        // completed or split burst keeps the regular WPAR, clock, interrupt,
+        // journal, FIFO and drain path below. Preserve the trace observation.
+        if(!complete && size && size<=4u && gpu->renderer && !gpu->failed && !m->failed &&
+           !mmio_profile_enabled && !(size==4u && value==0x45000002u)) {
+            dr_native_write_be(gpu->gather+gpu->gather_size,size,value);
+            gpu->gather_size+=size;
+            gpu->bytes+=size;
+            services_changed(m,io);
+            return;
+        }
+#endif
+        const bool pending=gcn_native_graphics_service_needed(gpu);
         if(complete && (!pending || gpu->batch_size==sizeof(gpu->batch) ||
            gpu->direct_fifo.ready_size==sizeof(gpu->batch)))
             function_clock_commit(m,NATIVE_TIME_GATHER);
@@ -1555,6 +1630,7 @@ static bool function_cpu_run(GcnNativeMachine* m) {
 }
 
 static void function_cpu_close(GcnNativeMachine* m) {
+    idle_report(m);
     const GcnNativeRelStats rel=gcn_native_rel_stats(m->function_rels);
     fprintf(stderr,"[system-function-idle] services=%llu generated=%llu idle-spins=%llu idle-cycles=%llu work-cycles=%llu skipped-cycles=%llu idle-ms=%.3f\n",
             (unsigned long long)m->function_services,(unsigned long long)m->function_generated_services,

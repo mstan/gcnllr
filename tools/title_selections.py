@@ -32,7 +32,7 @@ RULES={
     'native_rel':_configuration('native_rel'),
     'sdk':_configuration('sdk'),
     'title_math':_configuration('title_math'),
-    'memory_cache':_configuration('memory_cache'),
+    'memory_cache':_optional('memory_cache','auto'),
     'gx_worker':_configuration('gx_worker'),
     'gx_sync':_configuration('gx_sync'),
     'gx_one_copy':_configuration('gx_one_copy'),
@@ -113,6 +113,9 @@ def for_boot(declaration,boot):
 def generation(profile,selections=None):
     result={name:bool(profile.get(name)) for name in GENERATION}
     chosen=declared(profile) if selections is None else selections
+    if 'idle_pollers' in profile.get('build', {}):
+        # The original SDK selection leaves the guest yield body untouched.
+        result['native_idle_pollers']=chosen.get('sdk','hle')=='hle'
     for name,default in GENERATED_SELECTIONS.items():
         value=chosen.get(name,default)
         if not isinstance(value,bool):raise ValueError('Title build selection %s is a boolean'%name)

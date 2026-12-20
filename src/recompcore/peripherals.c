@@ -45,7 +45,9 @@ typedef struct GcnDiscPreparation {
     GcnDiscRead* reads;
     const char* trace_output;
     size_t count,read_count;
-    u64 cached_bytes,hit_reads,miss_reads;
+    u64 cached_bytes,hit_reads,miss_reads,resident_reads;
+    bool (*eligible)(void*);
+    void* user;
 } GcnDiscPreparation;
 
 static void free_disc_preparation(GcnDiscPreparation* prep) {
@@ -88,7 +90,44 @@ static bool load_disc_ranges(GcnDiscPreparation* prep,FILE* disc,u64 disc_size,c
     return valid;
 }
 
-static const u8* find_disc_range(GcnDiscPreparation* prep,u64 offset,u32 size) {
+/* Warm only the files declared by the verified title. Keep the mounted
+ * image as authority, including any effective content overlays. On a
+ * partial read or allocation failure leave the whole original path intact. */
+bool gcn_native_peripherals_resident(GcnNativePeripherals* p,const GcnDiscSpan* spans,size_t count,
+                                     bool (*eligible)(void*),void* user) {
+    if(!p->disc || !count || count>DISC_RANGE_CAPACITY || !eligible)return false;
+    GcnDiscPreparation* prep=p->disc_preparation;
+    if(prep && prep->count)return false; /* explicit developer prefetch plan */
+    if(!prep)prep=calloc(1,sizeof(*prep));
+    if(!prep)return false;
+    const u64 start=gcn_frame_now();
+    u64 end=0;
+    for(size_t i=0;i<count;i++) {
+        const u64 offset=spans[i].offset;
+        const u32 size=spans[i].size;
+        if(!size || offset<end || offset+size>p->disc_size ||
+           prep->cached_bytes+size>(512ull<<20))goto fail;
+        GcnDiscRange* r=&prep->ranges[prep->count++];
+        *r=(GcnDiscRange){offset,size,malloc(size)};
+        if(!r->bytes || !seek_disc(p->disc,offset) ||
+           fread(r->bytes,1,size,p->disc)!=size)goto fail;
+        prep->cached_bytes+=size;
+        end=offset+size;
+    }
+    prep->eligible=eligible;
+    prep->user=user;
+    p->disc_preparation=prep;
+    fprintf(stderr,"[native-di] resident spans=%zu bytes=%llu mount_ticks=%llu\n",count,
+            (unsigned long long)prep->cached_bytes,(unsigned long long)(gcn_frame_now()-start));
+    return true;
+fail:
+    while(prep->count)free(prep->ranges[--prep->count].bytes);
+    prep->cached_bytes=0;
+    if(!p->disc_preparation)free(prep);
+    return false;
+}
+
+static const u8* find_disc_range(const GcnDiscPreparation* prep,u64 offset,u32 size) {
     if(!prep || !prep->count)return NULL;
     size_t lo=0,hi=prep->count;
     while(lo<hi) {
@@ -100,11 +139,9 @@ static const u8* find_disc_range(GcnDiscPreparation* prep,u64 offset,u32 size) {
         const GcnDiscRange* range=&prep->ranges[lo-1];
         const u64 start=offset-range->offset;
         if(start<range->size && size<=range->size-start) {
-            prep->hit_reads++;
             return range->bytes+(size_t)start;
         }
     }
-    prep->miss_reads++;
     return NULL;
 }
 
@@ -113,6 +150,8 @@ static void finish_disc_preparation(GcnDiscPreparation* prep) {
     if(prep->count)
         fprintf(stderr,"[native-di] range-provider hits=%llu demand_reads=%llu\n",
             (unsigned long long)prep->hit_reads,(unsigned long long)prep->miss_reads);
+    if(prep->eligible)
+        fprintf(stderr,"[native-di] resident completions=%llu\n",(unsigned long long)prep->resident_reads);
     if(prep->reads) {
         FILE* trace=gc_wii_fopen_new(prep->trace_output,0);
         if(trace) {
@@ -204,6 +243,10 @@ static DolDiCommandResult di_execute(void* user, DolDiCommand* command) {
         }
         GcnDiscPreparation* prep=p->disc_preparation;
         const u8* cached=find_disc_range(prep,offset,size);
+        if(prep && prep->count) {
+            if(cached)++prep->hit_reads;
+            else ++prep->miss_reads;
+        }
         const u64 seek_start=gcn_frame_now();
         const u64 io_begin_ns=gcn_hitch_now_ns();
         u64 io_ticks=0;
@@ -265,6 +308,16 @@ static DolDiCommandResult di_command(void* user,DolDiCommand* command) {
         if((subcommand==0 || subcommand==0x40) && size &&
            size==command->dma_length && dma_pointer(command,size) &&
            offset<=p->disc_size && size<=p->disc_size-offset) {
+            /* Only an actual resident file request during the bound loader
+             * can complete from memory. Use the normal bounds, DMA observers,
+             * error and TCINT paths. No time advance or audio intervention. */
+            GcnDiscPreparation* prep=p->disc_preparation;
+            if(!subcommand && prep && prep->eligible && find_disc_range(prep,offset,size) &&
+               prep->eligible(prep->user)) {
+                const DolDiCommandResult result=di_execute(p,command);
+                if(result==DOL_DI_COMMAND_COMPLETE)++prep->resident_reads;
+                return result;
+            }
             /* Host file speed must not collapse guest completion ordering.
              * The SDK can initialize a stream across several reads before
              * its first DSP parameter sync. Use the existing shared drive

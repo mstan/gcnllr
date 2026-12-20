@@ -70,6 +70,10 @@ typedef enum GcnFrameWaitOutcome {
     GCN_FRAME_WAIT_DONE_SLOTS,         /* pending slots drained or abort flag set */
     GCN_FRAME_WAIT_DONE_DEADLINE,      /* SDK abort deadline elapsed */
     GCN_FRAME_WAIT_BAIL_GUARD,
+    GCN_FRAME_WAIT_HIGHER, GCN_FRAME_WAIT_FOREIGN, GCN_FRAME_WAIT_PARK,
+    GCN_FRAME_WAIT_PIN, GCN_FRAME_WAIT_PENDING, GCN_FRAME_WAIT_SOLO, GCN_FRAME_WAIT_GROUP,
+    GCN_FRAME_WAIT_PREDICATE,
+    GCN_FRAME_WAIT_LAST_PREDICATE=GCN_FRAME_WAIT_PREDICATE+7,
     GCN_FRAME_WAIT_OUTCOME_COUNT
 } GcnFrameWaitOutcome;
 
@@ -89,8 +93,14 @@ typedef enum GcnFrameWaitOutcome {
     X(gba_halted_skips) X(gba_halt_wakes) \
     X(gba_presenter_ns) X(gba_gl_frames) X(gba_gl_vram_bytes) X(gba_gl_plane_bytes) X(gba_gl_draws) \
     X(gba_instruction_ticks) X(gba_block_boundaries) X(gba_bus_calls) X(gba_device_runs) X(gba_scanlines) \
+    X(phase_switches) X(device_credits) X(device_services) X(resource_arms) X(resource_traps) \
+    X(prepare_read) X(prepare_write) X(prepare_resource_read) X(prepare_resource_write) \
     X(ppc_work_cycles) X(ppc_services) X(ppc_generated_services) \
     X(ppc_thread_saves) X(ppc_frame_waits) X(ppc_frame_wait_cycles) \
+    X(ppc_wait_higher) X(ppc_wait_foreign) X(ppc_wait_park) X(ppc_wait_pin) X(ppc_wait_pending) \
+    X(ppc_wait_solo) X(ppc_wait_group) X(ppc_wait_predicate0) X(ppc_wait_predicate1) \
+    X(ppc_wait_predicate2) X(ppc_wait_predicate3) X(ppc_wait_predicate4) X(ppc_wait_predicate5) \
+    X(ppc_wait_predicate6) X(ppc_wait_predicate7) \
     X(ppc_wait_interrupt) X(ppc_wait_ee_off) X(ppc_wait_not_thread) X(ppc_wait_ready_queue) \
     X(ppc_wait_loop_ee_off) X(ppc_wait_loop_ready_queue) X(ppc_wait_resume) X(ppc_wait_slots) X(ppc_wait_deadline) X(ppc_wait_guard) \
     X(gx_reinterpret_count) X(gx_reinterpret_ns) X(render_cpu_ns) X(fifo_cpu_ns) X(compile_cpu_ns) \
@@ -193,7 +203,7 @@ typedef struct GcnFrameCostRing {
     GcnFieldTimeline timeline;
     uint64_t scanout_copy_cursor;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
-    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor;
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor, phase_switches;
     uint32_t switch_cursor;
     GcnFramePhase phase;
     GcnDisplayCopyTracker display;

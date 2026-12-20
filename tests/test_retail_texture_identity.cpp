@@ -27,5 +27,21 @@ int main(){
     if(updated.first!=prefix.first || updated.second==prefix.second)return 9;
     bytes[0]^=1;
     if(cache.array_prefix(256,bytes.data(),1,3)==updated)return 10;
+    cache.clear();
+    const auto tex=cache.identify(key,bytes.data(),tracked,0,3);
+    const auto arr=cache.array_prefix(256,bytes.data(),4,4,3);
+    for(uint32_t i=1;i<=512;++i) {
+        auto other=key;other[0]+=i*32;
+        cache.identify(other,bytes.data(),tracked,0,4);
+        cache.array_prefix(other[0],bytes.data(),4,4,4);
+    }
+    auto q=cache.queries,r=cache.reused,calls=cache.comparisons,n=cache.compared_bytes;
+    if(cache.identify(key,bytes.data(),tracked,0,3)!=tex ||
+       cache.array_prefix(256,bytes.data(),4,4,3)!=arr ||
+       cache.queries!=q+2 || cache.reused!=r+2 ||
+       cache.comparisons!=calls || cache.compared_bytes!=n)return 11;
+    cache.clear();
+    if(cache.identify(key,bytes.data(),tracked,0,3).first==tex.first ||
+       cache.array_prefix(256,bytes.data(),4,4,3).first==arr.first)return 12;
     puts("Retail texture and vertex array identity checks passed");
 }

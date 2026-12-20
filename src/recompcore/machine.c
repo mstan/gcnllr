@@ -956,6 +956,14 @@ static void field_service(GcnNativeMachine* m) {
 /* Cumulative stage counters for the frame ring (published per field). */
 static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     const GcnllrNativeGxStatus* gx=&m->host_graphics;
+    s->phase_switches=m->frame_cost.phase_switches;
+#if !GCNLLR_INDEPENDENT_SERVICES
+    s->device_credits=m->scheduler.credits;s->device_services=m->scheduler.services;
+#endif
+    s->resource_arms=m->graphics.resource_arms;s->resource_traps=m->graphics.resource_traps;
+    s->prepare_read=m->graphics.prepares[0];s->prepare_write=m->graphics.prepares[1];
+    s->prepare_resource_read=m->graphics.resource_prepares[0];
+    s->prepare_resource_write=m->graphics.resource_prepares[1];
     s->gx_reinterpret_count=gx->reinterpret_count;s->gx_reinterpret_ns=gx->reinterpret_ns;
     s->render_cpu_ns=gx->render_cpu_ns;s->fifo_cpu_ns=gx->fifo_cpu_ns;
     s->compile_cpu_ns=gx->compile_cpu_ns;s->cache_writer_cpu_ns=gx->cache_writer_cpu_ns;
@@ -996,6 +1004,17 @@ static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     s->ppc_wait_resume=m->frame_wait[GCN_FRAME_WAIT_DONE_RESUME];
     s->ppc_wait_slots=m->frame_wait[GCN_FRAME_WAIT_DONE_SLOTS];
     s->ppc_wait_guard=m->frame_wait[GCN_FRAME_WAIT_BAIL_GUARD];
+    s->ppc_wait_higher=m->frame_wait[GCN_FRAME_WAIT_HIGHER];
+    s->ppc_wait_foreign=m->frame_wait[GCN_FRAME_WAIT_FOREIGN];
+    s->ppc_wait_park=m->frame_wait[GCN_FRAME_WAIT_PARK];
+    s->ppc_wait_pin=m->frame_wait[GCN_FRAME_WAIT_PIN];
+    s->ppc_wait_pending=m->frame_wait[GCN_FRAME_WAIT_PENDING];
+    s->ppc_wait_solo=m->frame_wait[GCN_FRAME_WAIT_SOLO];
+    s->ppc_wait_group=m->frame_wait[GCN_FRAME_WAIT_GROUP];
+#define POLL_PREDICATE(i) s->ppc_wait_predicate##i=m->frame_wait[GCN_FRAME_WAIT_PREDICATE+i]
+    POLL_PREDICATE(0);POLL_PREDICATE(1);POLL_PREDICATE(2);POLL_PREDICATE(3);
+    POLL_PREDICATE(4);POLL_PREDICATE(5);POLL_PREDICATE(6);POLL_PREDICATE(7);
+#undef POLL_PREDICATE
     s->ppc_wait_deadline=m->frame_wait[GCN_FRAME_WAIT_DONE_DEADLINE];
     s->ppc_work_cycles=m->function_cpu.work;
     s->ppc_services=m->function_services;s->ppc_generated_services=m->function_generated_services;
@@ -1456,8 +1475,7 @@ static bool debug_xfb(void* user,u32* a,u32* w,u32* h,u32* stride) {
 }
 #endif
 
-static bool advance_devices(void* user,u64 cycles) {
-    GcnNativeMachine* m=user;
+static bool service_devices(GcnNativeMachine* m,u64 cycles) {
     if(!gcn_native_audio_advance(m->native_audio,cycles) || !audio_ok(m))return false;
     /* Preserve the functioning floor's device order: DSP/PCM before graphics
      * presentation can wait, then persistence and real VI/SI beam progress. */
@@ -1468,6 +1486,21 @@ static bool advance_devices(void* user,u64 cycles) {
     peripheral_irqs(m);
     gcn_vi_tick(m->clock.absolute_cycles);
     return !m->failed;
+}
+
+/* Immediate scheduling also advances devices below their next event.
+ * Charge those small updates and TB/DEC bookkeeping to the calling phase.
+ * The lagged scheduler has already filtered credits before this callback.
+ * Neither mode skips a service or changes its cursor. */
+static bool advance_devices(void* user,u64 cycles) {
+    GcnNativeMachine* m=user;
+    if(m->scheduler.mode==GCN_NATIVE_SCHEDULER_IMMEDIATE &&
+       cycles<device_deadline(m,m->scheduler.cursor))
+        return service_devices(m,cycles);
+    const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEVICE);
+    const bool ok=service_devices(m,cycles);
+    gcn_frame_phase(&m->frame_cost,previous);
+    return ok;
 }
 
 #if GCNLLR_INDEPENDENT_SERVICES
@@ -1557,9 +1590,6 @@ static void services_changed(GcnNativeMachine* m,u32 address) {
 }
 static void advance(CPUState* cpu, u64 cycles, void* user) {
     GcnNativeMachine* m=user;
-#if !GCNLLR_INDEPENDENT_SERVICES
-    const GcnFramePhase previous=gcn_frame_phase(&m->frame_cost,GCN_FRAME_DEVICE);
-#endif
     /* cycle_domain already removed the unexecuted suffix from this credit.
      * TB/DEC are immediate in both modes; device cursor uses absolute cycles. */
     gcn_native_clock_advance(&m->clock_registers,cpu,cycles);
@@ -1572,9 +1602,6 @@ static void advance(CPUState* cpu, u64 cycles, void* user) {
     ) {
         m->failed=true;cpu->exception|=PPC_EXC_PROGRAM;
     }
-#if !GCNLLR_INDEPENDENT_SERVICES
-    gcn_frame_phase(&m->frame_cost,previous);
-#endif
 }
 
 static void observe(CPUState* cpu) {
@@ -2357,6 +2384,11 @@ int main(int argc, char** argv) {
         fprintf(stderr,"[system-native] disc mount failed\n");
         gcn_recompcore_firmware_destroy(machine.firmware);machine_cpu_free(&machine);return 2;
     }
+#if defined(GCNLLR_LOAD_PHASE) && defined(GCNLLR_RESIDENT_FILES)
+    if(disc && !gcn_native_peripherals_resident(&machine.peripherals,resident_spans,
+           sizeof(resident_spans)/sizeof(*resident_spans),function_resident_load,&machine))
+        fprintf(stderr,"[native-di] resident files unavailable, using normal DVD reads\n");
+#endif
     gcn_native_graphics_init(&machine.graphics,cpu,machine.pi);
     machine.graphics.frame_cost=&machine.frame_cost;
     gcn_hitch_reset();

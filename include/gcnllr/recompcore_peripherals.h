@@ -9,6 +9,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+typedef struct GcnDiscSpan { u32 offset, size; } GcnDiscSpan;
 typedef struct GcnNativeDiscRead {
     GcnDiReadTiming timing;
     u64 due;
@@ -65,6 +66,8 @@ typedef struct GcnNativePeripheralsState {
 void gcn_native_peripherals_capture(const GcnNativePeripherals*,GcnNativePeripheralsState*);
 bool gcn_native_peripherals_restore(GcnNativePeripherals*,const GcnNativePeripheralsState*);
 void gcn_native_peripherals_init(GcnNativePeripherals*);
+bool gcn_native_peripherals_resident(GcnNativePeripherals*,const GcnDiscSpan*,size_t,
+                                     bool (*eligible)(void*),void* user);
 bool gcn_native_peripherals_mount(GcnNativePeripherals*, const char* path);
 bool gcn_native_boot_read(GcnNativePeripherals*,CPUState*,u32 address,u32 offset,u32 size,bool disc_id);
 void gcn_native_peripherals_close(GcnNativePeripherals*);

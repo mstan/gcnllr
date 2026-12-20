@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "gcnllr/recompcore_fallback.h"
+#include "gcnllr/memory_access.h"
 #define DOLRECOMP_TYPES_H
 #include "frontend/decoder.h"
 #include "backend/ppc_cycles.h"
@@ -22,6 +23,10 @@ static void fallback_icbi(CPUState* cpu,u32 address) {
 static void fallback_dcbz(CPUState* cpu,u32 address,u32 cia) {
     (void)cia;
     address&=~31u;
+    /* Resolve ownership for the full line before publishing the first word.
+     * Scalar helpers still own aliases, reservations and journal updates. */
+    u8* line=get_ram_ptr(cpu,address,32,NULL);
+    if(line && !gcn_native_memory_prepare_pointer(cpu->ram,cpu->ram_size,line,32,true))return;
     for(u32 i=0;i<32u;i+=4u)mem_write32(cpu,address+i,0);
 }
 static void fallback_fp_unavailable(CPUState* cpu,u32 cia) {

@@ -91,6 +91,7 @@ static inline GcnFramePhase gcn_frame_phase(GcnFrameCostRing* ring,GcnFramePhase
     const GcnFramePhase previous=ring->phase;
     if(previous!=phase) {
         gcn_frame_account(ring);
+        ++ring->phase_switches;
         ring->phase=phase;
     }
     return previous;
