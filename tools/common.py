@@ -87,7 +87,7 @@ def run(command: list, *, env: dict, log: Path, cwd: Path = ROOT,
     log.parent.mkdir(parents=True, exist_ok=True)
     print(f"{log.stem}: {' '.join(map(str, command))}", flush=True)
     start = time.monotonic()
-    flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    flags = getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
     with log.open("wb") as stream:
         process = subprocess.Popen(list(map(str, command)), env=env, cwd=cwd,
                                    stdout=stream, stderr=subprocess.STDOUT, creationflags=flags)
