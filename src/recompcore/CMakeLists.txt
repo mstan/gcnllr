@@ -508,7 +508,11 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
   target_compile_definitions(gcnllr-native-reset PRIVATE GCNLLR_FIRMWARE_NATIVE_GX=$<BOOL:${GCNLLR_FIRMWARE_NATIVE_GX}>)
   target_compile_definitions(gcnllr-native-reset PRIVATE GCNLLR_FIRMWARE_INLINE_GX=$<BOOL:${GCNLLR_FIRMWARE_INLINE_GX}>)
   target_compile_definitions(gcnllr-native-reset PRIVATE GCNLLR_FIRMWARE_CPU_MODULE=$<BOOL:${GCNLLR_FIRMWARE_CPU_MODULE}>)
-  target_compile_definitions(gcnllr-native-reset PRIVATE
+  # These selections are consumed by the machine and its CPU include.
+  # Changing graphics ownership need not recompile every translated body.
+  set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/machine.c" APPEND PROPERTY COMPILE_DEFINITIONS
+    GCNLLR_GPU_VISIBLE_CACHE=$<BOOL:${GCNLLR_GPU_VISIBLE_CACHE}>
+    GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>
     GCNLLR_INDEPENDENT_SERVICES=$<NOT:$<STREQUAL:${GCNLLR_SERVICE_STACK},coupled>>
     GCNLLR_NATIVE_VIDEO_READS=$<STREQUAL:${GCNLLR_SERVICE_STACK},native-video>)
   if(TARGET gxruntime)
@@ -546,8 +550,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
     message(FATAL_ERROR "Protected XFB memory requires 64-bit Windows and one page-protection owner")
   endif()
   target_compile_definitions(gcnllr-native-reset PRIVATE
-    GCNLLR_PROTECTED_XFB_MEMORY=$<BOOL:${GCNLLR_PROTECTED_XFB_MEMORY}>
-    GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>)
+    GCNLLR_PROTECTED_XFB_MEMORY=$<BOOL:${GCNLLR_PROTECTED_XFB_MEMORY}>)
   target_link_libraries(gcnllr-native-reset PRIVATE gcnllr_native_firmware
     gcnllr_recompcore_peripherals gcnllr_recompcore_graphics gcnllr_recompcore_clock gcnllr_recompcore_module gcnllr_recompcore_video)
   if(GCNLLR_APPLOADER_NATIVE_DIR)

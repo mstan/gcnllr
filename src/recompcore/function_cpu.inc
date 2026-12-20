@@ -1182,9 +1182,18 @@ bool dr_native_write_overlaps(const DrNativeCpu* native,u32 page,u32 offset,u32 
     return gcn_resident_page_overlaps(m->graphics.resource_bounds[page],offset,limit);
 }
 #endif
+static inline void scalar_callback(GcnNativeMachine* m,u32 address,unsigned size,bool writing) {
+    if((address&~0x40000000u)-0x80000000u>=m->cpu->ram_size)++m->scalar_device;
+    else if(writing && m->cpu->reserve_valid)++m->scalar_reservation;
+    else if(writing && g_mem_write_journal)++m->scalar_journal;
+    else if((address&4095u)>4096u-size)++m->scalar_cross;
+    else ++m->scalar_flagged;
+}
+
 static u32 function_read(DrNativeCpu* native, u32 address, unsigned size) {
     GcnNativeMachine* m=native->host;
     const bool device=canonical_io(address)-0xC8000000u<0x08000000u;
+    scalar_callback(m,address,size,false);
     if(device)function_clock_commit(m,NATIVE_TIME_READ);
     if(!function_memory_ready(m,address,size,false))
         function_memory_fault(native,address);
@@ -1199,38 +1208,41 @@ static u32 function_read(DrNativeCpu* native, u32 address, unsigned size) {
     return result;
 }
 
+/* Called only for pipe reservation, burst completion or a device
+ * observation. The middle of a private burst has no clock boundary. */
+static void function_gather(DrNativeCpu* native,u32 address,unsigned size,u32 value) {
+    GcnNativeMachine* m=native->host;
+    GcnNativeGraphics* gpu=&m->graphics;
+    ++m->gather_stores;m->gather_bytes+=size;
+    const bool complete=gpu->gather_size+size>=32u;
+    const bool pending=gcn_native_graphics_service_needed(gpu);
+    if(complete && (!pending || gpu->batch_size==sizeof(gpu->batch) ||
+       gpu->direct_fifo.ready_size==sizeof(gpu->batch)))
+        function_clock_commit(m,NATIVE_TIME_GATHER);
+#if GCNLLR_GX_ONE_COPY
+    if(gpu->direct_gather && gpu->gather_size+size==32u && (size==4 || size==2 || size==1) &&
+       !mmio_profile_enabled && !gpu->failed && !m->failed && !(size==4 && value==0x45000002u)) {
+        if(!gcn_native_graphics_finish_word(gpu,size,value))m->failed=true;
+        services_changed(m,canonical_io(address));
+    } else
+#endif
+        write_io(m->cpu,canonical_io(address),value,(u8)size);
+#if GCNLLR_GX_ONE_COPY
+    native->gather.reserve_first=!gpu->direct_gather || gpu->gather_size!=0;
+#endif
+    if(m->failed)function_memory_fault(native,address);
+    if(!pending && gcn_native_graphics_service_needed(gpu))
+        function_limit_deadline(m,native);
+}
+
 static void function_write(DrNativeCpu* native, u32 address, unsigned size, u32 value) {
     GcnNativeMachine* m=native->host;
     const u32 io=canonical_io(address);
     if(io-0xCC008000u<0x20u) {
-        GcnNativeGraphics* gpu=&m->graphics;
-        /* The gather pipe is unobserved while accepting bytes. Publish the
-         * clock only when a burst starts pending GPU work or can synchronously
-         * submit a full batch. Honor the deadline of newly pending work. */
-        const bool complete=gpu->gather_size+size>=32u;
-#if !GCNLLR_GX_ONE_COPY
-        // Incomplete stores can only append to the private pipe. Every
-        // completed or split burst keeps the regular WPAR, clock, interrupt,
-        // journal, FIFO and drain path below. Preserve the trace observation.
-        if(!complete && size && size<=4u && gpu->renderer && !gpu->failed && !m->failed &&
-           !mmio_profile_enabled && !(size==4u && value==0x45000002u)) {
-            dr_native_write_be(gpu->gather+gpu->gather_size,size,value);
-            gpu->gather_size+=size;
-            gpu->bytes+=size;
-            services_changed(m,io);
-            return;
-        }
-#endif
-        const bool pending=gcn_native_graphics_service_needed(gpu);
-        if(complete && (!pending || gpu->batch_size==sizeof(gpu->batch) ||
-           gpu->direct_fifo.ready_size==sizeof(gpu->batch)))
-            function_clock_commit(m,NATIVE_TIME_GATHER);
-        write_io(m->cpu,io,value,(u8)size);
-        if(m->failed)function_memory_fault(native,address);
-        if(!pending && gcn_native_graphics_service_needed(gpu))
-            function_limit_deadline(m,native);
+        function_gather(native,address,size,value);
         return;
     }
+    scalar_callback(m,address,size,true);
     if(io-0xC8000000u<0x08000000u)function_clock_commit(m,NATIVE_TIME_WRITE);
     if(!function_memory_ready(m,address,size,true))
         function_memory_fault(native,address);
@@ -1559,6 +1571,14 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         .mem1_shared_range_flag=GCN_GX_FIFO_PAGE_FLAG,
 #endif
         .direct_stores=!g_mem_write_journal && !m->cpu->reserve_valid,
+        .gather={.data=m->graphics.gather,.size=&m->graphics.gather_size,
+            .bytes=&m->graphics.bytes,.failed=&m->failed,.device_failed=&m->graphics.failed,
+            .redirected=&m->graphics.direct_gather,.storage=&m->graphics.direct_fifo.storage,
+            .cursor=&m->graphics.direct_fifo.cursor,.reserve_first=GCNLLR_GX_ONE_COPY!=0,
+#if GCNLLR_INDEPENDENT_SERVICES
+            .dirty_domains=&m->domains.dirty,.domain_bit=GCN_DOMAIN_GPU,
+#endif
+            .observe=m->graphics.renderer && !mmio_profile_enabled ? function_gather : NULL},
         .read=function_read,.write=function_write,.system=function_system,
         .thread_save=function_thread_save,.rel_transition=function_rel_transition,.gqr=m->cpu->gqr,
         .unsupported=function_unsupported,.host=m,.fallback=function_fallback,.enter=function_enter,

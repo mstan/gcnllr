@@ -194,7 +194,7 @@ def renderer_recipe_selection(profile,selections):
         # Aurora default is the retail renderer without frame packets.
         options={'graphics':selections.get('graphics','aurora'),
                  'render_pipeline':selections.get('render_pipeline','auto')}
-    return renderer_recipe_contract(**options)
+    return renderer_recipe_contract(function_native=profile['build']['recipe']=='function-native',**options)
 
 
 def block_argv(selections,parser):

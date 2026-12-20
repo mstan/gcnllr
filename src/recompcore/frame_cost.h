@@ -37,6 +37,18 @@ static inline uint64_t gcn_main_cycles(void) {
 #endif
     return 0;
 }
+/* Reference ticks include descheduling and are not thread CPU cycles.
+ * Keep the actual thread counter separately, sampled only at field edges. */
+#if defined(__x86_64__) || defined(_M_X64)
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
+static inline uint64_t gcn_reference_cycles(void) { return __rdtsc(); }
+#else
+static inline uint64_t gcn_reference_cycles(void) { return 0; }
+#endif
 static inline uint32_t gcn_main_switches(void) {
 #ifdef _WIN32
     /* ThreadSystemThreadInformation (40), SYSTEM_THREAD_INFORMATION.
@@ -70,13 +82,14 @@ static inline void gcn_frame_cost_init(GcnFrameCostRing* ring) {
     ring->ticks_per_second=1000000000ull;
 #endif
     ring->cursor=gcn_frame_now();
-    ring->cycle_cursor=gcn_main_cycles();
+    ring->cycle_cursor=gcn_reference_cycles();
+    ring->thread_cursor=gcn_main_cycles();
     ring->switch_cursor=gcn_main_switches();
 }
 
 static inline void gcn_frame_account(GcnFrameCostRing* ring) {
     const uint64_t now=gcn_frame_now();
-    const uint64_t cycles=gcn_main_cycles();
+    const uint64_t cycles=gcn_reference_cycles();
     if(ring->cycle_cursor && cycles>=ring->cycle_cursor)
         ring->phase_cycles[ring->phase]+=cycles-ring->cycle_cursor;
     ring->cycle_cursor=cycles;
@@ -228,6 +241,9 @@ static inline void gcn_frame_publish(GcnFrameCostRing* ring,uint64_t field,
     const uint32_t switches=gcn_main_switches();
     sample->context_switches=switches>=ring->switch_cursor ? switches-ring->switch_cursor : 0;
     ring->switch_cursor=switches;
+    const uint64_t thread=gcn_main_cycles();
+    sample->thread_cycles=thread>=ring->thread_cursor ? thread-ring->thread_cursor : 0;
+    ring->thread_cursor=thread;
     sample->timeline=ring->timeline;
     ring->timeline=(GcnFieldTimeline){0};
     for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
@@ -331,8 +347,8 @@ static inline void gcn_frame_cost_dump(FILE* file,const GcnFrameCostRing* ring) 
         fputs(",\"split\":{",file);
         for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase)
             fprintf(file,"%s\"%s\":%llu",phase?",":"",gcn_frame_split_keys[phase],(unsigned long long)s->phase_ns[phase]);
-        fprintf(file,"},\"processor\":%u,\"context_switches\":%u,\"main_cycles\":{",
-                s->processor,s->context_switches);
+        fprintf(file,"},\"processor\":%u,\"context_switches\":%u,\"main_cycles\":{\"thread_total\":%llu},\"reference_cycles\":{",
+                s->processor,s->context_switches,(unsigned long long)s->thread_cycles);
         for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;++phase) {
             const char* key=gcn_frame_split_keys[phase];
             fprintf(file,"%s\"%.*s\":%llu",phase?",":"",(int)strlen(key)-3,key,

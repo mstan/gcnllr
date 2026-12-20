@@ -167,7 +167,7 @@ static void gcn_machine_checkpoint_close(const GcnllrNativeGxCheckpointApi* rend
 static bool gcn_machine_checkpoint_boundary(const GcnNativeMachine* m) {
     const GcnNativeGraphics* g=&m->graphics;
     return m->title_entered && !m->failed && !m->quit && !m->domains.active &&
-        !m->scheduler.servicing && g->renderer && !g->direct_gather &&
+        !m->scheduler.servicing && g->renderer &&
         !g->failed && !g->materializing;
 }
 
@@ -187,7 +187,10 @@ static GcnMachineCheckpoint* gcn_machine_checkpoint_capture(GcnNativeMachine* m,
     }
     memcpy(graphics->cp,&g->cp,sizeof(graphics->cp));
     memcpy(graphics->pe,&g->pe,sizeof(graphics->pe));
-    memcpy(graphics->gather,g->gather,g->gather_size);
+    /* An uncommitted prefix in the reserved slot belongs to the pipe,
+     * not MEM1. Save only those bytes, never a host storage pointer. */
+    const u8* prefix=g->direct_gather ? g->direct_fifo.storage+g->direct_fifo.cursor : g->gather;
+    memcpy(graphics->gather,prefix,g->gather_size);
     graphics->gather_size=g->gather_size;
     graphics->elapsed=g->elapsed;
     graphics->xfb_generation=g->xfb_generation;
@@ -203,6 +206,9 @@ static bool gcn_machine_checkpoint_apply(GcnNativeMachine* m,const GcnllrNativeG
        !renderer->restore(graphics->renderer,graphics->renderer_size))return false;
     memcpy(&g->cp,graphics->cp,sizeof(graphics->cp));
     memcpy(&g->pe,graphics->pe,sizeof(graphics->pe));
+    /* Finish a restored prefix via the ordinary burst path. Its saved PI
+     * pointer, clock and CP effects are committed only at the 32-byte edge. */
+    g->direct_gather=false;
     memcpy(g->gather,graphics->gather,graphics->gather_size);
     g->gather_size=graphics->gather_size;
     g->elapsed=graphics->elapsed;

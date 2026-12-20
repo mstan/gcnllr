@@ -95,6 +95,11 @@ typedef enum GcnFrameWaitOutcome {
     X(gba_instruction_ticks) X(gba_block_boundaries) X(gba_bus_calls) X(gba_device_runs) X(gba_scanlines) \
     X(phase_switches) X(device_credits) X(device_services) X(resource_arms) X(resource_traps) \
     X(prepare_read) X(prepare_write) X(prepare_resource_read) X(prepare_resource_write) \
+    X(native_misses) X(interpreted_instructions) X(fallback_ns) \
+    X(audio_missing_bytes) X(audio_producer_frames) X(gather_stores) X(gather_bytes) X(gather_inline) X(scalar_device) X(scalar_flagged) \
+    X(scalar_cross) X(scalar_reservation) X(scalar_journal) X(prepare_fifo_read) X(prepare_fifo_write) \
+    X(prepare_cpu_read) X(prepare_cpu_write) X(prepare_gx_read) \
+    X(resource_compares) X(resource_compare_bytes) X(resource_skipped_bytes) X(resource_verified) X(resource_refreshes) \
     X(ppc_work_cycles) X(ppc_services) X(ppc_generated_services) \
     X(ppc_thread_saves) X(ppc_frame_waits) X(ppc_frame_wait_cycles) \
     X(ppc_wait_higher) X(ppc_wait_foreign) X(ppc_wait_park) X(ppc_wait_pin) X(ppc_wait_pending) \
@@ -190,7 +195,7 @@ typedef struct GcnDisplayCopyTracker {
 
 typedef struct GcnFrameCost {
     uint64_t field, time_ns, xfb_generation, disc_io_ns, phase_ns[GCN_FRAME_PHASE_COUNT];
-    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT];
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT],thread_cycles;
     uint32_t processor,context_switches;
     GcnFrameWork work;
     GcnFieldTimeline timeline;
@@ -203,7 +208,7 @@ typedef struct GcnFrameCostRing {
     GcnFieldTimeline timeline;
     uint64_t scanout_copy_cursor;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
-    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor, phase_switches;
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor, thread_cursor, phase_switches;
     uint32_t switch_cursor;
     GcnFramePhase phase;
     GcnDisplayCopyTracker display;

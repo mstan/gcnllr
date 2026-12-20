@@ -299,12 +299,15 @@ def function_source_identity(directory: Path, manifest: Path) -> dict:
 
 
 def renderer_recipe_contract(*, graphics='aurora', render_pipeline='auto', game_state=False,
-                             gpu_frame_packets=False, core_source=None, **_unused) -> dict | None:
+                             gpu_frame_packets=None, core_source=None, function_native=False, gx_copies="auto", direct_display_copy=False, **_unused) -> dict | None:
     """Resolve host defaults, then use the renderer-owned ABI selector."""
     if graphics != 'aurora':
         return None
     if render_pipeline == 'auto':
         render_pipeline = 'packet' if game_state else 'retail'
+    if gpu_frame_packets is None:
+        gpu_frame_packets=bool(function_native and render_pipeline=='retail' and copy_ownership(
+            graphics,gx_copies,direct_display_copy=direct_display_copy,game_state=game_state)['gpu_owned_textures'])
     from pipeline_cache import selected_runtime_recipe_abi
     return selected_runtime_recipe_abi(render_pipeline, gpu_frame_packets, core_source=core_source)
 
@@ -322,7 +325,7 @@ def copy_ownership(graphics='aurora', gx_copies='auto', *, direct_display_copy=F
             'gpu_owned_textures':mode=='gpu-owned'}
 
 
-def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str="coupled",firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,resource_epochs:bool|None=None,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool=False,gx_one_copy:bool=False,persistent_geometry:bool=False,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
+def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=None,cycle_cap:int=16384,sdk_hle:bool=True,title_math:bool=False,memory_watch:bool=False,fifo_worker:bool=True,gpu_visible_cache:bool=False,cooperative_vi:bool=False,graphics:str="aurora",dsp:str="hle",dsp_aot_dir:Path|None=None,bios:Path|None=None,scheduler:str="immediate",native_rel:str="checked",service_stack:str|None=None,firmware_blocks:str="reference",firmware_services:str="original",firmware_cpu:str="reference",copy_owner:str="auto",gx_submission:str="segmented",firmware_access:str="checked",gx_completion:str="physical",native_pipeline:bool=False,firmware_gx_group:str="entries",firmware_timing:str="strict",render_pipeline:str="auto",vertex_preparation:str="planned",firmware_sampler:str="reference",compiled_surfaces:bool=False,*,resource_epochs:bool|None=None,direct_display_copy:bool=False,function_native_sources:Path|None=None,gx_copies:str='auto',protected_xfb_memory:bool=False,gpu_frame_packets:bool|None=None,gx_one_copy:bool|None=None,persistent_geometry:bool|None=None,function_stack_spans:bool|None=None,gba_link=None,netplay:bool=False,recomp_net_root:Path|None=None,native_thp_video:bool=False,game_state:bool=False,build_type:str='Release',development:bool=False,object_cache:Path|None=None,object_cache_size:str|None=None) -> Path:
     if build_type not in ('Release','Debug'):raise ValueError('Choose the engine quick or release build')
     # Opt-in shared compiled-object cache; GCNLLR_OBJECT_CACHE when not given.
     shared_objects=resolve_object_cache(object_cache,object_cache_size)
@@ -347,6 +350,12 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         raise ValueError('Native sampler requires the verified native GX caller provider')
     if vertex_preparation not in ('planned','reference'):raise ValueError('Unknown vertex preparation')
     if render_pipeline=='auto':render_pipeline='retail' if graphics=='aurora' and not game_state else 'packet'
+    # A single synchronous owner retains copies until a real observer.
+    # Keep explicit provider selections and their compatibility checks.
+    native_retail=bool(function_manifest and render_pipeline=='retail' and gpu_owned_textures)
+    if gpu_frame_packets is None:gpu_frame_packets=native_retail
+    if gx_one_copy is None:gx_one_copy=native_retail and gpu_frame_packets and not protected_xfb_memory
+    if service_stack is None:service_stack='native-memory' if native_retail else 'coupled'
     if gx_one_copy and (not gpu_frame_packets or protected_xfb_memory or render_pipeline!='retail'):
         raise ValueError('One-copy GX requires guarded memory and a single native frame owner')
     if gpu_frame_packets and not gpu_owned_textures:
@@ -357,10 +366,6 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         resident_xfb=True;cooperative_vi=True;fifo_worker=False;gx_submission='queued'
     if protected_xfb_memory and (not gpu_owned_display or os.name!='nt' or memory_watch or native_rel!='checked'):
         raise ValueError('Protected XFB memory requires a Windows GPU-owned display with no competing memory observer')
-    if persistent_geometry:
-        if graphics!='aurora' or not gpu_visible_cache:
-            raise ValueError('Persistent geometry requires Aurora and visible memory epochs')
-        compiled_surfaces=True
     if compiled_surfaces and render_pipeline!='retail':raise ValueError('Prepared surfaces require the Aurora retail renderer')
     if direct_display_copy and (graphics!='aurora' or resident_xfb or gx_submission!='segmented'):
         raise ValueError('Direct display copies require eager Aurora graphics')
@@ -400,7 +405,12 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
     if fifo_worker and memory_watch:raise ValueError('Concurrent FIFO translation requires content hashing; write-watch queries require stopped writers')
     can_track=bool(function_manifest and sdk_hle and resident_xfb and render_pipeline=='retail'
                    and not (fifo_worker or memory_watch or gpu_visible_cache or protected_xfb_memory))
-    if resource_epochs is None:resource_epochs=False
+    if resource_epochs is None:resource_epochs=native_retail and can_track
+    if persistent_geometry is None:persistent_geometry=native_retail and (gpu_visible_cache or resource_epochs)
+    if persistent_geometry:
+        if render_pipeline!='retail' or not (gpu_visible_cache or resource_epochs):
+            raise ValueError('Persistent geometry requires retail Aurora and observed memory epochs')
+        compiled_surfaces=True
     if resource_epochs and not can_track:
         raise ValueError('Resource tracking requires synchronous retail HLE and checked MEM1 writes')
     if cooperative_vi and not fifo_worker and not (streamed_copies or resident_xfb):raise ValueError('Cooperating VI requires threaded translation or an observed owner-copy group')
@@ -713,26 +723,26 @@ def add_selection_arguments(parser):
     parser.add_argument('--native-rel',choices=('checked','observed'),default='checked',help='Build-time REL validation/dispatch provider; observed requires a compatible native module')
     parser.add_argument('--sdk',choices=('hle','lle'),default='hle')
     parser.add_argument('--title-math',action=argparse.BooleanOptionalAction,default=False,help='Test the title module optional geometry/math provider')
-    parser.add_argument('--memory-cache',choices=('auto','resources','watch','hash','visible'),default='hash')
+    parser.add_argument('--memory-cache',choices=('auto','resources','watch','hash','visible'),default='auto')
     parser.add_argument('--gx-worker',choices=('threaded','synchronous'),default='threaded')
     parser.add_argument('--gx-sync',choices=('barrier','cooperative'),default='barrier')
-    parser.add_argument('--gx-one-copy',action=argparse.BooleanOptionalAction,default=False,
+    parser.add_argument('--gx-one-copy',action=argparse.BooleanOptionalAction,default=None,
         help='Feed gather writes directly into guarded host-native command storage')
-    parser.add_argument('--gx-frame-packets',action=argparse.BooleanOptionalAction,default=False,
+    parser.add_argument('--gx-frame-packets',action=argparse.BooleanOptionalAction,default=None,
         help='Queue GPU-owned display and texture copies together until the consuming frame or a real byte observer')
     parser.add_argument('--gx-copies',choices=('auto',*GX_COPY_MODES),default='auto',
         help='EFB copy ownership; auto is gpu-owned on Aurora unless another selection requires eager copies')
     parser.add_argument('--copy-owner',choices=('auto','whole','sliced'),default='auto',help='Build-time ownership; whole retains the other composed GPU optimizations')
     parser.add_argument('--gx-submission',choices=('segmented','batched','queued'),default='segmented',help='Build-time graphics packet and resource publication provider')
     parser.add_argument('--gx-completion',choices=('physical','owned'),default='physical',help='Build-time PE completion provider; owned retains physical waits on actual observations')
-    parser.add_argument('--service-stack',choices=('coupled','independent','native-video','native-memory'),default='coupled')
+    parser.add_argument('--service-stack',choices=('coupled','independent','native-video','native-memory'),default=None)
     parser.add_argument('--firmware-blocks',choices=('reference','prepared','lean','lean-memory','behaviour','behaviour-memory'),default='reference')
     parser.add_argument('--firmware-services',choices=('original','sdk','native-gx','native-gx-inline','module-native'),default='original')
     parser.add_argument('--firmware-gx-group',choices=('entries','closures'),default='entries',help='Experimental complete native GX call groups, including verified helper bodies')
     parser.add_argument('--firmware-access',choices=('checked','spans'),default='checked')
     parser.add_argument('--firmware-sampler',choices=('reference','native'),default='reference')
     parser.add_argument('--firmware-timing',choices=('strict','bounded'),default='strict',help='Experimental bounded native operations, with full guest-cycle charge and deferred interior events')
-    parser.add_argument('--persistent-geometry',action=argparse.BooleanOptionalAction,default=False,
+    parser.add_argument('--persistent-geometry',action=argparse.BooleanOptionalAction,default=None,
         help='Retain GX geometry across frames using visible memory epochs')
     parser.add_argument('--function-stack-spans',action=argparse.BooleanOptionalAction,default=None,
         help='One ordinary RAM admission check for each generated stack access span (default: on for function-native builds)')

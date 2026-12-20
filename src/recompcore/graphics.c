@@ -297,6 +297,7 @@ static int pending_read(void* user,u32 address,u32 size) {
     return gcn_resident_memory_pending(g->resident,offset,size);
 }
 static int prepare_read(void* user,u32 address,u32 size) {
+    ++((GcnNativeGraphics*)user)->renderer_prepares;
     return gcn_native_graphics_prepare_memory(user,address&0x1fffffffu,size,false);
 }
 static int retire_copy(void* user,u64 token) {
@@ -378,6 +379,7 @@ static bool consume(GcnNativeGraphics* g) {
            !gcn_cp_at_breakpoint(&g->cp)) {
         const u32 offset=gcn_cp_fifo_read_pointer(&g->cp)&0x1FFFFFFFu;
         if (offset>g->cpu->ram_size || 32u>g->cpu->ram_size-offset) return fail(g);
+        ++g->fifo_prepares[0];
         if(!gcn_native_graphics_prepare_memory(g,offset,32,false))return false;
         if (g->batch_size==sizeof(g->batch) && !submit_batch(g)) return false;
         memcpy(g->batch+g->batch_size,g->cpu->ram+offset,32);g->batch_size+=32;
@@ -392,6 +394,7 @@ static bool burst(GcnNativeGraphics* g) {
         fprintf(stderr,"[native-gp] pointer-mismatch pc=%08X pi=%08X..%08X:%08X cp-rptr=%08X burst=%llu\n",
             g->cpu->pc,g->pi[PI_FIFO_BASE],g->pi[PI_FIFO_END],wptr,gcn_cp_fifo_read_pointer(&g->cp),(unsigned long long)g->bursts);
     if (offset>g->cpu->ram_size || 32u>g->cpu->ram_size-offset) return fail(g);
+    ++g->fifo_prepares[1];
     if(!gcn_native_graphics_prepare_memory(g,offset,32,true))return false;
     if (g_mem_write_journal) g_mem_write_journal(offset,32,g_mem_write_journal_user);
     memcpy(g->cpu->ram+offset,g->gather,32);
@@ -465,13 +468,51 @@ static bool commit_direct_gather(GcnNativeGraphics* g) {
     if(g_mem_write_journal)g_mem_write_journal(at,32,g_mem_write_journal_user);
     dol_guest_memory_dirty_mark(at,32);
     g->pi[PI_FIFO_WPTR]=next;++g->bursts;g->direct_bytes+=32;
-    gcn_cp_gather_pipe_bursted(&g->cp,next);gcn_cp_gpu_consume_chunk(&g->cp);
-    if(gcn_cp_at_breakpoint(&g->cp)) {
+    /* begin_direct_gather admitted an empty linked ring with a synchronous
+     * reader on this exact block. Both status samples see a distance of
+     * zero. Without a breakpoint or asserted IRQ, only the pointers change.
+     * PI and CP writes revoke the reservation before changing any register. */
+    GcnCp* cp=&g->cp;
+    if(!cp->bp_enable && !cp->irq_level && !cp->lo_wm_int) {
+        cp->reg[GCN_CP_FIFO_WPTR_LO/2]=cp->reg[GCN_CP_FIFO_RPTR_LO/2]=(u16)next;
+        cp->reg[GCN_CP_FIFO_WPTR_LO/2+1]=cp->reg[GCN_CP_FIFO_RPTR_LO/2+1]=(u16)(next>>16);
+        ++g->linked_bursts;
+        return true;
+    }
+    gcn_cp_gather_pipe_bursted(cp,next);gcn_cp_gpu_consume_chunk(cp);
+    if(gcn_cp_at_breakpoint(cp)) {
         ++g->direct_breakpoints;
         return submit_batch(g);
     }
     return true;
 }
+/* The owner can grant the next private slot at publication if no older
+ * logical address still uses it. Host wrap, batch submission, redirection,
+ * reclaim and breakpoints continue to use begin_direct_gather. A grant
+ * alone never publishes any bytes or advances the clock. */
+bool gcn_native_graphics_finish_word(GcnNativeGraphics* g,u32 size,u32 value) {
+    GcnGxFifoOwner* fifo=&g->direct_fifo;
+    u8* out=fifo->storage+fifo->cursor+g->gather_size;
+    if(size==4) {
+        out[0]=(u8)(value>>24);out[1]=(u8)(value>>16);
+        out[2]=(u8)(value>>8);out[3]=(u8)value;
+    } else if(size==2) {
+        out[0]=(u8)(value>>8);out[1]=(u8)value;
+    } else *out=(u8)value;
+    g->gather_size=0;
+    g->direct_gather=false;
+    if(!commit_direct_gather(g))return false;
+    g->bytes+=size;
+    if(!g->cp.bp_enable && fifo->cursor && fifo->ready_size<sizeof(g->batch)) {
+        const u32 old=fifo->slots[fifo->cursor/GCN_GX_FIFO_BLOCK];
+        if(!old || fifo->locations[old-1u]!=fifo->cursor+1u) {
+            g->direct_gather=true;
+            ++g->chained_bursts;
+        }
+    }
+    return true;
+}
+
 static void preserve_partial_gather(GcnNativeGraphics* g) {
     if(g->direct_gather && g->gather_size)
         memcpy(g->gather,g->direct_fifo.storage+g->direct_fifo.cursor,g->gather_size);
@@ -780,6 +821,9 @@ void gcn_native_graphics_stop(GcnNativeGraphics* g) {
         fprintf(stderr,"[native-cp-breakpoints] arms=%llu control-stops=%llu direct-stops=%llu\n",
             (unsigned long long)g->cp_breakpoint_arms,(unsigned long long)g->cp_control_stops,
             (unsigned long long)g->direct_breakpoints);
+        fprintf(stderr,"[native-gx-linked] synchronous=%llu chained=%llu bursts=%llu\n",
+            (unsigned long long)g->linked_bursts,(unsigned long long)g->chained_bursts,
+            (unsigned long long)g->bursts);
         gcn_gx_fifo_owner_close(&g->direct_fifo,g->cpu->ram,g->resident_pages);
 #endif
     }

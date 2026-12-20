@@ -46,7 +46,17 @@ class Status(c.Structure):
               ('resident_copies',c.c_uint64),('resident_materializations',c.c_uint64),('resident_scanouts',c.c_uint64),
               ('resident_textures',c.c_uint64),('resident_texture_hits',c.c_uint64),
               ('resident_texture_materializations',c.c_uint64),('resident_texture_incompatible',c.c_uint64),
-              ('pointer',GxPointer)]
+              ('pointer',GxPointer),
+              ('palette_hits',c.c_uint64),('palette_misses',c.c_uint64*6),('palette_uncached',c.c_uint64),
+              ('palette_conversions',c.c_uint64),('palette_convert_ns',c.c_uint64),('palette_create_ns',c.c_uint64),
+              ('static_texture_hits',c.c_uint64),('static_texture_misses',c.c_uint64*6),
+              *((name,c.c_uint64) for name in (
+                  'static_texture_uncached','static_texture_creates','static_texture_create_ns',
+                  'dynamic_palette_conversions','texture_upload_bytes','eager_texture_copies','owned_texture_copies',
+                  'copy_resolve_ns','copy_segment_ns','copy_wait_ns','copy_encode_ns','copy_write_ns',
+                  'owned_copy_capture_ns','reinterpret_count','reinterpret_ns','render_cpu_ns','fifo_cpu_ns',
+                  'compile_cpu_ns','cache_writer_cpu_ns','blob_writer_cpu_ns','resource_compares',
+                  'resource_compare_bytes','resource_skipped_bytes','resource_verified','resource_refreshes'))]
 START=c.CFUNCTYPE(c.c_int,c.POINTER(Config))
 FIFO=c.CFUNCTYPE(c.c_int,c.POINTER(c.c_uint8),c.c_uint32)
 DRAIN=c.CFUNCTYPE(c.c_int)

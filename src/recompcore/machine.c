@@ -217,7 +217,9 @@ typedef struct GcnNativeMachine {
     GcnNativeClock clock_registers;
     u64 dispatches;
     u64 native_dispatches;
-    u64 native_misses;
+    u64 native_misses,fallback_ticks,prepare_cpu[2];
+    u64 gather_stores,gather_bytes,scalar_device,scalar_flagged;
+    u64 scalar_cross,scalar_reservation,scalar_journal;
     GcnNativeFallback fallback;
     u64 unsupported_instructions;
     u64 unsupported_io;
@@ -268,6 +270,7 @@ static GcnNativeMachine machine;
 static bool services_observe(GcnNativeMachine*,u32);
 static bool memory_prepare(void* user,u32 offset,u32 size,bool writing) {
     GcnNativeMachine* m=user;
+    ++m->prepare_cpu[writing];
     if(gcn_native_graphics_prepare_memory(&m->graphics,offset,size,writing))return true;
     m->failed=true;
     if(m->cpu)m->cpu->exception|=PPC_EXC_PROGRAM;
@@ -962,6 +965,19 @@ static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
 #endif
     s->resource_arms=m->graphics.resource_arms;s->resource_traps=m->graphics.resource_traps;
     s->prepare_read=m->graphics.prepares[0];s->prepare_write=m->graphics.prepares[1];
+    s->native_misses=m->native_misses;
+    s->interpreted_instructions=m->fallback.instructions;
+    s->fallback_ns=gcn_frame_ns(&m->frame_cost,m->fallback_ticks);
+    s->gather_stores=m->gather_stores;s->gather_bytes=m->gather_bytes;
+    s->scalar_device=m->scalar_device;s->scalar_flagged=m->scalar_flagged;
+    s->scalar_cross=m->scalar_cross;s->scalar_reservation=m->scalar_reservation;
+    s->scalar_journal=m->scalar_journal;
+    s->prepare_cpu_read=m->prepare_cpu[0];s->prepare_cpu_write=m->prepare_cpu[1];
+    s->prepare_fifo_read=m->graphics.fifo_prepares[0];s->prepare_fifo_write=m->graphics.fifo_prepares[1];
+    s->prepare_gx_read=m->graphics.renderer_prepares;
+    s->resource_compares=gx->resource_compares;s->resource_compare_bytes=gx->resource_compare_bytes;
+    s->resource_skipped_bytes=gx->resource_skipped_bytes;s->resource_verified=gx->resource_verified;
+    s->resource_refreshes=gx->resource_refreshes;
     s->prepare_resource_read=m->graphics.resource_prepares[0];
     s->prepare_resource_write=m->graphics.resource_prepares[1];
     s->gx_reinterpret_count=gx->reinterpret_count;s->gx_reinterpret_ns=gx->reinterpret_ns;
@@ -992,6 +1008,9 @@ static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     handheld_counters(m,s);
 #endif
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    s->gather_inline=m->function_cpu.gather.stores;
+    s->gather_stores+=m->function_cpu.gather.stores;
+    s->gather_bytes+=m->function_cpu.gather.appended;
     s->ppc_thread_saves=m->function_resume_events[GCN_RESUME_THREAD_SAVE];
     s->ppc_frame_waits=m->frame_wait_count;
     s->ppc_frame_wait_cycles=m->frame_wait_cycles;
@@ -1203,6 +1222,9 @@ static void field_present(void* user,double seconds) {
 #ifdef GCNLLR_NATIVE_AUDIO_HOST
     work.audio_submit_ns=gcn_native_audio_host_submit_ns();
     work.stage.audio_cpu_ns=gcn_native_audio_worker_ns();
+    const GcnNativeAudioHostStats sound=gcn_native_audio_host_stats();
+    work.stage.audio_missing_bytes=sound.missing_bytes;
+    work.stage.audio_producer_frames=sound.producer_frames;
 #endif
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
     memcpy(work.native_resume,m->function_resume_events,sizeof(work.native_resume));
@@ -1882,7 +1904,9 @@ static void unsupported_instruction(CPUState* cpu, u32 raw, u32 cia) {
     m->failed=true;
 #else
     const s64 downcount=cpu->downcount;
+    const u64 fallback_start=gcn_frame_now();
     if(!gcn_native_fallback_instruction(cpu,&m->fallback,raw,cia))m->failed=true;
+    m->fallback_ticks+=gcn_frame_now()-fallback_start;
     /* The generated instruction body owns its cycle charge. */
     cpu->downcount=downcount;
 #endif
@@ -2842,7 +2866,9 @@ int main(int argc, char** argv) {
             const u32 miss_pc=cpu->pc;
             const u64 interpreted=machine.fallback.instructions;
 #endif
+            const u64 fallback_start=gcn_frame_now();
             if(!gcn_native_fallback_step(cpu,&machine.fallback))machine.failed=true;
+            machine.fallback_ticks+=gcn_frame_now()-fallback_start;
             GCN_DEV(dev_miss_instructions(&machine,miss_pc,machine.fallback.instructions-interpreted));
 #endif
         } else {
@@ -2957,6 +2983,21 @@ int main(int argc, char** argv) {
 #endif
     GcnNativeAudioStats audio_stats=gcn_native_audio_stats(machine.native_audio);
     u64 ppc_native=machine.ppc_native_instructions;
+#if GCNLLR_GPU_RESOURCE_EPOCHS
+    const char* identity="epochs";
+#elif GCNLLR_GPU_VISIBLE_CACHE
+    const char* identity="visible";
+#elif GCNLLR_MEMORY_WATCH
+    const char* identity="watch";
+#else
+    const char* identity="hash";
+#endif
+#ifdef GCNLLR_FUNCTION_NATIVE_CPU
+    fprintf(stderr,"[system-path] scalar=inline resource-identity=%s gather=%s\n",identity,
+            machine.function_cpu.gather.observe ? "direct" : "callback");
+#else
+    fprintf(stderr,"[system-path] scalar=host resource-identity=%s gather=callback\n",identity);
+#endif
 #if !GCNLLR_NATIVE_INSTRUCTION_STATE
     /* Bodies without per-instruction state count no native instructions, so
      * no instruction share exists. Report what this build does count. */

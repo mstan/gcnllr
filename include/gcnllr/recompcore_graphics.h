@@ -25,7 +25,7 @@ typedef struct GcnNativeGraphics {
     GcnMemoryWatch* memory_watch;
     GcnMemoryGuards* memory_guards;
     GcnResidentMemory* resident;
-    u64 resource_arms,resource_traps,prepares[2],resource_prepares[2];
+    u64 resource_arms,resource_traps,prepares[2],resource_prepares[2],fifo_prepares[2],renderer_prepares;
     u8* resident_pages; /* Same owner-only flags bound by native CPU. */
     const GcnResidentPageBounds* resident_bounds;
     GcnResidentPageBounds resource_bounds[GCN_NATIVE_MEMORY_PAGE_COUNT];
@@ -41,6 +41,7 @@ typedef struct GcnNativeGraphics {
     bool direct_gather,publication_pending;
     u64 direct_bytes,direct_observed_blocks,direct_reclaimed_blocks,direct_rebinds;
     u64 direct_breakpoints,cp_breakpoint_arms,cp_control_stops;
+    u64 linked_bursts,chained_bursts;
     u64 elapsed,bytes,bursts,copies,xfb_generation,presented_generation,finish_signals;
     u32 presented_address,presented_width,presented_height,presented_stride;
     u64 presented_token;
@@ -71,6 +72,9 @@ bool gcn_native_graphics_protect_aliases(GcnNativeGraphics*,u8* const* guest_vie
 bool gcn_native_graphics_prepare_memory(GcnNativeGraphics*,u32 offset,u32 size,bool writing);
 bool gcn_native_graphics_read(GcnNativeGraphics*,u32 address,u8 size,u64* value);
 bool gcn_native_graphics_write(GcnNativeGraphics*,u32 address,u8 size,u64 value);
+#if GCNLLR_GX_ONE_COPY
+bool gcn_native_graphics_finish_word(GcnNativeGraphics*,u32,u32);
+#endif
 bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
