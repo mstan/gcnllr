@@ -411,12 +411,16 @@ struct GcnNativeDebug {
                 // Sub-phases fold into their parent so the eleven buckets
                 // keep their meaning; "split" lists every phase unfolded.
                 uint64_t top[GCN_FRAME_TOP_PHASE_COUNT]{};
-                Object split;
+                Object split,main_cycles;
                 for(unsigned phase=0;phase<GCN_FRAME_PHASE_COUNT;phase++) {
                     top[gcn_frame_parent(GcnFramePhase(phase))]+=sample.phase_ns[phase];
                     split[split_keys[phase]]=number(sample.phase_ns[phase]);
+                    std::string key=split_keys[phase];
+                    main_cycles[key.substr(0,key.size()-3)]=number(sample.main_cycles[phase]);
                 }
                 for(unsigned phase=0;phase<GCN_FRAME_TOP_PHASE_COUNT;phase++)row[keys[phase]]=number(top[phase]);
+                main_cycles["thread_total"]=number(sample.thread_cycles);
+                row["main_cycles"]=Value(main_cycles);
                 row["split"]=Value(split);
                 row["stage"]=stage_counters(sample.work.stage);
                 if(config.dev_rings && config.dev_rings->counters) {

@@ -53,6 +53,9 @@ typedef struct GcnNativeGraphics {
     int (*ui_transform)(float,float,float,float);
     GcnGxFifoOwner direct_fifo;
     bool direct_gather,publication_pending;
+    u64 efb_peeks,efb_peek_downloads,efb_peek_download_bytes;
+    u64 deferred_batches,deferred_points,deferred_results,deferred_late;
+    u64 gather_reject[10];
     u64 direct_bytes,direct_observed_blocks,direct_reclaimed_blocks,direct_rebinds;
     u64 direct_breakpoints,cp_breakpoint_arms,cp_control_stops;
     u64 linked_bursts,chained_bursts;
@@ -93,6 +96,7 @@ bool gcn_native_graphics_gather_bytes(GcnNativeGraphics*,const u8*,u32 size);
 bool gcn_native_graphics_flush_gather(GcnNativeGraphics*);
 bool gcn_native_graphics_ui_view(GcnNativeGraphics*,float scale,float anchor);
 bool gcn_native_graphics_advance(GcnNativeGraphics*,u64 cycles);
+bool gcn_native_graphics_submit_points(GcnNativeGraphics*);
 bool gcn_native_graphics_drain(GcnNativeGraphics*);
 /* Retrace-boundary GX service: submit consumed FIFO bytes and publish completed
  * copies and PE finish/token interrupts (or drain the blocking renderer). It

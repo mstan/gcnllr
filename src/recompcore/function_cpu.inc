@@ -1181,8 +1181,29 @@ bool dr_native_write_overlaps(const DrNativeCpu* native,u32 page,u32 offset,u32 
     return gcn_resident_page_overlaps(m->graphics.resource_bounds[page],offset,limit);
 }
 #endif
+// A binding must explicitly opt into delayed, keyed results. Callers with
+// immediate data dependencies continue through their ordinary MMIO reads.
+int dr_native_depth_points(DrNativeCpu* native,u32* records,u32 count,u32 capacity) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    extern int gcnllr_native_gx_depth_points(u32*,u32,u32,u32*,u32*);
+    GcnNativeMachine* m=native->host;
+    GcnNativeGraphics* g=&m->graphics;
+    if(!g->renderer || count>capacity)return -1;
+    u32 completed=0,pending=0;
+    if((count && !gcn_native_graphics_submit_points(g)) ||
+       !gcnllr_native_gx_depth_points(records,count,capacity,&completed,&pending))
+        function_memory_fault(native,0xc8400000u);
+    g->efb_peeks+=count;g->deferred_batches+=count!=0;g->deferred_points+=count;
+    g->deferred_results+=completed;g->deferred_late+=pending!=0;
+    return (int)completed;
+#else
+    (void)native;(void)records;(void)count;(void)capacity;return -1;
+#endif
+}
 static inline void scalar_callback(GcnNativeMachine* m,u32 address,unsigned size,bool writing) {
-    if((address&~0x40000000u)-0x80000000u>=m->cpu->ram_size)++m->scalar_device;
+    if((address&~0x40000000u)-0x80000000u>=m->cpu->ram_size) {
+        ++m->scalar_device;++m->scalar_class[address>>28];
+    }
     else if(writing && m->cpu->reserve_valid)++m->scalar_reservation;
     else if(writing && g_mem_write_journal)++m->scalar_journal;
     else if((address&4095u)>4096u-size)++m->scalar_cross;
@@ -1570,6 +1591,11 @@ static bool function_cpu_run(GcnNativeMachine* m) {
         .mem1=m->cpu->ram,
         .mem1_size=g_ppc_guest_aliases_overlap_mem1 ? 0u : m->cpu->ram_size,
         .memory_pages=gcnllr_memory_pages,
+        // locked_cache_dma completes on this thread before the next
+        // instruction. Journals and reservations still gate direct stores.
+        .locked_cache=m->locked_cache,
+        .locked_cache_size=g_ppc_guest_aliases_overlap_mem1 ? 0u : sizeof(m->locked_cache),
+        .quant_device=&m->scalar_quant_device,
         .mem1_page_ranges=m->graphics.resident_bounds,
         .mem1_page_range_flag=m->graphics.resident_bounds ? GCN_RESIDENT_PAGE_FLAG : 0u,
 #if GCNLLR_GX_ONE_COPY

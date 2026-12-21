@@ -93,6 +93,15 @@ typedef enum GcnFrameWaitOutcome {
     X(gba_halted_skips) X(gba_halt_wakes) \
     X(gba_presenter_ns) X(gba_gl_frames) X(gba_gl_vram_bytes) X(gba_gl_plane_bytes) X(gba_gl_draws) \
     X(gba_instruction_ticks) X(gba_block_boundaries) X(gba_bus_calls) X(gba_device_runs) X(gba_scanlines) \
+    X(efb_peeks) X(efb_peek_downloads) X(efb_peek_download_bytes) X(deferred_batches) \
+    X(deferred_points) X(deferred_results) X(deferred_late) X(scalar_quant_device) \
+    X(scalar_device_0) X(scalar_device_1) X(scalar_device_2) X(scalar_device_3) \
+    X(scalar_device_4) X(scalar_device_5) X(scalar_device_6) X(scalar_device_7) \
+    X(scalar_device_8) X(scalar_device_9) X(scalar_device_a) X(scalar_device_b) \
+    X(scalar_device_c) X(scalar_device_d) X(scalar_device_e) X(scalar_device_f) \
+    X(gather_reject_pages) X(gather_reject_link) X(gather_reject_read) X(gather_reject_breakpoint) \
+    X(gather_reject_pending) X(gather_reject_align) X(gather_reject_bounds) X(gather_reject_pointer) \
+    X(gather_reject_base) X(gather_reject_end) \
     X(phase_switches) X(device_credits) X(device_services) X(resource_arms) X(resource_traps) \
     X(prepare_read) X(prepare_write) X(prepare_resource_read) X(prepare_resource_write) \
     X(native_misses) X(interpreted_instructions) X(fallback_ns) \
@@ -195,7 +204,7 @@ typedef struct GcnDisplayCopyTracker {
 
 typedef struct GcnFrameCost {
     uint64_t field, time_ns, xfb_generation, disc_io_ns, phase_ns[GCN_FRAME_PHASE_COUNT];
-    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT],thread_cycles;
+    uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT],main_cycles[GCN_FRAME_PHASE_COUNT],thread_cycles;
     uint32_t processor,context_switches;
     GcnFrameWork work;
     GcnFieldTimeline timeline;
@@ -208,6 +217,7 @@ typedef struct GcnFrameCostRing {
     GcnFieldTimeline timeline;
     uint64_t scanout_copy_cursor;
     uint64_t last_field, ticks[GCN_FRAME_PHASE_COUNT], cursor, ticks_per_second;
+    uint64_t main_cycles[GCN_FRAME_PHASE_COUNT], main_cursor;
     uint64_t phase_cycles[GCN_FRAME_PHASE_COUNT], cycle_cursor, thread_cursor, phase_switches;
     uint32_t switch_cursor;
     GcnFramePhase phase;
