@@ -1,7 +1,16 @@
 # SPDX-License-Identifier: MIT
 """Bounded GameCube REL, Yaz0, RARC, U8 and FSYS input readers. No machine state."""
 from dataclasses import dataclass
+import re
 import struct
+
+
+def module_filename(name, build):
+    """Strip only a declared disc namespace, before validating the local basename."""
+    prefix = build.get('rel_prefix', '')
+    if not isinstance(prefix, str) or (prefix and not re.fullmatch(r'[A-Za-z0-9_]+\.', prefix)):
+        raise ValueError('Invalid retail REL prefix')
+    return name.removeprefix(prefix)
 
 
 def u32(data, offset):

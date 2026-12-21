@@ -16,6 +16,9 @@ void dr_native_ui_view_layout(DrNativeCpu*,uint32_t columns,uint32_t rows,uint32
 /* The next display copy contains proportional artwork in its center.
  * Extend the surrounding colors on the host display only. */
 void dr_native_ui_view_artwork(float fraction);
+/* Center the entire next display copy in this fraction of the host width.
+ * Guest copies, clipping and geometry are unaffected. */
+void dr_native_ui_view_fit(float fraction);
 /* Host side: the machine samples the host output view once per field and
  * latches it; the ratio above then reads only the latched value. Unmodified
  * framing yields ratio 1, an unavailable output size ratio 0. */

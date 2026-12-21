@@ -1717,6 +1717,61 @@ static void io_failure(CPUState* cpu, const char* operation, u32 address, u8 siz
     cpu->exception |= PPC_EXC_PROGRAM;
 }
 
+/* Data aliases outside the fixed console windows. The SDK can install a
+ * hashed page table and change mappings live. Walk it on demand so tlbie
+ * never leaves a cached host pointer behind. No implicit low-RAM mirror. */
+static bool data_page(GcnNativeMachine* m,u32 ea,bool store,u32* physical) {
+    CPUState* cpu=m->cpu;
+    const u32 sdr=m->spr[25],sr=cpu->sr[ea>>28];
+    if(!(cpu->msr&PPC_MSR_DR) || !sdr || (sr&0x80000000u))return false;
+    const u32 vsid=sr&0xffffffu;
+    const u32 hash=(vsid^((ea>>12)&0xffffu))&0x7ffffu;
+    const u32 mask=((sdr&511u)<<16)|0xffffu;
+    if((sdr&0xffff0000u)&mask)return false;
+    for(u32 h=0;h<2;++h) {
+        const u32 group=(sdr&0xffff0000u)|(((h?~hash:hash)<<6)&mask);
+        if(group>=cpu->ram_size || cpu->ram_size-group<64 ||
+           !memory_prepare(m,group,64,false))return false;
+        const u32 tag=0x80000000u|(vsid<<7)|(h<<6)|((ea>>22)&63u);
+        for(u32 i=group;i<group+64;i+=8) {
+            if(read_be32(cpu->ram+i)!=tag)continue;
+            const u32 pte=read_be32(cpu->ram+i+4),pp=pte&3u;
+            const bool key=(sr&((cpu->msr&PPC_MSR_PR)?0x20000000u:0x40000000u))!=0;
+            if((key && !pp) || (store && (pp==3 || (key && pp!=2))))return false;
+            const u32 page=pte&0xfffff000u;
+            if(page>=cpu->ram_size || cpu->ram_size-page<4096)return false;
+            const u32 updated=pte|0x100u|(store?0x80u:0);
+            if(updated!=pte) {
+                if(!memory_prepare(m,i+4,4,true) || !dma_memory_written(m,i+4,4))return false;
+                write_be32(cpu->ram+i+4,updated);
+            }
+            *physical=page|(ea&4095u);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool paged_scalar(GcnNativeMachine* m,u32 ea,u8 size,bool store,u64* value) {
+    if(!size || size>8 || ea>UINT32_MAX-(size-1u))return false;
+    u32 offsets[2];
+    const u32 left=4096u-(ea&4095u),first=size<left?size:left;
+    if(!data_page(m,ea,store,offsets) ||
+       (size>first && !data_page(m,ea+first,store,offsets+1)))return false;
+    if(!store)*value=0;
+    for(u32 i=0;i<size;) {
+        const u32 offset=offsets[i!=0],count=i?size-first:first;
+        if(!memory_prepare(m,offset,count,store) ||
+           (store && !dma_memory_written(m,offset,count)))return false;
+        u8* bytes=m->cpu->ram+offset;
+        for(u32 j=0;j<count;++j,++i) {
+            if(store)bytes[j]=(u8)(*value>>((size-1-i)*8));
+            else *value=(*value<<8)|bytes[j];
+        }
+    }
+    return true;
+}
+
 static u64 read_register(CPUState* cpu,u32 address,u8 size) {
     GcnNativeMachine* m=cpu->external_user_data;
     u64 value;
@@ -1743,6 +1798,7 @@ static u64 read_register(CPUState* cpu,u32 address,u8 size) {
     if (gcn_native_peripherals_read(&m->peripherals,address,size,&value)) {
         peripheral_irqs(m);return value;
     }
+    if(paged_scalar(m,address,size,false,&value))return value;
     io_failure(cpu, "read", address, size);
     return 0;
 }
@@ -1810,6 +1866,7 @@ static void write_register(CPUState* cpu,u32 address,u64 value,u8 size) {
         peripheral_irqs(m);
         return;
     }
+    if(paged_scalar(m,address,size,true,&value))return;
     io_failure(cpu, "write", address, size);
 }
 

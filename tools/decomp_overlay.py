@@ -214,6 +214,7 @@ def module_overlay(root, record, original, *, rel, extents=None):
 
 def load(profile, work, checkout):
     from native_title import checked_checkout
+    from rel_format import module_filename
     checked_checkout(checkout, profile['annotation_commit'])
     if digest(work / 'main.dol') != profile['dol_sha256']:
         raise ValueError('Original DOL identity differs')
@@ -224,10 +225,20 @@ def load(profile, work, checkout):
     retail_names = {name.casefold(): name for name in identity['modules']}
     if len(retail_names) != len(identity['modules']):
         raise ValueError('Ambiguous retail module names')
+    # Some DTK objects exist only after the original loader runs. Do not
+    # attach their symbols to another module or assume a runtime address.
+    spec = profile['build'].get('boot_rel')
+    runtime = {spec['object']: spec['sha1']} if spec and spec['name'] not in identity['modules'] else {}
     result = {}
     for index, record in enumerate(objects):
         name = record['object'].split('/')[-1]
         if index:
+            if name in runtime:
+                if (not re.fullmatch(r'[A-Za-z0-9_]+\.rel', name) or
+                        name.casefold() in retail_names or runtime.pop(name) != record['hash']):
+                    raise ValueError('Ambiguous or changed runtime REL: ' + name)
+                continue
+            name = spec['name'] if spec and name == spec['object'] else module_filename(name, profile['build'])
             name = retail_names.get(name.casefold(), name)
         if name in result or not re.fullmatch(r'[A-Za-z0-9_]+\.(dol|rel)', name):
             raise ValueError('Invalid or duplicate decomp module: ' + name)
@@ -238,7 +249,7 @@ def load(profile, work, checkout):
                                       extents=profile.get('annotation_extents', {}).get(name))
     if set(profile.get('annotation_extents', {})) - result.keys():
         raise ValueError('Supplemental extent names an unknown module')
-    if set(result) != {'main.dol', *identity['modules']}:
+    if runtime or set(result) != {'main.dol', *identity['modules']}:
         raise ValueError('Decomp and retail module inventories differ')
     return result
 

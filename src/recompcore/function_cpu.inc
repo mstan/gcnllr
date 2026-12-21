@@ -92,6 +92,15 @@ static void function_check_code(DrNativeCpu*,u32);
 static void function_refresh_entries(GcnNativeMachine*);
 static void function_update_enter(GcnNativeMachine*);
 
+/* Return a build-only producer to the normal host teardown path. Calling
+ * exit on a guest fiber would strand renderer and audio worker cleanup. */
+_Noreturn void gcn_finish_boot_rel(DrNativeCpu* native, bool success) {
+    GcnNativeMachine* m=native->host;
+    m->failed=!success;
+    m->quit=true;
+    function_leave(m);
+}
+
 static _Noreturn void function_unsupported(DrNativeCpu* native, u32 pc, u32 detail) {
     GcnNativeMachine* m=native->host;
     if(m->native_misses<32)fprintf(stderr,"[system-function-native] slow-path pc=%08X detail=%08X\n",pc,detail);
@@ -682,7 +691,15 @@ bool dr_native_gba_power(DrNativeCpu* native,u32 port,bool on) {
 
 void dr_native_ui_view_artwork(float fraction) {
 #if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
-    gcnllr_native_gx_artwork_bounds(fraction);
+    gcnllr_native_gx_artwork_bounds(fraction > 0.f ? fraction : 0.f);
+#else
+    (void)fraction;
+#endif
+}
+
+void dr_native_ui_view_fit(float fraction) {
+#if defined(GCNLLR_NATIVE_RENDERER) && !defined(GCNLLR_SOFTWARE_GRAPHICS)
+    gcnllr_native_gx_artwork_bounds(fraction > 0.f ? -fraction : 0.f);
 #else
     (void)fraction;
 #endif

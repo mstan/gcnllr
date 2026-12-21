@@ -127,6 +127,22 @@ relocation/binding information and reproducible routes in a title profile.
 Shared bodies must not embed a game's guessed addresses. A recognized SDK
 name is not proof of a compatible ABI or complete behavior.
 
+Function-native profiles can declare a disc filename namespace in
+`build.rel_prefix` (one identifier and a trailing dot). Only that prefix
+is stripped from direct REL basenames. Build paths still require simple
+names. The DTK overlay applies the same mapping before checking each hash.
+
+For a title whose startup loads an additional module before user input,
+`build.boot_rel` identifies the DTK basename (`object`), build basename
+(`name`), numeric module `id`, original `sha1` and SDK link `entry`.
+This supports a MEM1 module passed in r3 with terminal relocation streams.
+The developer build runs the game's own disc boot hidden and muted to
+observe that input before the SDK relocates it. It checks the original
+hash before importing that module's symbols or splits. The temporary
+producer has no gameplay role. The final executable contains the checked
+module's native functions and uses the ordinary live link/unlink tracker.
+No RAM snapshot or captured load address is a startup input.
+
 ## Firmware and devices
 
 Disc-only builds start with the mounted disc, a working drive, clock and
@@ -617,6 +633,19 @@ at an adaptive display pixel aspect. Anchors use full-EFB coordinates; raster
 clipping follows the same transform. End every scope in reverse order, including
 early returns. Native fallback discards the abandoned scopes and restores the
 full view. Titles supply layout data and hook bodies; the renderer owns mapping.
+
+A title can bind named functions in a verified relocatable module with
+`rel_hooks(rel, title, canonical)`. Return `None` for unrelated modules.
+The `hooks` dictionary maps function names to entry/exit bodies or to a
+callable that returns the entry, exit and transformed body. The optional
+`preamble` applies only to modified translation units. The generator
+requires unique function symbols in code sections. Use the live guest
+address for module data because a relink can move the section table.
+
+For a complete fixed-aspect screen, call `dr_native_ui_view_fit` before the
+display copy with the fraction of the output width to occupy. The retained
+host image is centered with solid margins. The hint expires at the copy.
+Guest texture copies, positions and clipping remain unchanged.
 
 ## Desktop review
 

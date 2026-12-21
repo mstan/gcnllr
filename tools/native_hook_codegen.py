@@ -34,7 +34,7 @@ def hook_body(entry,leave,body):
               '    if(!'+LIVE+')goto dr_hook_continue;\n')
     return prologue+entry+'\n    dr_hook_continue:;\n    (void)'+LIVE+';\n'+body
 
-def wrap_bodies(directory, hooks):
+def wrap_bodies(directory, hooks, *, rel=False, preamble=''):
     """Add title-owned entry/exit bodies without bypassing a generated return.
 
     Hooks map original addresses to (entry, exit) C statements. Validate the
@@ -45,21 +45,43 @@ def wrap_bodies(directory, hooks):
     pending=[];remaining={f'{int(address,0):08X}':value for address,value in hooks.items()}
     pattern=re.compile(r'(static void dr_native_body_([0-9A-F]{8})\(DrNativeCpu\* cpu, u8\* mem\) \{\n)(.*?)(\n\}\n)',re.S)
     seen=set()
-    for path in directory.glob('native_[0-9]*.c'):
+    for path in directory.glob('native_rel_[0-9]*.c' if rel else 'native_[0-9]*.c'):
         source=path.read_text(encoding='utf-8')
         def decorate(match):
             address=match[2]
             if address not in remaining:return match[0]
             if address in seen:raise ValueError('Duplicate native hook body: '+address)
-            seen.add(address);entry,leave=remaining[address]
-            try:body=hook_body(entry,leave,match[3])
+            seen.add(address)
+            binding=remaining[address]
+            try:
+                original=match[3]
+                if callable(binding):
+                    entry,leave,original=binding(original)
+                else:
+                    entry,leave=binding
+                body=hook_body(entry,leave,original)
             except ValueError as error:raise ValueError(str(error)+': '+address) from None
             return match[1]+body+match[4]
         result=pattern.sub(decorate,source)
-        if result!=source:pending.append((path,result))
+        if result!=source:pending.append((path,preamble+result))
     missing=remaining.keys()-seen
     if missing:raise ValueError('Missing native hook bodies: '+', '.join(sorted(missing)))
     for path,result in pending:path.write_text(result,encoding='utf-8',newline='\n')
+
+def wrap_rel_symbols(directory, module, canonical, hooks, preamble=''):
+    """Bind named functions in this verified REL, before runtime relocation."""
+    addresses={}
+    for symbol in module['symbols']:
+        name=symbol['name']
+        if name not in hooks:continue
+        section=module['binary_sections'][symbol['section']]
+        if symbol['type']!='function' or section['kind']!='code' or name in addresses:
+            raise ValueError('Invalid or ambiguous REL hook: '+name)
+        addresses[name]=hex(canonical+section['file_offset']+symbol['start'])
+    missing=hooks.keys()-addresses.keys()
+    if missing or len(set(addresses.values()))!=len(hooks):
+        raise ValueError('Missing or aliased REL hook: '+str(sorted(missing)))
+    wrap_bodies(directory,{addresses[k]:v for k,v in hooks.items()},rel=True,preamble=preamble)
 
 @contextmanager
 def source_hooks(directory):

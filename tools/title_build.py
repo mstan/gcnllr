@@ -250,11 +250,23 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
                 donor_compiler,descrambler,jobs=jobs)
         if module_options:require_complete_firmware(firmware)
         app=prepare_apploader(work,donor_compiler,work/'apploader.img',jobs)
-        build_host(work,firmware,jobs,app,bios=bios,function_native_sources=functions,
-            build_type='Release' if quality=='release' else 'Debug',development=development,
-            gba_link=profile['build'].get('gba_link'),
-            netplay=bool(profile['application'].get('netplay',False)),
-            native_thp_video=generation['native_thp_video'],**cache_keywords(objects),**keywords)
+        def compile_host(manifest):
+            return build_host(work,firmware,jobs,app,bios=bios,function_native_sources=manifest,
+                build_type='Release' if quality=='release' else 'Debug',development=development,
+                gba_link=profile['build'].get('gba_link'),
+                netplay=bool(profile['application'].get('netplay',False)),
+                native_thp_video=generation['native_thp_video'],**cache_keywords(objects),**keywords)
+        spec = profile['build'].get('boot_rel')
+        if spec and 'boot_producer' in json.loads((functions.parent/'identity.json').read_text()):
+            from boot_rel import observe
+            if boot != 'hle':
+                raise ValueError('Prepare the boot REL with HLE disc boot first')
+            observe(work, compile_host(functions), disc, spec)
+            title_generation.prepare(disc, work, include_rels=True)
+            functions = title_generation.native_functions(work, compiler, annotations, **generation)
+            if 'boot_producer' in json.loads((functions.parent/'identity.json').read_text()):
+                raise ValueError('Boot REL missing from final source manifest')
+        compile_host(functions)
         host=work/'recompcore-system/native-build.json'
         host_value=json.loads(host.read_text(encoding='utf-8'));configuration=host_value['configuration']
         module=build_firmware_module(work,firmware,jobs,module_options) if module_options else None

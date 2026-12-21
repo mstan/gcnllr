@@ -100,7 +100,7 @@ def disc_content(image, prepared):
 
 
 def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, bytes]:
-    from rel_format import archive_files, decompress, executable_sections, fsys_rels, u8_rels
+    from rel_format import archive_files, decompress, executable_sections, fsys_rels, module_filename, u8_rels
 
     _, table, count = file_table(image, header, disc_size)
     names = table[12 * count:]
@@ -154,6 +154,8 @@ def retail_rels(image, header: bytes,disc_size:int, *, work=None) -> dict[str, b
         name = names[name_start:name_end].decode("ascii")
         if flags >> 24 or not (name.endswith(".rel") or name in archives):
             continue
+        if name.endswith('.rel'):
+            name = module_filename(name, build)
         limit=(128<<20 if name.endswith('.bin') else 32<<20) if name in archives else 1<<20
         if (not re.fullmatch(r"[A-Za-z0-9_]+\.(rel|arc|fsys|bin)", name) or
                 not 0 < size <= limit or not 0x440 <= offset <= disc_size - size):
@@ -292,6 +294,10 @@ def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     prepared = workflow.read_original_disc(disc, PROFILE)
     with disc.open('rb') as image:
         modules = retail_rels(image, prepared['header'],prepared['disc']['size'], work=work) if include_rels else {}
+        boot_rel = PROFILE.get('build', {}).get('boot_rel')
+        if include_rels and boot_rel:
+            from boot_rel import include_cached
+            include_cached(work, boot_rel, modules)
         if include_rels:
             content = disc_content(image, prepared)
             resident = resident_files(image, prepared)
@@ -369,6 +375,8 @@ def native_functions(work,compiler,annotations,**options):
             subprocess.run([str(compiler),'discover-functions',str(dol),str(pending)],check=True)
             pending.replace(symbols)
     build=PROFILE['build'];hook_path=ROOT/build['hooks'] if build.get('hooks') else None
+    boot_rel = build.get('boot_rel')
+    preparing = boot_rel and boot_rel['name'] not in modules
     overlay=None
     if PROFILE.get('annotation_overlay'):
         from decomp_overlay import compiler_symbols,load
@@ -394,6 +402,11 @@ def native_functions(work,compiler,annotations,**options):
         identity['idle_pollers']=digest(Path(__file__).with_name('native_idle_pollers.py'))
     if overlay is not None:
         identity['annotation_overlay']=digest(Path(__file__).with_name('decomp_overlay.py'))
+    if hooks is not None:
+        identity['hook_codegen']=digest(Path(__file__).with_name('native_hook_codegen.py'))
+    if preparing:
+        identity['boot_producer'] = [digest(Path(__file__).with_name('boot_rel.' + ext))
+                                     for ext in ('inc', 'py')]
     key=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()[:24]
     output=work/'function-native'/key;output.mkdir(parents=True,exist_ok=True)
     manifest=output/'native_sources.cmake'
@@ -413,9 +426,12 @@ def native_functions(work,compiler,annotations,**options):
         if simple_wait:
             from native_frame_wait import bind_yield_loop
             bind_yield_loop(output/'dol',dol,slot)
-        if hooks is not None:
+        if preparing:
+            from boot_rel import instrument
+            instrument(output/'dol', boot_rel)
+        elif hooks is not None:
             with source_hooks(output/'dol'):hooks.after_dol(output/'dol',title,options)
-        declarations=[]
+        declarations=['set(DR_NATIVE_BOOT_MODULE ON)\n'] if boot_rel else []
         if options.get('native_idle_pollers'):
             from native_idle_pollers import bind
             declarations.append(bind(output/'dol',dol,build,config/'symbols.txt' if config else symbols,
@@ -425,14 +441,22 @@ def native_functions(work,compiler,annotations,**options):
             export(PROFILE,overlay,output/'annotations')
             annotate(output/'dol',overlay['main.dol'])
         includes=['dol/native_sources.cmake'];canonical=0xc0400000
-        for name in sorted(modules):
+        for name in sorted(modules, key=lambda n: (bool(boot_rel and n == boot_rel['name']), n)):
             rel=rel_root/name;destination='rels/'+rel.stem
             rel_symbols=(compiler_symbols(annotations,overlay[name],output) if overlay is not None
                          else module_symbols(config, rel.stem, build))
             subprocess.run([str(compiler),'function-native-rel',*state,str(rel),str(rel_symbols),
                 str(output/destination),hex(canonical),str(symbols)],check=True)
-            if hooks is not None:
-                with source_hooks(output/destination):hooks.after_rel(output/destination,rel,title)
+            if hooks is not None and not preparing:
+                if hasattr(hooks,'rel_hooks'):
+                    from native_hook_codegen import wrap_rel_symbols
+                    if overlay is None:raise ValueError('Named REL hooks require verified annotations')
+                    bindings=hooks.rel_hooks(rel,title,canonical)
+                    if bindings:
+                        with source_hooks(output/destination):
+                            wrap_rel_symbols(output/destination,overlay[name],canonical,**bindings)
+                else:
+                    with source_hooks(output/destination):hooks.after_rel(output/destination,rel,title)
             if overlay is not None:annotate(output/destination,overlay[name],canonical)
             includes.append(destination+'/native_rel_sources.cmake')
             canonical+=(rel.stat().st_size+0x1ffff)&~0xffff
