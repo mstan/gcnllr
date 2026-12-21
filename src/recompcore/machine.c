@@ -218,6 +218,7 @@ typedef struct GcnNativeMachine {
     u64 dispatches;
     u64 native_dispatches;
     u64 native_misses,fallback_ticks,prepare_cpu[2];
+    u64 scalar_class[16],scalar_quant_device;
     u64 gather_stores,gather_bytes,scalar_device,scalar_flagged;
     u64 scalar_cross,scalar_reservation,scalar_journal;
     GcnNativeFallback fallback;
@@ -960,6 +961,40 @@ static void field_service(GcnNativeMachine* m) {
 static void stage_counters(GcnNativeMachine* m,GcnFrameStageCounters* s) {
     const GcnllrNativeGxStatus* gx=&m->host_graphics;
     s->phase_switches=m->frame_cost.phase_switches;
+    s->efb_peeks=m->graphics.efb_peeks;
+    s->efb_peek_downloads=m->graphics.efb_peek_downloads;
+    s->efb_peek_download_bytes=m->graphics.efb_peek_download_bytes;
+    s->deferred_batches=m->graphics.deferred_batches;
+    s->deferred_points=m->graphics.deferred_points;
+    s->deferred_results=m->graphics.deferred_results;
+    s->deferred_late=m->graphics.deferred_late;
+    s->scalar_quant_device=m->scalar_quant_device;
+    s->scalar_device_0=m->scalar_class[0];
+    s->scalar_device_1=m->scalar_class[1];
+    s->scalar_device_2=m->scalar_class[2];
+    s->scalar_device_3=m->scalar_class[3];
+    s->scalar_device_4=m->scalar_class[4];
+    s->scalar_device_5=m->scalar_class[5];
+    s->scalar_device_6=m->scalar_class[6];
+    s->scalar_device_7=m->scalar_class[7];
+    s->scalar_device_8=m->scalar_class[8];
+    s->scalar_device_9=m->scalar_class[9];
+    s->scalar_device_a=m->scalar_class[10];
+    s->scalar_device_b=m->scalar_class[11];
+    s->scalar_device_c=m->scalar_class[12];
+    s->scalar_device_d=m->scalar_class[13];
+    s->scalar_device_e=m->scalar_class[14];
+    s->scalar_device_f=m->scalar_class[15];
+    s->gather_reject_pages=m->graphics.gather_reject[0];
+    s->gather_reject_link=m->graphics.gather_reject[1];
+    s->gather_reject_read=m->graphics.gather_reject[2];
+    s->gather_reject_breakpoint=m->graphics.gather_reject[3];
+    s->gather_reject_pending=m->graphics.gather_reject[4];
+    s->gather_reject_align=m->graphics.gather_reject[5];
+    s->gather_reject_bounds=m->graphics.gather_reject[6];
+    s->gather_reject_pointer=m->graphics.gather_reject[7];
+    s->gather_reject_base=m->graphics.gather_reject[8];
+    s->gather_reject_end=m->graphics.gather_reject[9];
 #if !GCNLLR_INDEPENDENT_SERVICES
     s->device_credits=m->scheduler.credits;s->device_services=m->scheduler.services;
 #endif
@@ -2936,6 +2971,16 @@ int main(int argc, char** argv) {
         (unsigned long long)machine.scheduler.deferred,(unsigned long long)machine.scheduler.failures,
         (unsigned long long)machine.scheduler.cursor,(unsigned long long)machine.clock.absolute_cycles);
 #endif
+    fprintf(stderr,"[system-depth] peeks=%llu downloads=%llu bytes=%llu batches=%llu points=%llu results=%llu late=%llu\n",
+        (unsigned long long)machine.graphics.efb_peeks,(unsigned long long)machine.graphics.efb_peek_downloads,
+        (unsigned long long)machine.graphics.efb_peek_download_bytes,(unsigned long long)machine.graphics.deferred_batches,
+        (unsigned long long)machine.graphics.deferred_points,(unsigned long long)machine.graphics.deferred_results,
+        (unsigned long long)machine.graphics.deferred_late);
+    fprintf(stderr,"[system-scalar] quantized=%llu classes(0-f)=",(unsigned long long)machine.scalar_quant_device);
+    for(int i=0;i<16;++i)fprintf(stderr,"%s%llu",i?",":"",(unsigned long long)machine.scalar_class[i]);
+    fputs("\n[system-gather] reject(pages,link,read,break,pending,align,bounds,pointer,base,end)=",stderr);
+    for(int i=0;i<10;++i)fprintf(stderr,"%s%llu",i?",":"",(unsigned long long)machine.graphics.gather_reject[i]);
+    fputs("\n[system-frame] main_cycles=phase-boundaries event_pump=window-flags+SDL-type readback=queue,map,copy\n",stderr);
     gcn_native_peripherals_si_report(&machine.peripherals,stderr);
     if(!gcn_recompcore_firmware_flush(machine.firmware,machine.clock.absolute_cycles,true))machine.failed=true;
     /* Retire earned DSP work before reporting terminal counters/success. */

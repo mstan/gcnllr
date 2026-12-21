@@ -482,11 +482,16 @@ static u32 native_ingress(GcnNativeGraphics* g,const u8* bytes,u32 size) {
 #if GCNLLR_GX_ONE_COPY
 static bool begin_direct_gather(GcnNativeGraphics* g) {
     const u32 at=g->pi[PI_FIFO_WPTR],base=g->pi[PI_FIFO_BASE],end=g->pi[PI_FIFO_END];
-    if(!g->resident_pages || !g->cp.gp_link_enable || !g->cp.gp_read_enable ||
-       gcn_cp_at_breakpoint(&g->cp) || gcn_cp_fifo_rw_distance(&g->cp) || ((at|base|end)&31u) ||
-       base>end || at<base || at>end || end>=g->cpu->ram_size || 32u>g->cpu->ram_size-end ||
-       gcn_cp_fifo_read_pointer(&g->cp)!=at || fifo_register(&g->cp,GCN_CP_FIFO_BASE_LO)!=base ||
-       fifo_register(&g->cp,GCN_CP_FIFO_END_LO)!=end)return false;
+    if(!g->resident_pages){++g->gather_reject[0];return false;}
+    if(!g->cp.gp_link_enable){++g->gather_reject[1];return false;}
+    if(!g->cp.gp_read_enable){++g->gather_reject[2];return false;}
+    if(gcn_cp_at_breakpoint(&g->cp)){++g->gather_reject[3];return false;}
+    if(gcn_cp_fifo_rw_distance(&g->cp)){++g->gather_reject[4];return false;}
+    if((at|base|end)&31u){++g->gather_reject[5];return false;}
+    if(base>end || at<base || at>end || end>=g->cpu->ram_size || 32u>g->cpu->ram_size-end){++g->gather_reject[6];return false;}
+    if(gcn_cp_fifo_read_pointer(&g->cp)!=at){++g->gather_reject[7];return false;}
+    if(fifo_register(&g->cp,GCN_CP_FIFO_BASE_LO)!=base){++g->gather_reject[8];return false;}
+    if(fifo_register(&g->cp,GCN_CP_FIFO_END_LO)!=end){++g->gather_reject[9];return false;}
     GcnGxFifoOwner* fifo=&g->direct_fifo;
     if(!gcn_gx_fifo_owner_matches(fifo,base,end)) {
         if(!submit_batch(g))return false;
@@ -627,6 +632,11 @@ static bool observe_cp(GcnNativeGraphics* g,u32 reason) {
     return drain_reason(g,reason);
 #endif
 }
+// Submit only bytes admitted by CP. The point query itself is queued at
+// this position and does not require retirement of unrelated GPU copies.
+bool gcn_native_graphics_submit_points(GcnNativeGraphics* g) {
+    return consume(g) && submit_batch(g) && !g->failed;
+}
 bool gcn_native_graphics_drain(GcnNativeGraphics* g) {
     return drain_reason(g,DRAIN_EXTERNAL);
 }
@@ -679,6 +689,7 @@ bool gcn_native_graphics_read(GcnNativeGraphics* g,u32 address,u8 size,u64* valu
         if (size!=4 || (kind!=0 && kind!=0x00400000) || !g->renderer ||
             !drain_reason(g,DRAIN_EFB_READ) ||
             !g->renderer->peek(kind!=0,(u16)((address>>2)&1023u),(u16)((address>>12)&1023u),&result)) fail(g);
+        else {++g->efb_peeks;++g->efb_peek_downloads;g->efb_peek_download_bytes+=4;}
         *value=result;return true;
     }
     return false;
