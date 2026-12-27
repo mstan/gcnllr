@@ -6,6 +6,7 @@
  */
 #include "gcnllr/native_audio.h"
 #include "gcnllr/native_ai.h"
+#include "gc_wii/dsp_clock.h"
 #include "audio_dma_stereo.h"
 #include "gxruntime/audio_dma.h"
 #include <stdlib.h>
@@ -48,15 +49,9 @@ static uint64_t timebase(void* user) {
 static void dsp_irq(void* user) {((GcnNativeAudio*)user)->dsp_irq=true;}
 static bool flush(GcnNativeAudio* a) {
     if(a->failed)return false;
-    uint64_t budget=a->owed/6u;
-    a->stats.dsp_cycle_budget+=budget;
-    a->owed%=6u;
-    while(budget && a->engine_pending) {
-        const uint32_t slice=budget>UINT32_MAX?UINT32_MAX:(uint32_t)budget;
-        if(!gcn_dsp_engine_run(a->engine,slice))return fail(a);
-        a->stats.engine_updates++;budget-=slice;
-        a->engine_pending=gcn_dsp_engine_update_pending(a->engine);
-    }
+    if(!gcn_dsp_flush_budget(a->engine,&a->owed,&a->engine_pending,
+                             &a->stats.dsp_cycle_budget,&a->stats.engine_updates))
+        return fail(a);
     publish(a);return true;
 }
 static uint64_t dma_deadline(const GcnNativeAudio* a) {

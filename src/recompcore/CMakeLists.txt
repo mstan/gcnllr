@@ -44,9 +44,9 @@ target_compile_features(gcnllr_resident_memory PUBLIC c_std_11)
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
   add_executable(test_native_thread_resume "${GCNLLR_ROOT}/tests/test_native_thread_resume.c"
-    "${GCNLLR_ROOT}/src/cpu/native_fiber.cpp")
-  target_include_directories(test_native_thread_resume PRIVATE "${GCNLLR_ROOT}/include"
-    "${GCNLLR_ROOT}/third_party/lle/recompiler/src")
+    "${_floor}/src/native_fiber.cpp")
+  target_include_directories(test_native_thread_resume PRIVATE "${_floor}/include" "${GCNLLR_ROOT}/include"
+    "${GCNLLR_POWERPC_SOURCE_DIR}/src")
   target_compile_features(test_native_thread_resume PRIVATE c_std_11 cxx_std_20)
   target_link_libraries(test_native_thread_resume PRIVATE Threads::Threads)
   add_test(NAME native_thread_resume_contract COMMAND test_native_thread_resume)
@@ -64,7 +64,7 @@ if(BUILD_TESTING)
   add_test(NAME link_event_ring_contract COMMAND test_link_event_ring)
   add_executable(test_native_video_reads "${GCNLLR_ROOT}/tests/test_native_video_reads.c"
     "${_floor}/src/device_domains.c" "${_floor}/src/vi.c" "${_floor}/src/si.c")
-  target_include_directories(test_native_video_reads PRIVATE "${GCNLLR_ROOT}/include" "${_floor}/include" "${_gxr}/include")
+  target_include_directories(test_native_video_reads PRIVATE "${_floor}/include" "${GCNLLR_ROOT}/include" "${_gxr}/include")
   target_compile_definitions(test_native_video_reads PRIVATE GCNLLR_VI_DEVICE_ONLY=1 GCNLLR_SI_DEVICE_ONLY=1)
   add_test(NAME native_video_reads_contract COMMAND test_native_video_reads)
   add_executable(test_device_domains "${GCNLLR_ROOT}/tests/test_device_domains.c"
@@ -75,7 +75,7 @@ if(BUILD_TESTING)
   add_executable(test_recompcore_scheduler "${GCNLLR_ROOT}/tests/test_recompcore_scheduler.c"
     "${CMAKE_CURRENT_LIST_DIR}/scheduler.c" "${CMAKE_CURRENT_LIST_DIR}/clock.c"
     "${_host}/cycle_domain.c" "${_gxr}/src/core/cpu_exception.c")
-  target_include_directories(test_recompcore_scheduler PRIVATE "${GCNLLR_ROOT}/include" "${_gxr}/include" "${_host}")
+  target_include_directories(test_recompcore_scheduler PRIVATE "${GCNLLR_ROOT}/include" "${_gxr}/include" "${_host}" "${_floor}/include")
   target_compile_features(test_recompcore_scheduler PRIVATE c_std_11)
   add_test(NAME native_scheduler_contract COMMAND test_recompcore_scheduler)
   add_executable(test_resident_memory "${GCNLLR_ROOT}/tests/test_resident_memory.c")
@@ -197,7 +197,7 @@ target_link_libraries(gcnllr_recompcore_graphics PUBLIC Threads::Threads)
 target_compile_definitions(gcnllr_recompcore_graphics PRIVATE
   GCNLLR_RESIDENT_SLICES=$<BOOL:${_gcnllr_sliced_owner}>
   GCNLLR_GX_ONE_COPY=$<BOOL:${GCNLLR_GX_ONE_COPY}>)
-target_include_directories(gcnllr_recompcore_graphics PUBLIC "${GCNLLR_ROOT}/include" "${_floor}/include")
+target_include_directories(gcnllr_recompcore_graphics PUBLIC "${_floor}/include" "${GCNLLR_ROOT}/include")
 target_link_libraries(gcnllr_recompcore_graphics PUBLIC gcnllr_recompcore_cpu gcnllr_memory_watch gcnllr_resident_memory)
 option(GCNLLR_GPU_RESOURCE_EPOCHS "Observe first writes to synchronous retail GX resources" OFF)
 target_compile_definitions(gcnllr_recompcore_graphics PRIVATE GCNLLR_GPU_RESOURCE_EPOCHS=$<BOOL:${GCNLLR_GPU_RESOURCE_EPOCHS}>)
@@ -207,7 +207,7 @@ target_compile_definitions(gcnllr_recompcore_graphics PRIVATE GCNLLR_GPU_VISIBLE
 set_source_files_properties("${_floor}/src/cp.c" "${_floor}/src/pe.c"
   PROPERTIES COMPILE_DEFINITIONS GCNLLR_GPU_DEVICE_ONLY=1)
 add_library(gcnllr_recompcore_clock STATIC "${CMAKE_CURRENT_LIST_DIR}/clock.c")
-target_include_directories(gcnllr_recompcore_clock PUBLIC "${GCNLLR_ROOT}/include")
+target_include_directories(gcnllr_recompcore_clock PUBLIC "${GCNLLR_ROOT}/include" PRIVATE "${_floor}/include")
 target_link_libraries(gcnllr_recompcore_clock PUBLIC gcnllr_recompcore_cpu)
 add_library(gcnllr_recompcore_video STATIC "${_floor}/src/vi.c")
 set_source_files_properties("${_floor}/src/vi.c" PROPERTIES COMPILE_DEFINITIONS GCNLLR_VI_DEVICE_ONLY=1)
@@ -505,7 +505,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
     find_package(Threads REQUIRED)
     target_sources(gcnllr-native-reset PRIVATE ${DR_NATIVE_SOURCES} ${DR_NATIVE_REL_SOURCES}
       "${_native_rel_catalog}" "${CMAKE_CURRENT_LIST_DIR}/native_address_space.c"
-      "${GCNLLR_ROOT}/src/cpu/native_fiber.cpp")
+      "${_floor}/src/native_fiber.cpp")
     target_link_libraries(gcnllr-native-reset PRIVATE Threads::Threads)
     target_include_directories(gcnllr-native-reset PRIVATE "${GCNLLR_POWERPC_SOURCE_DIR}/src")
     option(GCNLLR_FUNCTION_STACK_SPANS "Admit ordinary native stack RAM once per generated span" OFF)
@@ -705,7 +705,7 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
       endif()
       string(JSON _expected GET "${_proof}" identity tables "${_name}")
       string(JSON _catalog_table GET "${_catalog_identity}" isa_tables "${_name}")
-      file(SHA256 "${GCNLLR_ROOT}/third_party/lle/runtime/dsp_lle/${_relative}" _actual)
+      file(SHA256 "${_floor}/dsp_lle/${_relative}" _actual)
       if(NOT _actual STREQUAL _expected OR NOT _actual STREQUAL _catalog_table)
         message(FATAL_ERROR "DSP ISA tables differ from original preparation")
       endif()
@@ -767,6 +767,11 @@ if(GCNLLR_FIRMWARE_NATIVE_DIR OR GCNLLR_HLE_BOOT)
     "${GCNLLR_POWERPC_SOURCE_DIR}/src/backend/ppc_cycles.c")
   target_include_directories(gcnllr-native-reset PRIVATE
     "${GCNLLR_POWERPC_SOURCE_DIR}/include" "${GCNLLR_POWERPC_SOURCE_DIR}/src")
+  # Consume the selected machine and DSP headers directly. Legacy
+  # forwarding headers under the GC root otherwise include the pinned
+  # submodule even when a different runtime was selected for this build.
+  target_include_directories(gcnllr-native-reset PRIVATE
+    "${_floor}/include" "${_floor}/dsp_lle/include")
   target_compile_definitions(gcnllr-native-reset PRIVATE
     GCNLLR_QA_STOP_ON_MISS=$<STREQUAL:${GCNLLR_EXECUTION_PROFILE},qa-stop-on-miss>
     GCNLLR_DEVELOPMENT=$<BOOL:${GCNLLR_DEVELOPMENT}>)
@@ -797,8 +802,8 @@ if(NOT WIN32 AND NOT TARGET gxruntime)
 endif()
 
 if(NOT TARGET ipl_descramble_core)
-  add_library(ipl_descramble_core STATIC "${GCNLLR_ROOT}/third_party/lle/runtime/tools/ipl_descramble/descramble_core.c")
-  target_include_directories(ipl_descramble_core PUBLIC "${GCNLLR_ROOT}/third_party/lle/runtime/tools/ipl_descramble")
+  add_library(ipl_descramble_core STATIC "${_floor}/tools/ipl_descramble/descramble_core.c")
+  target_include_directories(ipl_descramble_core PUBLIC "${_floor}/tools/ipl_descramble")
 endif()
 add_library(gcnllr_recompcore_firmware STATIC "${CMAKE_CURRENT_LIST_DIR}/firmware.c"
   "${CMAKE_CURRENT_LIST_DIR}/card.c"

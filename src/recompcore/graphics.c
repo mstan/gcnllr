@@ -4,6 +4,8 @@
  * renderer/frontend/resource ownership belongs to the native service stack.
  */
 #include "gcnllr/recompcore_graphics.h"
+#include "gc_wii/fifo_reader.h"
+#include "gc_wii/reservation.h"
 #include "gxruntime/guest_memory_dirty.h"
 #include "gcnllr/memory_access.h"
 #include <string.h>
@@ -66,6 +68,12 @@ static bool sliced_residency(const GcnNativeGraphics* g) {
     return (g->renderer->capabilities&
         (GCNLLR_NATIVE_GX_DEFERRED_RETIREMENT|GCNLLR_NATIVE_GX_COPY_RANGE))!=0;
 }
+/* Invalidate at the logical GPU/FIFO publication. A CPU read that later
+ * materializes the same bytes must not invalidate a new reservation. */
+static void release_reservation(GcnNativeGraphics* g,u32 offset,u32 size) {
+    if(g->cpu->reserve_valid && gcn_reservation_overlaps(g->cpu->reserve_addr&0x1fffffffu,offset,size))
+        g->cpu->reserve_valid=false;
+}
 static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
                       u32 flags,u32 width,u32 height,u32 stride) {
     GcnNativeGraphics* g=user;
@@ -96,7 +104,10 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,
             if(sliced && !gcn_resident_memory_next_span(g->resident,g->materializing_token,
                     cursor,last-cursor,&first,&length))break;
             if(!gcn_memory_watch_prepare_write(g->memory_watch,first,length))return fail(g);
-            if(!materializing && g->written)g->written(g->written_user,first,length);
+            if(!materializing) {
+                release_reservation(g,first,length);
+                if(g->written)g->written(g->written_user,first,length);
+            }
             if(g_mem_write_journal)g_mem_write_journal(first,length,g_mem_write_journal_user);
             memcpy(g->cpu->ram+first,bytes+(size_t)row*stride+first-at,length);
             dol_guest_memory_dirty_mark(first,length);cursor=first+length;
@@ -259,6 +270,7 @@ static int own_copy(void* user,const GcnllrNativeGxCopy* copy) {
 #if GCNLLR_GX_ONE_COPY
         observe_fifo_memory(g,at,copy->row_bytes);
 #endif
+        release_reservation(g,at,copy->row_bytes);
         if(g->written)g->written(g->written_user,at,copy->row_bytes);
         if(g_mem_write_journal)g_mem_write_journal(at,copy->row_bytes,g_mem_write_journal_user);
     }
@@ -402,31 +414,39 @@ bool gcn_native_graphics_ui_view(GcnNativeGraphics* g,float scale,float anchor) 
     ++q->count;
     return true;
 }
-static bool consume(GcnNativeGraphics* g) {
+static bool ingest_fifo(void* user,u32 address) {
+    GcnNativeGraphics* g=user;
+    const u32 offset=address&0x1FFFFFFFu;
+    if (offset>g->cpu->ram_size || 32u>g->cpu->ram_size-offset) return fail(g);
+    ++g->fifo_prepares[0];
+    if(!gcn_native_graphics_prepare_memory(g,offset,32,false))return false;
+    if (g->batch_size==sizeof(g->batch) && !submit_batch(g)) return false;
+    memcpy(g->batch+g->batch_size,g->cpu->ram+offset,32);g->batch_size+=32;
+    return true;
+}
+static bool committed_fifo(void* user) {
+    GcnNativeGraphics* g=user;
     GcnUiFifo* q=&g->ui_fifo;
-    while (g->cp.gp_read_enable && gcn_cp_fifo_rw_distance(&g->cp)>=32 &&
-           !gcn_cp_at_breakpoint(&g->cp)) {
-        const u32 offset=gcn_cp_fifo_read_pointer(&g->cp)&0x1FFFFFFFu;
-        if (offset>g->cpu->ram_size || 32u>g->cpu->ram_size-offset) return fail(g);
-        ++g->fifo_prepares[0];
-        if(!gcn_native_graphics_prepare_memory(g,offset,32,false))return false;
-        if (g->batch_size==sizeof(g->batch) && !submit_batch(g)) return false;
-        memcpy(g->batch+g->batch_size,g->cpu->ram+offset,32);g->batch_size+=32;
-        gcn_cp_gpu_consume_chunk(&g->cp);
-        if(q->count) {
-            q->consumed+=GCN_CP_GATHER_PIPE_SIZE;
-            const GcnUiFifoChange* next=&q->changes[q->first];
-            if(q->consumed==next->position) {
-                if(!apply_ui_change(g,next))return false;
-                q->first=(q->first+1)%GCN_UI_FIFO_CAPACITY;
-                if(!--q->count) {
-                    q->first=0;
-                    q->consumed=0;
-                }
+    if(q->count) {
+        q->consumed+=GCN_CP_GATHER_PIPE_SIZE;
+        const GcnUiFifoChange* next=&q->changes[q->first];
+        if(q->consumed==next->position) {
+            if(!apply_ui_change(g,next))return false;
+            q->first=(q->first+1)%GCN_UI_FIFO_CAPACITY;
+            if(!--q->count) {
+                q->first=0;
+                q->consumed=0;
             }
         }
     }
     return true;
+}
+static bool consume(GcnNativeGraphics* g) {
+    return gcn_cp_consume_pending(&g->cp,g,ingest_fifo,committed_fifo);
+}
+static void public_gather_published(void* user,u32 at,const u8* bytes,bool stored) {
+    (void)user;(void)bytes;(void)stored;
+    dol_guest_memory_dirty_mark(at&0x1fffffffu,GCN_CP_GATHER_PIPE_SIZE);
 }
 static bool burst(GcnNativeGraphics* g) {
     const u32 wptr=g->pi[PI_FIFO_WPTR],offset=wptr&0x1FFFFFFFu;
@@ -438,11 +458,10 @@ static bool burst(GcnNativeGraphics* g) {
     ++g->fifo_prepares[1];
     if(!gcn_native_graphics_prepare_memory(g,offset,32,true))return false;
     if (g_mem_write_journal) g_mem_write_journal(offset,32,g_mem_write_journal_user);
-    memcpy(g->cpu->ram+offset,g->gather,32);
-    dol_guest_memory_dirty_mark(offset,32);
-    const u32 next=wptr==g->pi[PI_FIFO_END] ? g->pi[PI_FIFO_BASE] : wptr+32;
-    g->pi[PI_FIFO_WPTR]=next;g->bursts++;
-    gcn_cp_gather_pipe_bursted(&g->cp,next);
+    release_reservation(g,offset,32);
+    gcn_cp_publish_gather(&g->cp,&g->pi[PI_FIFO_WPTR],wptr,&g->pi[PI_FIFO_BASE],
+                          &g->pi[PI_FIFO_END],g->cpu->ram+offset,g->gather,g,
+                          public_gather_published,&g->bursts);
     return consume(g);
 }
 #if GCNLLR_NATIVE_PIPELINE || GCNLLR_GX_ONE_COPY
@@ -469,6 +488,7 @@ static u32 native_ingress(GcnNativeGraphics* g,const u8* bytes,u32 size) {
     if(src<dst+count && dst<src+count)return 0;
     if(gcn_native_memory_pending_range(at,count) && !gcn_native_graphics_prepare_memory(g,at,count,true))return 0;
     if(g_mem_write_journal)g_mem_write_journal(at,count,g_mem_write_journal_user);
+    release_reservation(g,at,count);
     memcpy(g->cpu->ram+at,bytes,count);dol_guest_memory_dirty_mark(at,count);
     memcpy(g->batch+g->batch_size,bytes,count);g->batch_size+=count;
     u32 pointer=at;
@@ -510,6 +530,7 @@ static bool commit_direct_gather(GcnNativeGraphics* g) {
     const u32 at=g->pi[PI_FIFO_WPTR],next=at==g->pi[PI_FIFO_END]?g->pi[PI_FIFO_BASE]:at+32u;
     if((g->resident_pages[at>>12]&GCN_RESIDENT_PAGE_FLAG) && !gcn_native_graphics_prepare_memory(g,at,32,true))
         return false;
+    release_reservation(g,at,32);
     gcn_gx_fifo_owner_commit(&g->direct_fifo,g->resident_pages,at,next);
     if(g_mem_write_journal)g_mem_write_journal(at,32,g_mem_write_journal_user);
     dol_guest_memory_dirty_mark(at,32);

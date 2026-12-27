@@ -1,15 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-static void function_publish_state(DrNativeCpu* native,u32 pc) {
-    GcnNativeMachine* m=native->host;CPUState* cpu=m->cpu;
-    memcpy(cpu->gpr,native->gpr,sizeof native->gpr);
-    memcpy(cpu->gpr+14,native->nonvolatile_gpr,sizeof native->nonvolatile_gpr);
-    cpu->pc=pc;cpu->lr=native->lr;cpu->ctr=native->ctr;
-    cpu->cr=native->cr;cpu->xer=native->xer;cpu->fpscr=native->fpscr;
-    for(unsigned i=0;i<32;++i) {
-        const DrNativeFloat* f=i<14?native->fpr+i:native->nonvolatile_fpr+i-14;
-        cpu->fpr[i]=f->lane[0];cpu->ps1[i]=f->lane[1];
-    }
-}
+#include "gc_wii/execution/registers.inc"
 
 static _Noreturn void function_fallback(DrNativeCpu* native,u32 site,u32 target,DrNativeMiss reason) {
     if(reason==DR_NATIVE_MISS_RETURN) {

@@ -38,15 +38,7 @@ static inline GcnFramePhase gcn_frame_parent(GcnFramePhase phase) {
     }
 }
 
-typedef enum GcnNativeResumeEvent {
-    GCN_RESUME_THREAD_SAVE,
-    GCN_RESUME_RFI_INTERRUPT,
-    GCN_RESUME_SELF_SAVED,
-    GCN_RESUME_SELF_INTERRUPT,
-    GCN_RESUME_AFTER_FIBER_SWITCH,
-    GCN_RESUME_FOREIGN_INTERRUPT,
-    GCN_RESUME_EVENT_COUNT
-} GcnNativeResumeEvent;
+#include "gc_wii/execution/resume_events.h"
 
 /* Copy counters, by observation point (see docs/CONTRACTS.md, "Frame costs"):
  * - work.display_copies: physical display copies completed between two retrace

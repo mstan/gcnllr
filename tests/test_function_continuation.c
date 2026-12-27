@@ -32,7 +32,7 @@ static void interpreter_entered(GcnNativeMachine* m,u32 site,u32 target,u32 reas
 }
 /* These are the production continuation/preservation functions, not copies. */
 #include "../src/recompcore/function_continuation.inc"
-#include "../src/recompcore/function_floating.inc"
+#include "gc_wii/execution/floating.inc"
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void) {
     static CPUState cpu;

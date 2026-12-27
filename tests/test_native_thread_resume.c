@@ -86,8 +86,8 @@ static u32 function_run_native(GcnNativeMachine* m,u32 pc) {
     }
 }
 
-#include "../src/recompcore/function_floating.inc"
-#include "../src/recompcore/function_threads.inc"
+#include "gc_wii/execution/floating.inc"
+#include "gc_wii/execution/threads.inc"
 
 static void select_thread(GcnNativeMachine* m,u32 context,u32 pc) {
     dr_native_write_be(m->function_memory.base+0xd4u,4,context);

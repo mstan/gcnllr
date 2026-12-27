@@ -62,7 +62,13 @@ def firmware_identity(generated: Path,receipt_name='firmware-native.json',_seen=
     return receipt
 
 
+def _machine_core() -> Path:
+    return Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',ROOT/'third_party/lle/runtime')).resolve()
+
+
 def machine_sources() -> dict:
+    canonical_core=ROOT/'third_party/lle/runtime'
+    actual_core=_machine_core()
     files = list((ROOT/'src/recompcore').glob('*'))
     files += list((ROOT/'third_party/droid-gc').glob('font_*.bin'))
     files += list((ROOT/'include/gcnllr').glob('recompcore*.h'))
@@ -71,7 +77,11 @@ def machine_sources() -> dict:
     files += [ROOT/'include/gcnllr/native_firmware.h',ROOT/'include/gcnllr/native_module.h',ROOT/'include/gcnllr/native_rel.h',ROOT/'include/gcnllr/native_image.h',ROOT/'include/gcnllr/native_gx.h',ROOT/'include/gcnllr/display.h',ROOT/'include/gcnllr/native_audio_host.h']
     files += [ROOT/'include/gcnllr/native_rel_view.h',ROOT/'include/gcnllr/native_rel_module.inc']
     files += [ROOT/'include/gcnllr/device_domains.h']
-    files += [ROOT/'third_party/lle/runtime/include/gcnllr/native_share.h']
+    files += [ROOT/'third_party/lle/runtime/include/gcnllr/native_share.h',
+              ROOT/'third_party/lle/runtime/include/gc_wii/dsp_clock.h',
+              ROOT/'third_party/lle/runtime/include/gc_wii/ppc_clock.h',
+              ROOT/'third_party/lle/runtime/include/gc_wii/reservation.h',
+              ROOT/'third_party/lle/runtime/include/gc_wii/fifo_reader.h']
     files += [ROOT/'third_party/lle/runtime/src'/name for name in ('device_domains.c','resident_memory.c')]
     files += list((ROOT/'src/recompcore').glob('*/CMakeLists.txt'))
     files += [ROOT/'tools/recompcore_build.py',ROOT/'tools/native_services_build.py',ROOT/'tools/native_memory_ownership.py',ROOT/'tools/firmware_blocks.py']
@@ -96,7 +106,7 @@ def machine_sources() -> dict:
     files += [ROOT/'tools/firmware_module.py',ROOT/'include/gcnllr/firmware_module.h']
     files += [ROOT/'tools/firmware_module_build.py']
     files += [ROOT/'tools/firmware_cpu_build.py']
-    files += [ROOT/'include/gcnllr/native_fiber.h', ROOT/'src/cpu/native_fiber.cpp']
+    files += [ROOT/'third_party/lle/runtime'/name for name in ('include/gcnllr/native_fiber.h','src/native_fiber.cpp')]
     files += list((ROOT/'src/firmware_cpu').glob('*'))
     files += list((ROOT/'src/firmware_services').glob('*'))
     files += list((ROOT/'src/native_services').glob('*.cpp'))
@@ -104,17 +114,19 @@ def machine_sources() -> dict:
     files += list((ROOT/'src/native_services').glob('*.inc'))
     files += list((ROOT/'src/native_services').glob('*.cmake'))
     files += [ROOT/'src/native_services/CMakeLists.txt']
-    files += [p for p in (ROOT/'third_party/lle/runtime/native/gx').glob('*') if p.is_file()]
-    files += list((ROOT/'third_party/lle/runtime/include/gcnllr').glob('*.h'))
-    files += [p for p in (ROOT/'third_party/lle/runtime/dsp_lle/native').rglob('*') if p.is_file()]
-    files += list((ROOT/'third_party/lle/runtime/dsp_lle/include/gcnllr').glob('*.h'))
+    # Enumerate the configured provider itself. A different gitlink may
+    # omit new headers (or have none when building from a linked tree).
+    for directory,pattern in (('native/gx','*'),('include/gcnllr','*.h'),
+                              ('include/gc_wii/execution','*'),
+                              ('dsp_lle/native','**/*'),('dsp_lle/include/gcnllr','*.h')):
+        files += [p for p in (actual_core/directory).glob(pattern) if p.is_file()]
     files += list((ROOT/'src/software_gx').glob('*'))
     files += [ROOT/'include/gcnllr'/name for name in ('native_audio.h','native_ai.h','native_dsp.h')]
     # Bounded device-only source/header closure. The legacy DSP host/CPU
     # wrapper in dsp_lle/src is deliberately outside this machine provider.
     for directory in ('src/native_audio','src/native_dsp'):
         files += [p for p in (ROOT/directory).rglob('*') if p.is_file()]
-    dsp_floor=ROOT/'third_party/lle/runtime/dsp_lle'
+    dsp_floor=actual_core/'dsp_lle'
     files += list((dsp_floor/'Core/DSP').glob('*.cpp'))
     files += list((dsp_floor/'Core/DSP/Interpreter').glob('*.cpp'))
     files += [dsp_floor/'Core/DSP/Aot/Aot.cpp']
@@ -128,17 +140,17 @@ def machine_sources() -> dict:
                  'include/mi/mi.h','include/vi/vi.h','include/cp/cp.h','include/pe/pe.h','include/common/scalars.h'):
         files.append(ROOT/'third_party/lle/runtime'/name)
     # Keep canonical receipt labels, but hash the actual selected provider.
-    canonical_core=ROOT/'third_party/lle/runtime'
-    actual_core=Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',canonical_core)).resolve()
     result={}
     for path in files:
         actual=actual_core/path.relative_to(canonical_core) if path.is_relative_to(canonical_core) else path
-        if actual.is_file():
-            label=path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else 'title-providers/'+path.relative_to(provider_root()).as_posix()
-            result[label]=digest(actual)
-    # Include new source files supplied by a selected provider too.
-    for actual in (actual_core/'native/gx').glob('*'):
-        if actual.is_file():result['third_party/lle/runtime/'+actual.relative_to(actual_core).as_posix()]=digest(actual)
+        if not actual.is_file():continue
+        if actual.is_relative_to(actual_core):
+            label='third_party/lle/runtime/'+actual.relative_to(actual_core).as_posix()
+        elif path.is_relative_to(ROOT):
+            label=path.relative_to(ROOT).as_posix()
+        else:
+            label='title-providers/'+path.relative_to(provider_root()).as_posix()
+        result[label]=digest(actual)
     return result
 
 
@@ -199,7 +211,7 @@ def dsp_catalog_identity(directory:Path,bios:Path,firmware:dict)->dict:
     compiler=digest(ROOT/'tools/dsp_aot.py')
     if original['compiler']!=compiler or manifest['generator']!=compiler:
         raise ValueError('DSP catalog compiler differs from original preparation')
-    floor=ROOT/'third_party/lle/runtime/dsp_lle'
+    floor=_machine_core()/'dsp_lle'
     tables={name:digest(floor/name) for name in ('Core/DSP/DSPTables.cpp','Core/DSP/Interpreter/DSPIntTables.cpp')}
     normalize=lambda rows:{name.replace('\\','/'):sha for name,sha in rows.items()}
     if normalize(original['tables'])!=tables or normalize(manifest['isa_tables'])!=tables:
@@ -236,7 +248,11 @@ def audio_inputs(dependency:Path,provider:str,bios:Path|None,catalog:Path|None,f
         result['firmware']={'directory':str(bios),'files':hashes}
     if catalog is not None:result['catalog']=dsp_catalog_identity(catalog,bios,firmware)
     # Current build observations are separate from the original catalog receipt.
-    sources={str(ROOT/name):sha for name,sha in machine_sources().items() if
+    runtime=_machine_core()
+    runtime_prefix='third_party/lle/runtime/'
+    sources={str(runtime/name.removeprefix(runtime_prefix) if name.startswith(runtime_prefix) else ROOT/name):sha
+             for name,sha in machine_sources().items() if
+             name=='third_party/lle/runtime/include/gc_wii/dsp_clock.h' or
              name.startswith(('src/native_audio/','src/native_dsp/','third_party/lle/runtime/dsp_lle/')) or
              name in ('include/gcnllr/native_audio.h','include/gcnllr/native_ai.h','include/gcnllr/native_dsp.h','tools/dsp_aot.py','tools/dsp_prepare.py')}
     sources[str(dependency/'GXRuntime/src/audio_dma.c')]=digest(dependency/'GXRuntime/src/audio_dma.c')
@@ -270,9 +286,11 @@ def scheduler_inputs(dependency:Path,selection:str,service_stack:str='coupled',f
     files=[ROOT/name for name in ('src/recompcore/scheduler.c','include/gcnllr/recompcore_scheduler.h',
         'src/recompcore/clock.c','include/gcnllr/recompcore_clock.h',
         'third_party/bluewake/runtime/host/src/cycle_domain.c','third_party/bluewake/runtime/host/src/cycle_domain.h')]
-    files += [dependency/'GXRuntime/include/core/cpu.h',dependency/'GXRuntime/src/core/cpu_exception.c']
+    files += [_machine_core()/'include/gc_wii/ppc_clock.h',
+              dependency/'GXRuntime/include/core/cpu.h',dependency/'GXRuntime/src/core/cpu_exception.c']
     if service_stack in ('independent','native-video','native-memory'):
-        files += [ROOT/'third_party/lle/runtime/src/device_domains.c',ROOT/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
+        runtime=_machine_core()
+        files += [runtime/'src/device_domains.c',runtime/'include/gcnllr/device_domains.h',ROOT/'include/gcnllr/recompcore_video_read.h']
     elif service_stack!='coupled':raise ValueError('Unknown cooperating service stack')
     if service_stack=='native-memory':
         files.append(ROOT/'src/recompcore/guest_memory_dirty.c')
@@ -454,7 +472,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         raise ValueError('Firmware caller-service input differs from build selection')
     app_before=firmware_identity(apploader,'apploader-native.json') if apploader else None
     own_sources = machine_sources()
-    core_source = Path(os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime'))).resolve()
+    core_source = _machine_core()
     renderer_recipe_abi = None
     if graphics == 'aurora':
         from pipeline_cache import configured_recipe_abi,known_recipe_variants
@@ -478,7 +496,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
     configure = [cmake,'-S',donor/'windows','-B',directory,'-G','Ninja',
         '-DBLUEWAKE_RECOMPCORE='+str(dependency),
         '-DGCNLLR_RECOMPCORE='+str(dependency),
-        '-DGCNLLR_CORE_SOURCE_DIR='+os.environ.get('GCNLLR_CORE_SOURCE_DIR',str(ROOT/'third_party/lle/runtime')),
+        '-DGCNLLR_CORE_SOURCE_DIR='+str(core_source),
         '-DGCNLLR_POWERPC_SOURCE_DIR='+os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',str(ROOT/'third_party/lle/recompiler')),
         '-DGCNLLR_GRAPHICS_PROVIDER='+graphics,
         '-DGCNLLR_RENDER_PIPELINE='+render_pipeline,

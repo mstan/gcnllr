@@ -4,19 +4,18 @@
  * remains cycle_domain.absolute_cycles and cannot be reset by guest TB writes.
  */
 #include "gcnllr/recompcore_clock.h"
+#include "gc_wii/ppc_clock.h"
 #include <string.h>
 void gcn_native_clock_init(GcnNativeClock* c) {
     memset(c,0,sizeof(*c));c->decrementer=0xFFFFFFFFu;
 }
 void gcn_native_clock_advance(GcnNativeClock* c,CPUState* cpu,u64 cycles) {
-    const u64 ticks=cycles/12u+(cycles%12u+c->remainder)/12u;
-    c->remainder=(cycles%12u+c->remainder)%12u;
-    cpu->timebase+=ticks;
-    /* The next positive-to-negative transition is DEC=0 -> FFFFFFFF.
-     * This distance also handles a negative value wrapping through positive
-     * and arbitrarily large bounded diagnostic advances. */
-    if (ticks>=(u64)c->decrementer+1u) {c->decrementer_pending=true;c->expiries++;}
-    c->decrementer-=(u32)ticks;
+    const GcWiiPpcClockStep step=gc_wii_ppc_clock_step(
+        cpu->timebase,c->decrementer,(u32)c->remainder,cycles);
+    c->remainder=step.phase;
+    cpu->timebase=step.timebase;
+    c->decrementer=step.decrementer;
+    if(step.expired){c->decrementer_pending=true;++c->expiries;}
 }
 bool gcn_native_clock_peek_timebase(const GcnNativeClock* c,const CPUState* cpu,u64* timebase) {
     if(cpu->cycle_deadline_budget<=0)return false;
@@ -27,7 +26,8 @@ bool gcn_native_clock_peek_timebase(const GcnNativeClock* c,const CPUState* cpu,
      * TB read can include elapsed guest cycles before the next device deadline
      * without running device services. The normal observer handles the boundary. */
     if(elapsed>=(u64)cpu->cycle_deadline_budget)return false;
-    *timebase=cpu->timebase+(elapsed+c->remainder)/12u;
+    *timebase=gc_wii_ppc_clock_step(cpu->timebase,c->decrementer,
+                                     (u32)c->remainder,elapsed).timebase;
     return true;
 }
 void gcn_native_clock_write_decrementer(GcnNativeClock* c,u32 value) {
@@ -35,9 +35,8 @@ void gcn_native_clock_write_decrementer(GcnNativeClock* c,u32 value) {
     if (!(value&0x80000000u)) c->decrementer_pending=false;
 }
 u64 gcn_native_clock_deadline(const GcnNativeClock* c) {
-    if(c->decrementer_pending || (c->decrementer&0x80000000u))return UINT64_MAX;
-    const u64 cycles=((u64)c->decrementer+1u)*12u;
-    return cycles>c->remainder?cycles-c->remainder:1u;
+    return c->decrementer_pending ? UINT64_MAX :
+        gc_wii_ppc_clock_distance(c->decrementer,(u32)c->remainder);
 }
 bool gcn_native_clock_deliver(GcnNativeClock* c,CPUState* cpu) {
     if (!c->decrementer_pending || cpu->exception || !(cpu->msr&PPC_MSR_EE)) return false;

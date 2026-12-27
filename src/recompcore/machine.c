@@ -5,6 +5,7 @@
  */
 #include "gcnllr/native_firmware.h"
 #include "gcnllr/native_share.h"
+#include "gc_wii/reservation.h"
 #include <stddef.h>
 #if GCNLLR_FIRMWARE_SERVICES
 #include "gcnllr/firmware_services.h"
@@ -128,30 +129,14 @@ typedef struct GcnNativeMachine {
     GcnllrNativeGxStatus host_graphics;
     GcnFrameCostRing frame_cost;
 #ifdef GCNLLR_FUNCTION_NATIVE_CPU
-    DrNativeCpu function_cpu;
+#include "gc_wii/execution/owner.inc"
     GcnNativeAddressSpace function_memory;
     GcnNativeRel* function_rels;
 #ifdef GCNLLR_GAME_STATE
     bool restore_function_rels;
 #endif
     const GcnNativeRelSection* function_rel_sections;
-    DrNativeFunction* function_entries;
-    struct GcnNativeInterruptFrame* function_interrupt;
-    struct GcnNativeThread* function_thread;
-    struct GcnNativeThread* function_root;
-    struct GcnNativeThread* function_threads;
-    struct GcnNativeThread* function_retired;
-    GcnNativeFibers* function_fibers;
-    u64 function_switches,function_entries_run;
-    u64 function_resume_events[GCN_RESUME_EVENT_COUNT];
-    u64 function_resume_serial,function_resume_started;
-    u64 function_resume_samples,function_resume_ticks;
-    jmp_buf function_exit;
-    /* The root fiber's restart point: run native code again from the published PC. */
-    jmp_buf function_restart;
-    /* Bit per MEM1 word: a call-return continuation point of a catalog body. */
-    u32* function_points;
-    u64 function_continuations,function_restarts,function_fp_deliveries;
+    u64 function_fp_deliveries;
     /* DOL entries whose live code differs from the catalog, and bound REL
      * sections withdrawn because their live code no longer verifies. */
     size_t function_invalid_entries,function_withdrawn_rel;
@@ -160,7 +145,6 @@ typedef struct GcnNativeMachine {
     /* Bit per 4 KiB MEM1 page holding an entry of such code: only those
      * entries call the entry check (ABI 7 filter). */
     u32* function_enter_pages;
-    u64 function_work;
     float ui_view_scale,ui_view_anchor,ui_view_stack[64][2];
     u32 ui_view_depth;
     u32 camera_columns,camera_rows,camera_count,camera_field;
@@ -171,10 +155,7 @@ typedef struct GcnNativeMachine {
     u64 function_waits;
     u64 function_clock_commits[NATIVE_TIME_COUNT];
     /* Always-on service and idle-spin observation (function_service_generated). */
-    u64 function_services,function_generated_services,function_service_serial;
     GcnIdleSpin function_idle;
-    bool function_running;
-    bool function_code_dirty,function_fallback_requested;
     bool function_replay;
     bool function_scoreboard_draw;
     u8 function_vectors;
@@ -240,9 +221,6 @@ typedef struct GcnNativeMachine {
     u64 field_native_ns;
     bool firmware_gx_edge;
     u32 bs1_crc;
-#ifdef GCNLLR_FUNCTION_NATIVE_CPU
-    struct { u32 caller,parent; u64 samples; } function_save_callers[32];
-#endif
 #if GCNLLR_DEVELOPMENT
     /* Always-on development rings; see recompcore_dev_rings.h. */
     GcnDevCounterRing dev_counters;
@@ -316,8 +294,7 @@ static bool dma_memory_written(void* user,u32 offset,u32 size) {
      * the matching 32-byte reservation, including interior overlap. */
     if(g_mem_write_journal && size)g_mem_write_journal(offset,size,g_mem_write_journal_user);
     image_written(m,offset,size);
-    const u32 reserved=(cpu->reserve_addr&0x1fffffffu)&~31u;
-    if(cpu->reserve_valid && size && (u64)offset<(u64)reserved+32u && reserved<(u64)offset+size)
+    if(cpu->reserve_valid && gcn_reservation_overlaps(cpu->reserve_addr&0x1fffffffu,offset,size))
         cpu->reserve_valid=false;
     if(size)dol_guest_memory_dirty_mark(offset,size);
     return true;
