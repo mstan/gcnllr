@@ -6,9 +6,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import shutil
 from common import ROOT, environment, run, work_root, write_json
-from host_compilers import compiler_args
+from host_compilers import selected_cmake, compiler_args
 
 
 def compiler_environment(work: Path) -> dict:
@@ -20,7 +19,7 @@ def compiler_environment(work: Path) -> dict:
 def build(work: Path, jobs: int) -> Path:
     env = compiler_environment(work)
     base = work / "aurora"
-    cmake = shutil.which("cmake", path=env["PATH"])
+    cmake = selected_cmake(env)
     lock = json.loads((ROOT / "donors.lock.json").read_text())
     actual = subprocess.check_output(["git", "-C", ROOT / "third_party/aurora", "rev-parse", "HEAD"], text=True).strip()
     if actual != lock["aurora"]["commit"]:

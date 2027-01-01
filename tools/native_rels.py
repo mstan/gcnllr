@@ -16,7 +16,7 @@ import tempfile
 import hashlib
 import os
 from common import ROOT,digest,write_json
-from host_compilers import cmake_compilers
+from host_compilers import selected_cmake, cmake_compilers
 from prepare_rels import collect,array
 from rel_format import executable_sections
 from aurora_build import compiler_environment
@@ -848,8 +848,7 @@ def main():
         raise ValueError('Explicit DOL adaptation differs from the prepared code anchor')
     print(json.dumps({'sections':r['sections'],'files':len(r['files']),'relocated_sites':sum(v['relocated_sites'] for v in r['files'])}))
     if args.build_directory:
-        env=compiler_environment(args.work_root);cmake=shutil.which('cmake',path=env['PATH'])
-        if not cmake:raise ValueError('CMake is required')
+        env=compiler_environment(args.work_root);cmake=selected_cmake(env)
         verify_prepared(args.composite,args.out,args.work_root,r)
         observed=current_rebuild_inputs(args.composite,args.out,args.work_root,r)
         write_json(args.out/'current-rebuild-inputs.json',observed)
