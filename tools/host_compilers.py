@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-platform-core'))
+import recomp_build as plans
 from recomp_toolchain import cmake_compiler_args, cmake_compilers, executable, host_cmake
 
 

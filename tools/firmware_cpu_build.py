@@ -11,7 +11,7 @@ from pathlib import Path
 import shutil
 from common import ROOT,digest,run,work_root,write_json
 from aurora_build import compiler_environment
-from host_compilers import selected_cmake, cmake_compiler_args
+from host_compilers import plans, selected_cmake, cmake_compiler_args
 from recompcore_build import firmware_identity,configured_tools
 from firmware_module import prepare
 from firmware_module_build import attachment
@@ -67,18 +67,17 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
     write_json(preparation,{'inputs':before,'firmware':proof,'memory':memory,'local_services':local,
         'provider':'BIOS-only fixed native CPU, guarded physical24-MiB MEM1',
         'initialization':'none; owner starts actual reset/ROM sequence','donors':{'bluewake':pins['bluewake']['commit'],'recompcore':expected}})
-    command=[cmake,'-S',ROOT/'src/firmware_cpu','-B',directory,'-G','Ninja',
-             *cmake_compiler_args(cc=cc, ninja=ninja),'-DCMAKE_BUILD_TYPE=Release',
+    command=[*cmake_compiler_args(cc=cc, ninja=ninja),'-DCMAKE_BUILD_TYPE=Release',
              '-DGCNLLR_RECOMPCORE='+str(dependency),'-DGCNLLR_FIRMWARE_ATTACHMENT='+str(attach),
              '-DGCNLLR_NATIVE_MEMORY_INCLUDE='+str(out/'memory/include')]
     command+=['-DGCNLLR_LOCAL_FIRMWARE_SERVICES='+('ON' if local_services else 'OFF')]
     if local_services:command+=['-DGCNLLR_FIRMWARE_PROVIDER_DIR='+str(__import__('title_providers').root()),'-DGCNLLR_LOCAL_SERVICES_DIR='+str(out/'local-services'),'-DGCNLLR_FIRMWARE_GENERATED='+str(generated)]
     # Clang's Windows driver links with lld-link; MinGW GCC uses its own linker.
     if env.get('OS')=='Windows_NT' and clang:command+=['-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld']
-    run(command,env=env,log=out/'configure.log')
+    run(plans.configure_command(cmake, ROOT/'src/firmware_cpu', directory, command, env=env),env=env,log=out/'configure.log')
     if local_services:
-        run([cmake,'--build',directory,'--target','gcnllr_local_firmware_services','--parallel',str(jobs)],env=env,log=out/'local-services-build.log')
-    run([cmake,'--build',directory,'--target','gGCNIPL_recomp','--parallel',str(jobs)],env=env,log=out/'build.log')
+        run(plans.build_command(cmake, directory, 'gcnllr_local_firmware_services', jobs=str(jobs)),env=env,log=out/'local-services-build.log')
+    run(plans.build_command(cmake, directory, 'gGCNIPL_recomp', jobs=str(jobs)),env=env,log=out/'build.log')
     if firmware_identity(firmware)!=parent:raise ValueError('Firmware source identity changed during build')
     for name,sha in {**before,**proof['inputs'],**proof['outputs']}.items():
         if digest(Path(name))!=sha:raise ValueError('BIOS module input changed: '+name)

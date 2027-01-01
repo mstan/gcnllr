@@ -16,7 +16,7 @@ import tempfile
 import hashlib
 import os
 from common import ROOT,digest,write_json
-from host_compilers import selected_cmake, cmake_compilers
+from host_compilers import plans, selected_cmake, cmake_compilers
 from prepare_rels import collect,array
 from rel_format import executable_sections
 from aurora_build import compiler_environment
@@ -391,8 +391,7 @@ def configure_command(cmake:str,composite:Path,out:Path,work:Path,build:Path,rec
         for name,path in paths.items():
             if name not in cache or Path(cache[name]).resolve()!=path:raise ValueError('CMake cache uses different '+name)
         if cache.get('GAME_ID')!=game_id:raise ValueError('CMake cache uses a different GAME_ID')
-    command=[cmake,'-S',source,'-B',build,
-        '-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES='+str((out/'attach.cmake').resolve())]
+    command=['-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES='+str((out/'attach.cmake').resolve())]
     anchor=dol_identity(receipt,out,work);dol=verify_dol(composite,anchor)
     current_policy=policy or {'mode':'guarded','scope':'Historical implicit guarded; no mode-export assertion'}
     if selected=='eager' and dol.get('schema')!=1:
@@ -404,7 +403,7 @@ def configure_command(cmake:str,composite:Path,out:Path,work:Path,build:Path,rec
         # preparation options, so never manufacture fresh options from it.
         if not cache:
             raise ValueError('Historical DOL provenance requires an existing verified CMake cache; prepare fresh sources for a cold build')
-        return command,{'mode':'historical cached configuration','module_memory':current_policy,'dol_adaptation':anchor,
+        return plans.configure_command(cmake, source, build, command, generator=None, env=env),{'mode':'historical cached configuration','module_memory':current_policy,'dol_adaptation':anchor,
                         'scope':'Only named historical DOL files have original adaptation provenance'}
     producer=dol['input_producer'];checked_identity(producer)
     prepared=json.loads(Path(producer['path']).read_text(encoding='utf-8'))
@@ -423,7 +422,7 @@ def configure_command(cmake:str,composite:Path,out:Path,work:Path,build:Path,rec
             '-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_SHARED_LINKER_FLAGS=','-DCOMPOSITE_OPTIMIZATION_LEVEL=2',
             '-DCOMPOSITE_COLD_SOURCES_FILE=','-DCOMPOSITE_EXTRA_SOURCES=']
-    return command,{'mode':'anchored prepared donor source','module_memory':current_policy,'dol_adaptation':anchor,'prepared_blocks':producer,
+    return plans.configure_command(cmake, source, build, command, generator=None, env=env),{'mode':'anchored prepared donor source','module_memory':current_policy,'dol_adaptation':anchor,'prepared_blocks':producer,
         'options':{name:prepared[name] for name in DONOR_CMAKE_OPTIONS},
         'scope':'Configure inputs for this rebuild; original DOL/REL producer receipts remain unchanged'}
 
@@ -861,7 +860,7 @@ def main():
             raise ValueError('Supply the title edge watch for this build directory')
         configuration['argv']=list(map(str,configure))
         run(configure,env=env,log=args.out/'configure.log')
-        run([cmake,'--build',args.build_directory,'--target','g'+args.game_id+'_recomp','--parallel',args.jobs],env=env,log=args.out/'build.log')
+        run(plans.build_command(cmake, args.build_directory, 'g'+args.game_id+'_recomp', jobs=args.jobs),env=env,log=args.out/'build.log')
         verify_prepared(args.composite,args.out,args.work_root,r)
         if current_rebuild_inputs(args.composite,args.out,args.work_root,r)!=observed:
             raise ValueError('Native compilation inputs changed while building')

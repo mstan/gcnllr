@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 from common import ROOT, digest, environment, run, work_root, write_json
-from host_compilers import cmake_compilers, selected_cmake, executable
+from host_compilers import plans, cmake_compilers, selected_cmake, executable
 from cpu_coverage import add_cpu_options, receipt_path
 from service_selection import add_service_options, selection, variant_suffix
 from native_identity import native_identity
@@ -96,8 +96,7 @@ class ReferenceBuild:
 
     def configure(self, generated: Path | None = None, title: Path | None = None,
                   dol: Path | None = None, *, bootstrap=False):
-        args = [self.cmake, "-S", ROOT, "-B", self.build, "-G", "Ninja",
-                "-DGCNLLR_PROFILE=lle", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+        args = ["-DGCNLLR_PROFILE=lle", "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
                 "-DGCN_DSP_LTO=ON", "-DGCN_GENERATED_BUILD_PROFILE=RELEASE",
                 f"-DGCN_VULKAN={'ON' if self.vulkan else 'OFF'}",
                 f"-DPython3_EXECUTABLE={sys.executable}",
@@ -128,7 +127,7 @@ class ReferenceBuild:
         args += [f"-DGCNLLR_REL_DIR={rel_module if generated and title and (rel_module / 'sources.cmake').is_file() else ''}"]
         args += [f"-DGCNLLR_FAST_TITLE_DIR={self.fast_title or ''}"]
         args += [f"-DGCNLLR_FAST_TITLE_CLANG={self.fast_clang or ''}"]
-        self.command("configure", args)
+        self.command("configure", plans.configure_command(self.cmake, ROOT, self.build, args, env=self.env))
 
     def compile(self, target: str | None = None):
         native_before=None
@@ -159,9 +158,7 @@ class ReferenceBuild:
             if direct != self.direct_title:
                 raise ValueError("Configure the requested title dispatch before compiling its receipt")
             if self.fast_title:native_before=native_identity(self.fast_title)
-        args = [self.cmake, "--build", self.build, "--parallel", self.jobs]
-        if target:
-            args += ["--target", target]
+        args = plans.build_command(self.cmake, self.build, target or (), jobs=self.jobs)
         self.command("compile-" + (target or "all"), args)
         if target == "gcn_boot":
             if self.fast_title and native_identity(self.fast_title)!=native_before:

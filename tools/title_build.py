@@ -2,7 +2,7 @@
 """One GameCube build path; consumers provide original identity, data and hooks."""
 import json,os,shutil,subprocess,sys
 from pathlib import Path
-from host_compilers import selected_cmake
+from host_compilers import plans, selected_cmake
 from common import ROOT,digest,environment,run,write_json
 from native_toolchain import select
 
@@ -10,13 +10,13 @@ def build_compiler(cache,jobs):
     env,options=select(environment(cache))
     cmake=selected_cmake(env)
     directory=cache/'compiler'
-    command=[cmake,'-S',ROOT,'-B',directory,'-G','Ninja','-DGCNLLR_PROFILE=player',
+    command=['-DGCNLLR_PROFILE=player',
         '-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',*options,
         '-DCMAKE_RUNTIME_OUTPUT_DIRECTORY='+(directory/'bin').as_posix()]
     for name in ('GCNLLR_CORE_SOURCE_DIR','GCNLLR_POWERPC_SOURCE_DIR'):
         if os.environ.get(name):command.append('-D'+name+'='+os.environ[name])
-    run(command,env=env,log=cache/'logs/compiler-configure.log')
-    run([cmake,'--build',directory,'--target','dolrecomp','ipl_descramble','--parallel',jobs],env=env,log=cache/'logs/compiler-build.log')
+    run(plans.configure_command(cmake, ROOT, directory, command, env=env),env=env,log=cache/'logs/compiler-configure.log')
+    run(plans.build_command(cmake, directory, ['dolrecomp', 'ipl_descramble'], jobs=jobs),env=env,log=cache/'logs/compiler-build.log')
     suffix='.exe' if os.name=='nt' else ''
     return directory/'bin'/('dolrecomp'+suffix),directory/'bin'/('ipl_descramble'+suffix)
 
@@ -27,10 +27,10 @@ def build_donor_compiler(cache,jobs):
     source=checkout_exact(cache/'source'/row['sha'],row['url'],row['sha'])
     env,options=select(environment(cache));cmake=selected_cmake(env)
     directory=cache/'recompcore-compiler'
-    run([cmake,'-S',source,'-B',directory,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',*options,
+    run(plans.configure_command(cmake, source, directory, ['-DCMAKE_BUILD_TYPE=Release',*options,
         '-DDOLRECOMP_ENABLE_LLVM=OFF','-DDOLRECOMP_WARNINGS_AS_ERRORS=OFF',
-        '-DCMAKE_RUNTIME_OUTPUT_DIRECTORY='+(directory/'bin').as_posix()],env=env,log=cache/'logs/recompcore-compiler-configure.log')
-    run([cmake,'--build',directory,'--target','dolrecomp','--parallel',jobs],env=env,log=cache/'logs/recompcore-compiler-build.log')
+        '-DCMAKE_RUNTIME_OUTPUT_DIRECTORY='+(directory/'bin').as_posix()], env=env),env=env,log=cache/'logs/recompcore-compiler-configure.log')
+    run(plans.build_command(cmake, directory, 'dolrecomp', jobs=jobs),env=env,log=cache/'logs/recompcore-compiler-build.log')
     return directory/'bin'/('dolrecomp.exe' if os.name=='nt' else 'dolrecomp')
 
 def firmware_module_options(keywords):
@@ -80,8 +80,7 @@ def complete_firmware(cache,bios,jobs,donor_compiler,descrambler):
     root=cache/'firmware-capture'/('ipl-'+digest(ipl)[:16])
     reference=ReferenceBuild(root,jobs,vulkan=False,coverage=True)
     reference.configure()
-    reference.command('capture-tools',[reference.cmake,'--build',reference.build,'--parallel',jobs,
-        '--target','dolrecomp','ipl_descramble'])
+    reference.command('capture-tools',plans.build_command(reference.cmake, reference.build, ['dolrecomp', 'ipl_descramble'], jobs=jobs))
     reference.firmware(directory,link=False)
     proof=root/'reference/ipl.json'
     stamp=json.loads(proof.read_text(encoding='utf-8'))
@@ -332,7 +331,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     write_json(receipt_path,receipt)
     env,options=select(environment(work));cmake=selected_cmake(env)
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
-    configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,
+    configure=['-DCMAKE_BUILD_TYPE='+kind,
         '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios or ''),*options]
     launcher_cache=None
     if objects:
@@ -346,8 +345,8 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
                     if argument.startswith('-DCMAKE_')]
     if os.environ.get('RECOMP_UI_ROOT'):configure.append('-DRECOMP_UI_ROOT='+os.environ['RECOMP_UI_ROOT'])
     if os.environ.get('GCNLLR_CORE_SOURCE_DIR'):configure.append('-DGCNLLR_CORE_SOURCE_DIR='+os.environ['GCNLLR_CORE_SOURCE_DIR'])
-    run(configure,env=env,log=work/'logs/launcher-configure.log')
-    run([cmake,'--build',launcher,'--target','gcnllr-title-app','--parallel',jobs],env=env,log=work/'logs/launcher-build.log')
+    run(plans.configure_command(cmake, title.parent, launcher, configure, env=env),env=env,log=work/'logs/launcher-configure.log')
+    run(plans.build_command(cmake, launcher, 'gcnllr-title-app', jobs=jobs),env=env,log=work/'logs/launcher-build.log')
     native=json.loads((work/'recompcore-system/native-build.json').read_text(encoding='utf-8')).get('object_cache')
     if launcher_cache:launcher_cache['result']=shared_objects.summary(launcher_cache['stats_log'])
     receipt['object_cache']={'used':bool(objects),'native':native,'launcher':launcher_cache}
