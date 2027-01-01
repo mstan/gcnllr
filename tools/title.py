@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """The engine-owned GameCube title entry."""
-import argparse,json,sys
+import argparse,sys
 from pathlib import Path
+from common import read_title
 import title_runtime
 
 def main(argv=None):
@@ -94,7 +95,7 @@ def main(argv=None):
     if args.command=='build':
         if args.jobs<1:parser.error('--jobs must be positive')
         from title_build import build
-        profile=json.loads(args.title.read_text(encoding='utf-8'))
+        profile=read_title(args.title)
         if profile.get('input',{}).get('kind','disc')=='disc' and args.disc is None:parser.error('--disc is required by this title')
         from title_selections import overrides
         try:selections=overrides(args.selection)
@@ -106,7 +107,7 @@ def main(argv=None):
         print(package(args.title,args.work_root,args.output,purpose=args.purpose));return 0
     if args.command=='annotations':
         from decomp_overlay import load,export
-        profile=json.loads(args.title.read_text(encoding='utf-8'))
+        profile=read_title(args.title)
         if not profile.get('annotation_commit'):raise SystemExit('This title declares no decompilation to export')
         print(export(profile,load(profile,args.work_root,args.checkout),args.output));return 0
     if args.command=='play':

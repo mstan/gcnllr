@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import hashlib,json,os,re,shutil,struct,subprocess,sys,threading
 from pathlib import Path
+from common import read_title
 from uuid import uuid4
 import workflow_support as workflow
 from disc_import import import_disc
@@ -16,7 +17,7 @@ class DiscImportError(ValueError):
 def configure(title):
     global ROOT,PROFILE
     path=Path(title).resolve(strict=True);ROOT=path.parent
-    PROFILE=json.loads(path.read_text(encoding='utf-8'))
+    PROFILE=read_title(path)
 def load_receipt(work):
     path=work/PROFILE['application']['receipt']
     value=json.loads(path.read_text(encoding='utf-8'))

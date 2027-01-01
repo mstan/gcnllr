@@ -2,7 +2,7 @@
 """Engine-owned original-disc preparation and native-function generation."""
 import hashlib,importlib.util,json,os,re,struct,subprocess,sys
 from pathlib import Path
-from common import digest,write_json
+from common import read_title,digest,write_json
 import workflow_support as workflow
 from title_runtime import lock_file
 ROOT=None
@@ -11,7 +11,7 @@ PROFILE=None
 def configure(title):
     global ROOT,PROFILE
     path=Path(title).resolve(strict=True);ROOT=path.parent
-    PROFILE=json.loads(path.read_text(encoding='utf-8'))
+    PROFILE=read_title(path)
 
 def file_table(image, header, disc_size):
     fst_start, fst_size = struct.unpack_from(">II", header, 0x424)

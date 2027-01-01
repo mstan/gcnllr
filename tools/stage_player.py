@@ -2,6 +2,7 @@
 """Stage only the common launcher's runtime imports, never build/QA tools."""
 import argparse,json,shutil,sys
 from pathlib import Path
+from common import read_title
 
 ENGINE_TOOLS=('title.py','title_runtime.py','disc_import.py','common.py','shared_tools.py','workflow_support.py','device_cache.py','pipeline_cache.py','player_python.py')
 CORE_TOOLS=('workflow_support.py','debug_transport.py')
@@ -26,5 +27,5 @@ if __name__=='__main__':
     parser.add_argument('--title',type=Path)
     parser.add_argument('--compression',type=Path)
     args=parser.parse_args()
-    profile=json.loads(args.title.read_text(encoding='utf-8')) if args.title else {}
+    profile=read_title(args.title) if args.title else {}
     stage(args.engine,args.core,args.destination,handheld=profile.get('build',{}).get('gba_link'),compression=args.compression)

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Optional title-owned firmware hooks, selected explicitly by the build manifest."""
-import json,sys
+import sys
 from pathlib import Path
+from common import read_title
 
 _root=None
 
@@ -15,7 +16,7 @@ def configure(title):
                 del sys.modules[name]
     _root=None
     title=Path(title).resolve(strict=True)
-    value=json.loads(title.read_text(encoding='utf-8')).get('build',{}).get('firmware_providers')
+    value=read_title(title).get('build',{}).get('firmware_providers')
     if value is None:return
     relative=Path(value)
     root=(title.parent/relative).resolve(strict=True)
