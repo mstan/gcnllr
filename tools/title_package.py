@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Stage one title using the engine's launcher and verified runtime closure."""
-import json,os,platform,shutil,zipfile
+import json,os,platform,shutil,sys
 from pathlib import Path
 from common import ROOT,digest,write_json
 import title_runtime
@@ -210,9 +210,9 @@ def package(title,work,output,*,purpose='release'):
     expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+('.review' if purpose=='review' else '')+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
-    with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED) as target:
-        for file in stage.rglob('*'):
-            if file.is_file():target.write(file,file.relative_to(stage.parent))
+    sys.path.insert(0,str(ROOT/'external/shared-cores/recomp-platform-core'))
+    from recomp_archive import write_zip
+    write_zip(stage,archive,prefix=stage.name)
     release_policy.verify_zip(archive,stage,expected,path_policy=path_policy)
     write_json(archive.with_suffix('.manifest.json'),{'archive':archive.name,'sha256':digest(archive),
         'bytes':archive.stat().st_size,'files':expected,'source_identity':provenance,'dependency_closure':closures})
