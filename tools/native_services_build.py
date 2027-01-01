@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from aurora_build import compiler_environment
-from host_compilers import selected_cmake, compiler_args
+from host_compilers import plans, selected_cmake, compiler_args
 from common import ROOT, digest, run, work_root, write_json
 
 
@@ -70,8 +70,7 @@ def build(work: Path, jobs=2, backend="auto"):
     source_pin=subprocess.check_output(["git","-C",str(dependency),"rev-parse","HEAD"],text=True).strip()
     if source_pin!=expected:
         raise ValueError(f"Native services dependency differs from the donor pin: {source_pin} vs {expected}")
-    configure=[cmake,"-S",ROOT/"third_party/bluewake/windows","-B",directory,"-G","Ninja",
-         f"-DBLUEWAKE_RECOMPCORE={dependency}",f"-DFETCHCONTENT_BASE_DIR={directory/'_deps'}",
+    configure=[f"-DBLUEWAKE_RECOMPCORE={dependency}",f"-DFETCHCONTENT_BASE_DIR={directory/'_deps'}",
          f"-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES={ROOT/'src/native_services/attach.cmake'}"]
     # This caller supplies stopped-writer epochs. Never inherit a threaded
     # setting left in the shared dependency graph by the newer machine build.
@@ -83,9 +82,9 @@ def build(work: Path, jobs=2, backend="auto"):
         configure += ["-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
             "-DCMAKE_CXX_FLAGS=-march=x86-64","-DBUILD_TESTING=OFF",
             "-DCMAKE_EXE_LINKER_FLAGS=","-DCMAKE_SHARED_LINKER_FLAGS="]
-    run(configure,
+    run(plans.configure_command(cmake, ROOT/"third_party/bluewake/windows", directory, configure, env=env),
         env=env,log=work / "native-services/logs/configure.log")
-    run([cmake,"--build",directory,"--target","gcnllr-native-gx","--parallel",jobs],
+    run(plans.build_command(cmake, directory, "gcnllr-native-gx", jobs=jobs),
         env=env,log=work / "native-services/logs/build.log")
     library=directory / "gcnllr-services/gcnllr-native-gx.dll"
     if not library.is_file():

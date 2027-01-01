@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from host_compilers import selected_cmake
+from host_compilers import plans, selected_cmake
 from common import digest,write_json
 from native_system import resolve_system_calls
 from aurora_build import compiler_environment
@@ -78,7 +78,7 @@ def main():
     if args.build_directory:
         if not args.work_root or args.jobs<1:p.error('Building needs --work-root and positive --jobs')
         env=compiler_environment(args.work_root);cmake=selected_cmake(env)
-        run([cmake,'--build',args.build_directory,'--target',args.baseline.stem,'--parallel',args.jobs],
+        run(plans.build_command(cmake, args.build_directory, args.baseline.stem, jobs=args.jobs),
             env=env,log=args.out/'build.log')
         for row in result['files']:
             if digest(args.source/row['name'])!=row['after']:raise ValueError('Source changed during build')

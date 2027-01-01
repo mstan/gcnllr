@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 from aurora_build import compiler_environment
-from host_compilers import compiler_args
+from host_compilers import plans, compiler_args, selected_cmake
 from object_cache import (cleared_arguments as cleared_object_cache_arguments, prepare as prepare_object_cache,
     resolve as resolve_object_cache, summary as object_cache_summary)
 from common import ROOT, digest, run, work_root, write_json, GX_COPY_MODES, resolve_gx_copies
@@ -491,11 +491,10 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
     bluewake = subprocess.check_output(['git','-C',donor,'rev-parse','HEAD'],text=True).strip()
     if bluewake != outer_lock['bluewake']['commit']: raise ValueError('BlueWake differs from its pin')
     env = compiler_environment(work)
-    cmake = shutil.which('cmake', path=env['PATH'])
+    cmake = selected_cmake(env)
     directory = work / 'native/app'
     logs = work / 'recompcore-system/logs'
-    configure = [cmake,'-S',donor/'windows','-B',directory,'-G','Ninja',
-        '-DBLUEWAKE_RECOMPCORE='+str(dependency),
+    configure = ['-DBLUEWAKE_RECOMPCORE='+str(dependency),
         '-DGCNLLR_RECOMPCORE='+str(dependency),
         '-DGCNLLR_CORE_SOURCE_DIR='+str(core_source),
         '-DGCNLLR_POWERPC_SOURCE_DIR='+os.environ.get('GCNLLR_POWERPC_SOURCE_DIR',str(ROOT/'third_party/lle/recompiler')),
@@ -597,7 +596,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
         configure += ['-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_CXX_FLAGS=-march=x86-64','-DBUILD_TESTING=OFF',
             '-DCMAKE_EXE_LINKER_FLAGS=','-DCMAKE_SHARED_LINKER_FLAGS=']
-    run(configure,env=env,log=logs/'configure-native-system.log')
+    run(plans.configure_command(cmake, donor/'windows', directory, configure, env=env),env=env,log=logs/'configure-native-system.log')
     if graphics == 'aurora':
         recipe_abi_path = directory/'gcnllr-services/renderer-recipe-abi.json'
         renderer_recipe_abi = configured_recipe_abi(recipe_abi_path, recipe_selection)
@@ -606,7 +605,7 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
     if dsp=='hle':derived.append(directory/'gcnllr-dsp/adapted/ROM.cpp')
     derived.extend(configured_tools(directory,env))
     derived_audio={str(path):digest(path) for path in derived}
-    run([cmake,'--build',directory,'--target','gcnllr-native-reset','--parallel',jobs],
+    run(plans.build_command(cmake, directory, 'gcnllr-native-reset', jobs=jobs),
         env=env,log=logs/'build-native-system.log')
     if object_cache_record:
         object_cache_record['result']=object_cache_summary(object_cache_record['stats_log'])

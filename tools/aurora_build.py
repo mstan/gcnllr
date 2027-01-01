@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 from common import ROOT, environment, run, work_root, write_json
-from host_compilers import selected_cmake, compiler_args
+from host_compilers import plans, selected_cmake, compiler_args
 
 
 def compiler_environment(work: Path) -> dict:
@@ -24,13 +24,12 @@ def build(work: Path, jobs: int) -> Path:
     actual = subprocess.check_output(["git", "-C", ROOT / "third_party/aurora", "rev-parse", "HEAD"], text=True).strip()
     if actual != lock["aurora"]["commit"]:
         raise RuntimeError("Upstream Aurora pin mismatch")
-    configure = [cmake, "-S", ROOT / "src/aurora", "-B", base / "build", "-G", "Ninja",
-                 "-DCMAKE_BUILD_TYPE=Release", f"-DFETCHCONTENT_BASE_DIR={base / 'dependencies'}",
+    configure = ["-DCMAKE_BUILD_TYPE=Release", f"-DFETCHCONTENT_BASE_DIR={base / 'dependencies'}",
                  f"-DCMAKE_INSTALL_PREFIX={base / 'install'}"]
     if os.name == "nt":
         configure += compiler_args(env)
-    run(configure, env=env, log=base / "logs/configure.log")
-    run([cmake, "--build", base / "build", "--parallel", jobs, "--target", "gcnllr-display"],
+    run(plans.configure_command(cmake, ROOT / "src/aurora", base / "build", configure, env=env), env=env, log=base / "logs/configure.log")
+    run(plans.build_command(cmake, base / "build", "gcnllr-display", jobs=jobs),
         env=env, log=base / "logs/build.log")
     library = base / "build" / ("gcnllr-display.dll" if os.name == "nt" else "libgcnllr-display.so")
     if not library.is_file():

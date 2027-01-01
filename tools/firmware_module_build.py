@@ -9,7 +9,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from host_compilers import selected_cmake
+from host_compilers import plans, selected_cmake
 from common import ROOT,digest,run,write_json,work_root
 from aurora_build import compiler_environment
 from firmware_module import prepare
@@ -80,7 +80,7 @@ def build(work:Path,composite:Path,rels:Path,firmware:Path,out:Path,directory:Pa
     write_json(out/'preparation.json',{'firmware':proof,'configuration':configuration,'inputs':own,
         'firmware_cpu':'module','firmware_blocks':blocks,'initialization':'none; actual reset boots the shared CPU/MEM1'})
     run(command,env=env,log=out/'configure.log')
-    run([cmake,'--build',directory,'--target','g'+game_id+'_recomp','--parallel',str(jobs)],
+    run(plans.build_command(cmake, directory, 'g'+game_id+'_recomp', jobs=str(jobs)),
         env=env,log=out/'build.log')
     native_rels.verify_prepared(composite,rels,work,receipt)
     if firmware_identity(firmware)!=parent:raise ValueError('Original firmware identity changed during build')
