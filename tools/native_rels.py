@@ -16,6 +16,7 @@ import tempfile
 import hashlib
 import os
 from common import ROOT,digest,write_json
+from host_compilers import cmake_compilers
 from prepare_rels import collect,array
 from rel_format import executable_sections
 from aurora_build import compiler_environment
@@ -417,9 +418,8 @@ def configure_command(cmake:str,composite:Path,out:Path,work:Path,build:Path,rec
         '-DGXRUNTIME_DIR='+str(runtime),'-DABI_DIR='+str(abi)]
     command += ['-D'+option+'='+('ON' if prepared[name] else 'OFF') for name,option in DONOR_CMAKE_OPTIONS.items()]
     if not cache:
-        cc=shutil.which(env.get('CC','cc'),path=env['PATH']);cxx=shutil.which(env.get('CXX','c++'),path=env['PATH'])
-        if not cc or not cxx:raise ValueError('Native configuration requires the shared C/C++ toolchain')
-        command += ['-DCMAKE_C_COMPILER='+cc,'-DCMAKE_CXX_COMPILER='+cxx,'-DCMAKE_BUILD_TYPE=Release',
+        command += cmake_compilers(cc=env.get('CC', 'cc'), cxx=env.get('CXX', 'c++'), path=env['PATH'])
+        command += ['-DCMAKE_BUILD_TYPE=Release',
             '-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_SHARED_LINKER_FLAGS=','-DCOMPOSITE_OPTIMIZATION_LEVEL=2',
             '-DCOMPOSITE_COLD_SOURCES_FILE=','-DCOMPOSITE_EXTRA_SOURCES=']

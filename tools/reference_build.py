@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 from common import ROOT, digest, environment, run, work_root, write_json
+from host_compilers import cmake_compilers
 from cpu_coverage import add_cpu_options, receipt_path
 from service_selection import add_service_options, selection, variant_suffix
 from native_identity import native_identity
@@ -115,9 +116,8 @@ class ReferenceBuild:
             args += [f"-DGCNLLR_DISPLAY_LIBRARY={self.aurora}"]
         if os.name == "nt":
             toolchain = Path(r"C:\msys64\mingw64\bin")
-            args += [f"-DCMAKE_C_COMPILER={toolchain / 'gcc.exe'}",
-                     f"-DCMAKE_CXX_COMPILER={toolchain / 'g++.exe'}",
-                     f"-DCMAKE_MAKE_PROGRAM={toolchain / 'ninja.exe'}"]
+            args += cmake_compilers(bin_dir=toolchain, cc='gcc.exe', cxx='g++.exe',
+                                    ninja='ninja.exe', build=self.build)
         if generated:
             args += [f"-DGCN_GENERATED_DIR={generated}"]
             vector_receipt = self.base / ("vectors" if title else "vectors-bios") / "identity.json"

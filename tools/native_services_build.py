@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from aurora_build import compiler_environment
+from host_compilers import compiler_args
 from common import ROOT, digest, run, work_root, write_json
 
 
@@ -78,8 +79,8 @@ def build(work: Path, jobs=2, backend="auto"):
                   "-DGCNLLR_ASYNC_COPIES=OFF","-DGCNLLR_COMPOSED_SCANOUT=OFF","-DGCNLLR_RESIDENT_XFB=OFF","-DGCNLLR_SERVICE_STACK=coupled","-DGCNLLR_GX_SUBMISSION=segmented","-DGCNLLR_GX_COMPLETION=physical",
                   "-DGCNLLR_FIRMWARE_NATIVE_GX=OFF","-DGCNLLR_FIRMWARE_NATIVE_GX_DIR="]
     if not (directory/"CMakeCache.txt").is_file():
-        configure += ["-DCMAKE_C_COMPILER="+env.get("CC","cc"),"-DCMAKE_CXX_COMPILER="+env.get("CXX","c++"),
-            "-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
+        configure += compiler_args(env)
+        configure += ["-DCMAKE_BUILD_TYPE=Release","-DCMAKE_C_FLAGS=-march=x86-64",
             "-DCMAKE_CXX_FLAGS=-march=x86-64","-DBUILD_TESTING=OFF",
             "-DCMAKE_EXE_LINKER_FLAGS=","-DCMAKE_SHARED_LINKER_FLAGS="]
     run(configure,

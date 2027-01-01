@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import shutil
 from common import ROOT, environment, run, work_root, write_json
+from host_compilers import compiler_args
 
 
 def compiler_environment(work: Path) -> dict:
@@ -28,7 +29,7 @@ def build(work: Path, jobs: int) -> Path:
                  "-DCMAKE_BUILD_TYPE=Release", f"-DFETCHCONTENT_BASE_DIR={base / 'dependencies'}",
                  f"-DCMAKE_INSTALL_PREFIX={base / 'install'}"]
     if os.name == "nt":
-        configure += ["-DCMAKE_C_COMPILER="+env["CC"], "-DCMAKE_CXX_COMPILER="+env["CXX"]]
+        configure += compiler_args(env)
     run(configure, env=env, log=base / "logs/configure.log")
     run([cmake, "--build", base / "build", "--parallel", jobs, "--target", "gcnllr-display"],
         env=env, log=base / "logs/build.log")

@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 from common import ROOT,digest,run,work_root,write_json
 from aurora_build import compiler_environment
+from host_compilers import cmake_compiler_args
 from recompcore_build import firmware_identity,configured_tools
 from firmware_module import prepare
 from firmware_module_build import attachment
@@ -67,7 +68,7 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
         'provider':'BIOS-only fixed native CPU, guarded physical24-MiB MEM1',
         'initialization':'none; owner starts actual reset/ROM sequence','donors':{'bluewake':pins['bluewake']['commit'],'recompcore':expected}})
     command=[cmake,'-S',ROOT/'src/firmware_cpu','-B',directory,'-G','Ninja',
-             '-DCMAKE_C_COMPILER='+cc,'-DCMAKE_MAKE_PROGRAM='+ninja,'-DCMAKE_BUILD_TYPE=Release',
+             *cmake_compiler_args(cc=cc, ninja=ninja),'-DCMAKE_BUILD_TYPE=Release',
              '-DGCNLLR_RECOMPCORE='+str(dependency),'-DGCNLLR_FIRMWARE_ATTACHMENT='+str(attach),
              '-DGCNLLR_NATIVE_MEMORY_INCLUDE='+str(out/'memory/include')]
     command+=['-DGCNLLR_LOCAL_FIRMWARE_SERVICES='+('ON' if local_services else 'OFF')]
