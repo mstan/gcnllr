@@ -5,10 +5,9 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 from common import ROOT, digest, environment, run, work_root, write_json
-from host_compilers import cmake_compilers
+from host_compilers import cmake_compilers, selected_cmake, executable
 from cpu_coverage import add_cpu_options, receipt_path
 from service_selection import add_service_options, selection, variant_suffix
 from native_identity import native_identity
@@ -89,9 +88,7 @@ class ReferenceBuild:
         if self.direct_title:
             self.variant += "-direct-title"
         self.suffix = ".exe" if os.name == "nt" else ""
-        self.cmake = shutil.which("cmake", path=self.env["PATH"])
-        if not self.cmake:
-            raise RuntimeError("CMake is required")
+        self.cmake = selected_cmake(self.env)
 
     def command(self, tag: str, args: list, env: dict | None = None, allow_failure=False):
         return run(args, env=env or self.env, log=self.logs / (tag + ".log"),
@@ -115,7 +112,7 @@ class ReferenceBuild:
         if self.aurora:
             args += [f"-DGCNLLR_DISPLAY_LIBRARY={self.aurora}"]
         if os.name == "nt":
-            toolchain = Path(r"C:\msys64\mingw64\bin")
+            toolchain = executable('gcc.exe', env=self.env).parent
             args += cmake_compilers(bin_dir=toolchain, cc='gcc.exe', cxx='g++.exe',
                                     ninja='ninja.exe', build=self.build)
         if generated:

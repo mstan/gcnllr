@@ -11,7 +11,7 @@ from pathlib import Path
 import shutil
 from common import ROOT,digest,run,work_root,write_json
 from aurora_build import compiler_environment
-from host_compilers import cmake_compiler_args
+from host_compilers import selected_cmake, cmake_compiler_args
 from recompcore_build import firmware_identity,configured_tools
 from firmware_module import prepare
 from firmware_module_build import attachment
@@ -38,7 +38,7 @@ def build(work:Path,firmware:Path,out:Path,directory:Path,jobs:int=1,blocks:str=
         raise ValueError('RecompCore differs from its pin')
     # The shared native toolchain (MinGW-w64 GCC on Windows) builds the module,
     # as it builds the host that loads it; CC may name another GNU/Clang C compiler.
-    env=compiler_environment(work);cmake=shutil.which('cmake',path=env['PATH'])
+    env=compiler_environment(work);cmake=selected_cmake(env)
     cc=shutil.which(env.get('CC','cc'),path=env['PATH']);ninja=shutil.which('ninja',path=env['PATH'])
     if not all((cmake,cc,ninja)):raise ValueError('The supported CMake, GNU/Clang C compiler and Ninja tools are required')
     clang=Path(cc).stem.lower().startswith('clang')

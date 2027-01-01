@@ -2,13 +2,13 @@
 """One GameCube build path; consumers provide original identity, data and hooks."""
 import json,os,shutil,subprocess,sys
 from pathlib import Path
+from host_compilers import selected_cmake
 from common import ROOT,digest,environment,run,write_json
 from native_toolchain import select
 
 def build_compiler(cache,jobs):
     env,options=select(environment(cache))
-    cmake=shutil.which('cmake',path=env['PATH'])
-    if not cmake:raise RuntimeError('Install CMake and Ninja')
+    cmake=selected_cmake(env)
     directory=cache/'compiler'
     command=[cmake,'-S',ROOT,'-B',directory,'-G','Ninja','-DGCNLLR_PROFILE=player',
         '-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',*options,
@@ -25,7 +25,7 @@ def build_donor_compiler(cache,jobs):
     lock=json.loads((ROOT/'third_party/bluewake/config/dependencies.lock.json').read_text())
     row=next(value for value in lock['dependencies'] if value['id']=='dolrecomp')
     source=checkout_exact(cache/'source'/row['sha'],row['url'],row['sha'])
-    env,options=select(environment(cache));cmake=shutil.which('cmake',path=env['PATH'])
+    env,options=select(environment(cache));cmake=selected_cmake(env)
     directory=cache/'recompcore-compiler'
     run([cmake,'-S',source,'-B',directory,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',*options,
         '-DDOLRECOMP_ENABLE_LLVM=OFF','-DDOLRECOMP_WARNINGS_AS_ERRORS=OFF',
@@ -330,7 +330,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     receipt['compiled_sources']={name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
         for name,path in (('title',title.parent),('engine',ROOT),('shared_runtime',shared_tool_root.parent))}
     write_json(receipt_path,receipt)
-    env,options=select(environment(work));cmake=shutil.which('cmake',path=env['PATH'])
+    env,options=select(environment(work));cmake=selected_cmake(env)
     launcher=work/'launcher';kind='Release' if quality=='release' else 'Debug'
     configure=[cmake,'-S',title.parent,'-B',launcher,'-G','Ninja','-DCMAKE_BUILD_TYPE='+kind,
         '-DGCNLLR_ENGINE_SOURCE_DIR='+str(ROOT),'-DGCNLLR_TITLE_WORK_ROOT='+str(work),'-DGCNLLR_TITLE_FIRMWARE_DIR='+str(bios or ''),*options]

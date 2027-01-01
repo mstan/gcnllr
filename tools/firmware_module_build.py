@@ -9,7 +9,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shutil
+from host_compilers import selected_cmake
 from common import ROOT,digest,run,write_json,work_root
 from aurora_build import compiler_environment
 from firmware_module import prepare
@@ -64,8 +64,7 @@ def build(work:Path,composite:Path,rels:Path,firmware:Path,out:Path,directory:Pa
     native_rels.verify_prepared(composite,rels,work,receipt)
     policy=native_rels.prepared_memory_policy(receipt,rels)
     if policy is None:raise ValueError('Native BIOS module needs anchored normal producer provenance')
-    env=compiler_environment(work);cmake=shutil.which('cmake',path=env['PATH'])
-    if not cmake:raise ValueError('CMake is required')
+    env=compiler_environment(work);cmake=selected_cmake(env)
     # Generate the ordinary title configuration first, without modifying its
     # preparation or cache. Our separate build adds firmware sources afterward.
     command,configuration=native_rels.configure_command(cmake,composite,rels,work,directory,receipt,game_id,env)

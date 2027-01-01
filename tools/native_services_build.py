@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from aurora_build import compiler_environment
-from host_compilers import compiler_args
+from host_compilers import selected_cmake, compiler_args
 from common import ROOT, digest, run, work_root, write_json
 
 
@@ -50,7 +50,7 @@ def copy_runtime(directory: Path, destination: Path, graphics: str = "aurora") -
 
 def build(work: Path, jobs=2, backend="auto"):
     env=compiler_environment(work)
-    cmake=shutil.which("cmake",path=env["PATH"])
+    cmake=selected_cmake(env)
     # This graph already has the donor's pinned Dawn/Aurora/frontend. It does
     # not build or invoke the BlueWake host for this target.
     directory=work / "native/app"

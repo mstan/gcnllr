@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from host_compilers import selected_cmake
 from common import digest,write_json
 from native_system import resolve_system_calls
 from aurora_build import compiler_environment
@@ -76,7 +77,7 @@ def main():
     print(json.dumps({'changed_files':len(result['files']),'operations':result['operations']}))
     if args.build_directory:
         if not args.work_root or args.jobs<1:p.error('Building needs --work-root and positive --jobs')
-        env=compiler_environment(args.work_root);cmake=shutil.which('cmake',path=env['PATH'])
+        env=compiler_environment(args.work_root);cmake=selected_cmake(env)
         run([cmake,'--build',args.build_directory,'--target',args.baseline.stem,'--parallel',args.jobs],
             env=env,log=args.out/'build.log')
         for row in result['files']:
