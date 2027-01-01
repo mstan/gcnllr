@@ -378,8 +378,8 @@ function(gcnllr_add_title title_directory)
         --cache "${CMAKE_BINARY_DIR}/downloads/python" VERBATIM)
     set_target_properties(gcnllr-title-app PROPERTIES WIN32_EXECUTABLE TRUE)
     if(TARGET SDL3::SDL3-shared)
-      add_custom_command(TARGET gcnllr-title-app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:SDL3::SDL3-shared> $<TARGET_FILE_DIR:gcnllr-title-app> VERBATIM)
+      include("${_GCNLLR_TITLE_ENGINE}/external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+      recomp_copy_runtime_files(gcnllr-title-app "$<TARGET_FILE:SDL3::SDL3-shared>")
     endif()
   endif()
   # Stage support relative to the executable; no build-machine paths in code.

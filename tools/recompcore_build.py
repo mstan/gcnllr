@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from aurora_build import compiler_environment
+from host_compilers import compiler_args
 from object_cache import (cleared_arguments as cleared_object_cache_arguments, prepare as prepare_object_cache,
     resolve as resolve_object_cache, summary as object_cache_summary)
 from common import ROOT, digest, run, work_root, write_json, GX_COPY_MODES, resolve_gx_copies
@@ -592,8 +593,8 @@ def build(work: Path, generated: Path|None, jobs: int = 2,apploader:Path|None=No
     else:
         configure+=cleared_object_cache_arguments(directory/'CMakeCache.txt')
     if not (directory/'CMakeCache.txt').is_file():
-        configure += ['-DCMAKE_C_COMPILER='+env.get('CC','cc'),'-DCMAKE_CXX_COMPILER='+env.get('CXX','c++'),
-            '-DCMAKE_C_FLAGS=-march=x86-64',
+        configure += compiler_args(env)
+        configure += ['-DCMAKE_C_FLAGS=-march=x86-64',
             '-DCMAKE_CXX_FLAGS=-march=x86-64','-DBUILD_TESTING=OFF',
             '-DCMAKE_EXE_LINKER_FLAGS=','-DCMAKE_SHARED_LINKER_FLAGS=']
     run(configure,env=env,log=logs/'configure-native-system.log')

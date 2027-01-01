@@ -41,7 +41,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize the pinned shared Python tools
-        run: git submodule update --init --depth 1 third_party/lle/runtime
+        run: |
+          git submodule update --init --depth 1 third_party/lle/runtime
+          git submodule update --init --recursive --depth 1 external/shared-cores/recomp-platform-core
       - name: Check manifest, seed and hitch report contracts
         run: |
           sudo systemd-run --scope --quiet -p MemoryMax=4G -p MemorySwapMax=0 -p CPUQuota=200% bash -euc '
