@@ -2,7 +2,7 @@
 """Stage one title using the engine's launcher and verified runtime closure."""
 import json,os,platform,shutil,sys
 from pathlib import Path
-from common import ROOT,digest,write_json
+from common import read_title,ROOT,digest,write_json
 import title_runtime
 import workflow_support as workflow
 import artifact_closure
@@ -103,7 +103,7 @@ def package(title,work,output,*,purpose='release'):
     if os.name!='nt':
         raise ValueError('Player packaging currently supports Windows x64 only; the app-local runtime is not qualified for other platforms')
     title=title.resolve(strict=True);work=work.resolve(strict=True);output=output.resolve()
-    profile=json.loads(title.read_text());title_runtime.configure(title)
+    profile=read_title(title);title_runtime.configure(title)
     receipt=title_runtime.load_receipt(work)
     host=json.loads(Path(receipt['native_host']).read_text())
     configuration=host['configuration']

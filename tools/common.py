@@ -7,10 +7,22 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
+if not (ROOT / 'player-runtime.json').is_file():
+    sys.path.insert(0, str(ROOT / 'external/shared-cores/recomp-platform-core'))
+
 GX_COPY_MODES=('eager','resident','streamed','composed','gpu-owned-display','gpu-owned')
+
+
+def read_title(path):
+    # A packaged launcher contains only the player scripts and title data.
+    if (ROOT / 'player-runtime.json').is_file():
+        return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    from recomp_project import read_manifest
+    return read_manifest(path, format='json')
 
 
 def resolve_gx_copies(graphics, choice='auto', *, direct_display_copy=False, game_state=False,

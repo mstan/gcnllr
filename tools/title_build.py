@@ -3,7 +3,7 @@
 import json,os,shutil,subprocess,sys
 from pathlib import Path
 from host_compilers import plans, selected_cmake
-from common import ROOT,digest,environment,run,write_json
+from common import read_title,ROOT,digest,environment,run,write_json
 from native_toolchain import select
 
 def build_compiler(cache,jobs):
@@ -172,7 +172,7 @@ def build(title,disc,bios,work,jobs=2,quality='quick',cache=None,firmware=None,*
     # Checked before any generation so a missing ccache fails at once.
     objects=shared_objects.resolve(object_cache,object_cache_size)
     if objects:shared_objects.require_launcher(select(environment(work.resolve()))[0])
-    title=title.resolve(strict=True);profile=json.loads(title.read_text(encoding='utf-8'));work=work.resolve();work.mkdir(parents=True,exist_ok=True)
+    title=title.resolve(strict=True);profile=read_title(title);work=work.resolve();work.mkdir(parents=True,exist_ok=True)
     cache=(cache or work.parent/'.gcnllr-cache').resolve();cache.mkdir(parents=True,exist_ok=True)
     from title_providers import configure as configure_providers
     configure_providers(title)
