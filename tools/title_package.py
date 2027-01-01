@@ -81,6 +81,22 @@ def release_paths(title,work,output,receipt):
         source_roots=[title.parent,ROOT,shared_tools.ROOT.parent],
         build_roots=[work,output,Path(cache).resolve()])
 
+def write_player_archive(stage,archive,expected,provenance,path_policy):
+    # This path is Windows-only. Rename publishes only after the final stage
+    # check and refuses to overwrite an existing archive, including a race.
+    import tempfile
+    sys.path.insert(0,str(ROOT/'external/shared-cores/recomp-platform-core'))
+    from recomp_archive import stage_payload, write_entries
+    data=stage_payload(stage,files=sorted(expected),hashes=expected,sources=provenance,
+                       notices=[name for name in expected if name.startswith('LICENSES/')])
+    with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
+        candidate=Path(folder)/archive.name
+        write_entries(candidate,data,prefix=stage.name)
+        if release_policy.payload(stage,path_policy=path_policy)!=expected:
+            raise ValueError('Release payload changed during packaging')
+        candidate.rename(archive)
+
+
 def package(title,work,output,*,purpose='release'):
     if getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)<3:
         raise ValueError('Release packaging requires the shared local-path payload policy')
@@ -210,10 +226,7 @@ def package(title,work,output,*,purpose='release'):
     expected=release_policy.payload(stage,path_policy=path_policy)
     archive=output/(profile['application']['executable']+('.review' if purpose=='review' else '')+'.zip')
     if archive.exists():raise ValueError('Preserve the existing archive; choose a new output')
-    sys.path.insert(0,str(ROOT/'external/shared-cores/recomp-platform-core'))
-    from recomp_archive import write_zip
-    write_zip(stage,archive,prefix=stage.name)
-    release_policy.verify_zip(archive,stage,expected,path_policy=path_policy)
+    write_player_archive(stage,archive,expected,provenance,path_policy)
     write_json(archive.with_suffix('.manifest.json'),{'archive':archive.name,'sha256':digest(archive),
         'bytes':archive.stat().st_size,'files':expected,'source_identity':provenance,'dependency_closure':closures})
     return archive
